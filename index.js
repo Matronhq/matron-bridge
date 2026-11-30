@@ -14334,7 +14334,7 @@ const apiServer = createServer(async (req, res) => {
       const secretStateMatch = url.pathname.match(/^\/secret\/([^/]+)\/state$/);
       if (secretStateMatch) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ pending: secretRequests.isPending(decodeURIComponent(secretStateMatch[1])) }));
+        res.end(JSON.stringify({ pending: secretRequests.isPending(secretStateMatch[1]) }));
         return;
       }
 

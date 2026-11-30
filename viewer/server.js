@@ -466,7 +466,7 @@ function secretJsonError(res, status, code, error) {
 // gives the definite answer).
 async function secretStillPending(secretId) {
   try {
-    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/secret/${encodeURIComponent(secretId)}/state`, {
+    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/secret/${encodeURIComponent(String(secretId))}/state`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...bridgeAuth() },
       body: '{}',
@@ -479,7 +479,19 @@ async function secretStillPending(secretId) {
   }
 }
 
-app.get('/secret', async (req, res) => {
+// Opening the request (the form, or its JSON for the apps) has its own
+// budget, apart from the submit's: the JSON answer asks the bridge whether
+// the request is still open, and a reload loop must not spend the budget
+// the Send button needs.
+const secretReadLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: parseInt(process.env.SECRET_READ_RATE_LIMIT || '60', 10),
+  standardHeaders: false,
+  legacyHeaders: false,
+  validate: { xForwardedForHeader: false },
+});
+
+app.get('/secret', secretReadLimiter, async (req, res) => {
   const json = wantsJson(req);
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   const { token } = req.query;
@@ -542,7 +554,7 @@ app.post('/secret', secretLimiter, secretFormParser, secretJsonParser, async (re
   if (!data.secretId) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid secret token') : res.status(400).send('Invalid secret token');
 
   try {
-    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/secret/${data.secretId}/submit`, {
+    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/secret/${encodeURIComponent(String(data.secretId))}/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...bridgeAuth() },
       body: JSON.stringify({ value }),

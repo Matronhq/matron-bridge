@@ -393,6 +393,7 @@ that POST instead of restarting at once.
 | `BRIDGE_COORDINATOR_DIR` | Directory of the Coordinator's procedures and routines | `coordinator/` |
 | `BRIDGE_COORDINATOR_OVERLAY_DIR` | Optional second directory with `procedures/` and `routines/`, outside the checkout. A file there replaces the built-in file of the same name; any other `.md` file is added. Use it to keep a few procedures of your own and still get updates to the rest | unset |
 | `SECRET_RATE_LIMIT` | Viewer requests per minute for secret-request forms | `30` |
+| `SECRET_READ_RATE_LIMIT` | Viewer requests per minute for opening a secret request (the form, or the apps' JSON) | `60` |
 | `MATRON_REDACT_OVERSIZE_POLICY` | What the Codex output redactor does with text too large to scan: `truncate`, `drop` or `skip` | `truncate` |
 | `LIMITS_REFRESH_MS` | Shortest gap between two refreshes of the account usage meters | `300000` (5 minutes) |
 | `HOST_VITALS_SAMPLE_MS` | How often the box's CPU, memory and disk are sampled (at least 5 s) | `10000` |
