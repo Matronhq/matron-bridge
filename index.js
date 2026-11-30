@@ -3322,6 +3322,12 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   const codex = new Adapter({
     cwd,
     threadId: resumeSessionId || null,
+    // The provider the resumed thread was built with, so a cross-provider switch
+    // that was persisted against this thread (model changed, thread not yet
+    // rebuilt) starts fresh on resume instead of resuming across providers.
+    // Undefined on a fresh start and on legacy records (inferred from the model
+    // in the adapter). See lib/codex-app-session.js and lib/agent-handoff.js.
+    threadProvider: resumeSessionId ? persistedCodexState.threadProvider : undefined,
     model,
     effort,
     sandbox: codexCoord.sandbox,

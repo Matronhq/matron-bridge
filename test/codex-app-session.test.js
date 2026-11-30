@@ -324,4 +324,38 @@ describe('DeepSeek provider selection (ensureThread)', () => {
     expect(start.config).not.toHaveProperty('model_provider'); // back to the default provider
     h.complete(); h.session.kill();
   });
+
+  // Switch-then-restart (Option A): a cross-provider /model persists the new
+  // model against the old thread before it rebuilds, so on resume the model no
+  // longer implies the thread's real provider. The bridge restores the stored
+  // provider, which must win over inference from the model.
+  it('starts fresh when the persisted provider differs from the resumed model (new model, old thread)', async () => {
+    const h = setup({ model: 'deepseek-ai/DeepSeek-V4.1-Flash', threadId: 'saved', threadProvider: 'default' });
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/resume')).toHaveLength(0); // not a cross-provider resume
+    const start = threadBuilds(h.clients, 'thread/start')[0][1];
+    expect(start).not.toHaveProperty('threadId'); // fresh thread on the switched-to provider
+    expect(start.config.model_provider).toBe('deepinfra');
+    h.complete(); h.session.kill();
+  });
+
+  it('starts fresh when a DeepSeek thread was switched to a Codex model across a restart', async () => {
+    const h = setup({ model: 'gpt-5-codex', threadId: 'saved', threadProvider: 'deepinfra' });
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/resume')).toHaveLength(0);
+    const start = threadBuilds(h.clients, 'thread/start')[0][1];
+    expect(start).not.toHaveProperty('threadId');
+    expect(start.config).not.toHaveProperty('model_provider'); // back to the default provider
+    h.complete(); h.session.kill();
+  });
+
+  it('resumes when the persisted provider matches the resumed model', async () => {
+    const h = setup({ model: 'deepseek-ai/DeepSeek-V4.1-Flash', threadId: 'saved', threadProvider: 'deepinfra' });
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/start')).toHaveLength(0);
+    const resume = threadBuilds(h.clients, 'thread/resume')[0][1];
+    expect(resume.threadId).toBe('saved');
+    expect(resume.config.model_provider).toBe('deepinfra');
+    h.complete(); h.session.kill();
+  });
 });
