@@ -255,6 +255,21 @@ describe('native Codex session lifecycle', () => {
     h.clients[0].notify('thread/tokenUsage/updated', { threadId: 'saved', turnId: h.session.turnId, tokenUsage: { total: { inputTokens: 50100 } } });
     h.complete(); expect(h.events.at(-1).usage.input_tokens).toBe(100); h.session.kill();
   });
+
+  it('reports the fresh thread’s own usage after a cross-provider switch, not zero', async () => {
+    const h = setup({ model: 'gpt-5-codex' });
+    h.send(); await settle();
+    h.clients[0].notify('thread/tokenUsage/updated', { threadId: h.session.threadId, turnId: h.session.turnId, tokenUsage: { total: { inputTokens: 50000 } } });
+    h.complete();
+    // Switch to DeepSeek: the next turn builds a fresh thread on a new client.
+    h.session.model = 'deepseek-ai/DeepSeek-V4.1-Flash';
+    h.send(); await settle();
+    h.clients.at(-1).notify('thread/tokenUsage/updated', { threadId: h.session.threadId, turnId: h.session.turnId, tokenUsage: { total: { inputTokens: 3000 } } });
+    h.complete();
+    // Diffed against the fresh thread's zero baseline, not the old 50000.
+    expect(h.events.at(-1).usage.input_tokens).toBe(3000);
+    h.session.kill();
+  });
 });
 
 describe('DeepSeek provider selection (ensureThread)', () => {
