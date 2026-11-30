@@ -14331,6 +14331,13 @@ const apiServer = createServer(async (req, res) => {
         return;
       }
 
+      const secretStateMatch = url.pathname.match(/^\/secret\/([^/]+)\/state$/);
+      if (secretStateMatch) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ pending: secretRequests.isPending(secretStateMatch[1]) }));
+        return;
+      }
+
       const secretSubmitMatch = url.pathname.match(/^\/secret\/([^/]+)\/submit$/);
       if (secretSubmitMatch) {
         // `value` is written verbatim — no trim, no line-ending conversion.
