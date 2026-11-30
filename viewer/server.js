@@ -65,7 +65,11 @@ const appJsonParser = express.json();
 // POST /secret also takes JSON (the Matron apps' native input), and the same
 // ceiling argument applies: skip BOTH app-wide parsers there so the route's
 // own, bigger ones are the ones that run.
-const isSecretPost = (req) => req.method === 'POST' && (req.path === '/secret' || req.path.startsWith('/l/'));
+// Express matches routes case-insensitively and ignores a trailing slash, so
+// `/SECRET` and `/secret/` reach the same handler and must get the same
+// parsers and error handling.
+const routePath = (req) => String(req.path || '').toLowerCase().replace(/\/+$/, '');
+const isSecretPost = (req) => req.method === 'POST' && (routePath(req) === '/secret' || routePath(req).startsWith('/l/'));
 app.use((req, res, next) => (isSecretPost(req) ? next() : appFormParser(req, res, next)));
 app.use((req, res, next) => (isSecretPost(req) ? next() : appJsonParser(req, res, next)));
 
@@ -567,8 +571,12 @@ app.post('/secret', secretLimiter, secretFormParser, secretJsonParser, async (re
       // 404 from the bridge: not pending any more. The token is valid (checked
       // above), so it was answered already, here or on another device.
       if (resp.status === 404) return secretJsonError(res, 409, 'answered', 'This secret has already been submitted');
-      const bridgeError = await resp.json().then((b) => (typeof b?.error === 'string' ? b.error : null)).catch(() => null);
-      return secretJsonError(res, resp.status >= 400 && resp.status < 600 ? resp.status : 502, 'failed', bridgeError || 'The bridge could not save the secret');
+      // Pass on a client error's reason. A server error's message is the
+      // bridge's own exception text, which can name where secrets are kept.
+      const bridgeError = resp.status < 500
+        ? await resp.json().then((b) => (typeof b?.error === 'string' ? b.error : null)).catch(() => null)
+        : null;
+      return secretJsonError(res, resp.status >= 400 && resp.status < 600 ? resp.status : 502, 'failed', bridgeError || 'The bridge could not save the secret. Try again.');
     }
 
     if (!resp.ok) {
@@ -591,7 +599,8 @@ app.post('/secret', secretLimiter, secretFormParser, secretJsonParser, async (re
 // default error page — a stack trace, and no hint that the value was simply
 // too big. Scoped to /secret so no other route's error handling changes.
 // The error carries no part of the body, so nothing sensitive is logged.
-app.use('/secret', (err, req, res, next) => {
+app.use((err, req, res, next) => {
+  if (!isSecretPost(req)) return next(err);
   if (err && (err.type === 'entity.too.large' || err.status === 413)) {
     console.warn('[viewer] secret submission rejected: body too large');
     if (wantsJson(req)) return secretJsonError(res, 413, 'too_large', 'That value is bigger than the bridge accepts');
@@ -729,7 +738,11 @@ const shortLinkLimiter = rateLimit({
 app.get('/l/:code', shortLinkLimiter, (req, res, next) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   const entry = shortLinks.resolve(req.params.code);
-  if (!entry) return res.status(403).send('Invalid or expired token');
+  if (!entry) {
+    // The apps ask for JSON, and the long link answers them in JSON.
+    if (wantsJson(req)) return secretJsonError(res, 403, 'expired', 'This link has expired or is not valid');
+    return res.status(403).send('Invalid or expired token');
+  }
   req.url = `/${entry.route}?token=${encodeURIComponent(entry.token)}`;
   return app.router.handle(req, res, next);
 });
@@ -741,7 +754,10 @@ app.get('/l/:code', shortLinkLimiter, (req, res, next) => {
 app.post('/l/:code', shortLinkLimiter, (req, res, next) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   const entry = shortLinks.resolve(req.params.code);
-  if (!entry || entry.route !== 'secret') return res.status(403).send('Invalid or expired token');
+  if (!entry || entry.route !== 'secret') {
+    if (wantsJson(req)) return secretJsonError(res, 403, 'expired', 'This link has expired or is not valid');
+    return res.status(403).send('Invalid or expired token');
+  }
   req.url = '/secret';
   return app.router.handle(req, res, next);
 });

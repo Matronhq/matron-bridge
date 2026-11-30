@@ -338,11 +338,43 @@ describe('POST /secret as JSON', () => {
     expect((await res.json()).code).toBe('answered');
   });
 
-  it('passes on any other bridge refusal without claiming success', async () => {
-    apiResponse = { status: 500, body: { error: 'Failed to write secret: disk full' } };
+  it('reports a bridge failure without claiming success, and without its internal message', async () => {
+    apiResponse = { status: 500, body: { error: 'Failed to write secret: EACCES /home/u/.secrets/sec-1.txt' } };
     const res = await postJson({ token: secretToken({ secretId: 'sec-1', label: 'k' }), value: DUMMY });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ code: 'failed', error: 'Failed to write secret: disk full' });
+    const body = await res.json();
+    expect(body.code).toBe('failed');
+    expect(body.error).not.toContain('.secrets');
+  });
+
+  it('treats other spellings of the route the same: bigger body, no body in the logs', async () => {
+    const token = secretToken({ secretId: 'sec-1', label: 'kubeconfig', multiline: true });
+    const big = 'k'.repeat(200 * 1024);
+    for (const path of ['/secret/', '/SECRET']) {
+      apiRequests = [];
+      const ok = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: 'POST', headers: { ...JSON_HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify({ token, value: big }),
+      });
+      expect(ok.status).toBe(200);
+      expect(JSON.parse(apiRequests[0].body).value).toBe(big);
+    }
+    const logged = [];
+    const spies = ['error', 'warn', 'log'].map((m) => vi.spyOn(console, m).mockImplementation((...a) => logged.push(a.map(String).join(' '))));
+    try {
+      const bad = await fetch(`http://127.0.0.1:${port}/L/AAAAAAAAAAAA`, {
+        method: 'POST', headers: { ...JSON_HEADERS, 'Content-Type': 'application/json' }, body: `{"token":"x","value":"${DUMMY}`,
+      });
+      expect(bad.status).toBe(403);
+      expect(await bad.text()).not.toContain(DUMMY);
+      const bad2 = await fetch(`http://127.0.0.1:${port}/SECRET/`, {
+        method: 'POST', headers: { ...JSON_HEADERS, 'Content-Type': 'application/json' }, body: `{"token":"x","value":"${DUMMY}`,
+      });
+      expect(bad2.status).toBe(400);
+      expect(await bad2.text()).not.toContain(DUMMY);
+    } finally {
+      spies.forEach((sp) => sp.mockRestore());
+    }
+    expect(logged.join('\n')).not.toContain(DUMMY);
   });
 
   it('rejects an expired token or an empty value and forwards nothing', async () => {

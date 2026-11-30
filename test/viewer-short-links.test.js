@@ -263,6 +263,15 @@ describe('GET /l/<code> for a secret request', () => {
     expect(res.status).toBe(403);
     const unknown = await fetch(`${base}/l/AAAAAAAAAAAA`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     expect(unknown.status).toBe(403);
+    // The apps get the expiry in JSON, as the long link gives it.
+    for (const method of ['GET', 'POST']) {
+      const res = await fetch(`${base}/l/AAAAAAAAAAAA`, {
+        method, headers: { Accept: 'application/json', ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+        ...(method === 'POST' ? { body: '{}' } : {}),
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).code).toBe('expired');
+    }
     expect(secretSubmits).toEqual([]);
   });
 });
