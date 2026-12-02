@@ -85,6 +85,14 @@ describe('createItemAttachmentSaver', () => {
     expect(fsImpl.writeFileSync).toHaveBeenCalledTimes(2);
   });
 
+  it('does not ask for an expired attachment: the journal deleted its file', async () => {
+    const { deps, save } = fixture();
+    const gone = { ...csv, expired: true };
+    const out = await save({}, [gone]);
+    expect(out[0]).toEqual(gone);
+    expect(deps.fetchMedia).not.toHaveBeenCalled();
+  });
+
   it('a failed download leaves that attachment as a name and its siblings still save', async () => {
     const fetchMedia = vi.fn(async (ref) => { if (ref === 'b1') throw new Error('boom'); return { buffer: Buffer.from(ref) }; });
     const { save } = fixture({ fetchMedia });
