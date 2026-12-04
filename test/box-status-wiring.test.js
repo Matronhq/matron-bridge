@@ -77,14 +77,17 @@ describe('box status wiring', () => {
     expect(shutdown).toMatch(/clearInterval\(_boxStatusRepublishHandle\)/);
   });
 
-  it('re-reads stale limits (bounded) before the shutdown report, except on a self-restart', () => {
+  it('re-reads stale limits (bounded) before the shutdown report, except on a restart', () => {
     const shutdownStart = index.indexOf('async function gracefulShutdown(');
     const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
     expect(shutdown).toMatch(/await refreshLimitsBeforeShutdown\(signal\);\n\s*publishBoxStatus\('shutdown'\);/);
     const fnStart = index.indexOf('async function refreshLimitsBeforeShutdown(');
     const fn = index.slice(fnStart, index.indexOf('\n}\n', fnStart) + 2);
-    expect(fn).toMatch(/signal === 'code-update'/);
-    expect(fn).toMatch(/shutdownLimitsWaitMs\(\)/);
+    // The signal decides the wait: 0 on a restart (box-status.test.js).
+    // ...so the restart paths must keep passing the names it knows.
+    expect(index).toContain("void gracefulShutdown('http');");
+    expect(index).toContain("void gracefulShutdown('code-update', { exitCode: CODE_UPDATE_EXIT_CODE });");
+    expect(fn).toMatch(/const waitMs = shutdownLimitsWaitMs\(process\.env, signal\);\n\s*if \(waitMs <= 0\) return;/);
     expect(fn).toMatch(/now - usageLimitsCache\.fetchedAt >= LIMITS_REFRESH_MS/);
     expect(fn).toMatch(/refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\)/);
     expect(fn).toMatch(/codexLimits\.refresh\(\{ force: true \}\)/);

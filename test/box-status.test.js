@@ -3,7 +3,7 @@ import { buildLimits } from '../lib/spawn-capacity.js';
 import {
   createCodexLimitsRefresher, isWireLimitLine, BOX_LIMIT_LINES_MAX, BOX_STATUS_REPUBLISH_MS,
   accountKey, reconcileLimitsIdentity, upcomingWeeklyReset, claudeLimitsHeartbeatDue,
-  shutdownLimitsWaitMs, PRE_RESET_WINDOW_MS, PRE_RESET_RECENT_ACTIVITY_MS, DEFAULT_SHUTDOWN_LIMITS_WAIT_MS,
+  shutdownLimitsWaitMs, PRE_RESET_WINDOW_MS, PRE_RESET_RECENT_ACTIVITY_MS, DEFAULT_SHUTDOWN_LIMITS_WAIT_MS, SHUTDOWN_LIMITS_WAIT_MAX_MS,
 } from '../lib/box-status.js';
 
 const claude = (n) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Claude ${i}`, percent: i }));
@@ -299,10 +299,27 @@ describe('Claude limits heartbeat schedule', () => {
     expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 1, ...base })).toBe(false);
   });
 
-  it('parses SHUTDOWN_LIMITS_WAIT_MS (0 turns it off, capped at a minute)', () => {
+  it('parses SHUTDOWN_LIMITS_WAIT_MS (0 turns it off, capped at 8 s)', () => {
+    expect(DEFAULT_SHUTDOWN_LIMITS_WAIT_MS).toBe(8_000);
     expect(shutdownLimitsWaitMs({})).toBe(DEFAULT_SHUTDOWN_LIMITS_WAIT_MS);
     expect(shutdownLimitsWaitMs({ SHUTDOWN_LIMITS_WAIT_MS: '0' })).toBe(0);
-    expect(shutdownLimitsWaitMs({ SHUTDOWN_LIMITS_WAIT_MS: '999999' })).toBe(60_000);
+    expect(shutdownLimitsWaitMs({ SHUTDOWN_LIMITS_WAIT_MS: '3000' })).toBe(3000);
+    expect(shutdownLimitsWaitMs({ SHUTDOWN_LIMITS_WAIT_MS: '999999' })).toBe(SHUTDOWN_LIMITS_WAIT_MAX_MS);
     expect(shutdownLimitsWaitMs({ SHUTDOWN_LIMITS_WAIT_MS: '-1' })).toBe(DEFAULT_SHUTDOWN_LIMITS_WAIT_MS);
+  });
+
+  it('never waits on a restart, and a stop waits well inside restart.ps1 and launchd windows', () => {
+    // restart.ps1's POST /shutdown ('http') and a self-restart onto new code:
+    // no wait at all, whatever the env asks for.
+    for (const signal of ['http', 'code-update']) {
+      expect(shutdownLimitsWaitMs({}, signal)).toBe(0);
+      expect(shutdownLimitsWaitMs({ SHUTDOWN_LIMITS_WAIT_MS: '60000' }, signal)).toBe(0);
+    }
+    // A SIGTERM may be a deploy restart: bounded by the cap, under the 20 s
+    // restart.ps1 and launchd give before a forced kill.
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGBREAK', null]) {
+      expect(shutdownLimitsWaitMs({ SHUTDOWN_LIMITS_WAIT_MS: '60000' }, signal)).toBe(SHUTDOWN_LIMITS_WAIT_MAX_MS);
+    }
+    expect(SHUTDOWN_LIMITS_WAIT_MAX_MS).toBeLessThanOrEqual(10_000);
   });
 });

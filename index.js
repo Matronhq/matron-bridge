@@ -2424,12 +2424,13 @@ function heartbeatClaudeLimits(now = Date.now()) {
 
 // Before the last report a stopping box sends: a reading older than the
 // refresh floor is re-read (Claude and Codex in parallel), waiting at most
-// SHUTDOWN_LIMITS_WAIT_MS. Skipped for a self-restart onto new code — the
-// box is not going to sleep — and when nothing is cached that could be
-// refreshed. Never throws.
+// SHUTDOWN_LIMITS_WAIT_MS (8 s at most). Skipped on a restart — a
+// self-restart onto new code or restart.ps1's POST /shutdown: the box is not
+// going to sleep (shutdownLimitsWaitMs gives 0 for both) — and when nothing
+// is cached that could be refreshed. Never throws.
 async function refreshLimitsBeforeShutdown(signal) {
-  if (!JOURNAL_ENABLED || signal === 'code-update') return;
-  const waitMs = shutdownLimitsWaitMs();
+  if (!JOURNAL_ENABLED) return;
+  const waitMs = shutdownLimitsWaitMs(process.env, signal);
   if (waitMs <= 0) return;
   const now = Date.now();
   const pending = [];
