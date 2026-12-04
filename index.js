@@ -234,6 +234,7 @@ import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
 import { createItemTurnRouter } from './lib/items-turn.js';
+import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-text.js';
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
 import { createSecretRequests, isOwnSecretFileName, requestSecretForSession } from './lib/secret-requests.js';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush } from './lib/queue-flush.js';
@@ -1414,7 +1415,10 @@ const journalPublisher = createJournalPublisher({
   onPanic: (panic, { hello }) => (hello ? accountLock.onHello(panic) : accountLock.onFrame(panic)),
   // The box's lock, said on every hello: a hello without it reads as "not
   // locked". A box without approval keys sends nothing.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport() }),
+  // features: this bridge frames integration text (lib/integration-text.js),
+  // so the journal may send it here. A journal that predates the field
+  // ignores it.
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE] }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   onSettings: (settings, { hello }) => { if (hello) userSettings.onHello(settings); else userSettings.apply(settings); },
@@ -10022,20 +10026,26 @@ function journalOnItem(session, item, ctx) {
   // user back in the loop, so it refreshes the self-restart budget.
   session._agentRestartCount = 0;
   rearmPreReapHandoff(session);
+  // An item carrying integration text (a script, a CI job, a monitor) is
+  // never one of the bridge's own cards, so none of the shortcuts below may
+  // act on it: a "build", an "Allow once" or a setup approval written or
+  // tapped on such an item approves nothing. It goes to the agent as a
+  // framed turn (lib/items-turn.js).
+  const integrationText = !!markerIntegrationSource(item?.payload);
   // `build` typed on the plan's own tracker item is the same answer as
   // `build` in the conversation (lib/plan-approval-items.js): approve the
   // plan through the one shared path instead of handing the agent a
   // "📌 alice replied: build" turn it cannot act on. Same pending-plan gate
   // dispatchPlanBuild applies, so a stale item can never trigger a build.
-  if (planItems.consumedReply(item?.payload)) return; // a replay of a build already acted on
+  if (!integrationText && planItems.consumedReply(item?.payload)) return; // a replay of a build already acted on
   // A tap on an "Allow once" ask (foreign_action_request): the answer is the
   // bridge's to apply — one call, once, in a turn that stays restricted —
   // never an ordinary 📌 turn that would hand the agent an unrestricted turn
   // in the middle of another person's conversation.
-  if (foreignSessions.onItemReply(session, item?.payload)) return;
+  if (!integrationText && foreignSessions.onItemReply(session, item?.payload)) return;
   // A tap on the approval card of a worktree's setup script: the bridge's
   // to apply, never a turn for the agent.
-  if (worktreeSetup.isCardReply(item?.payload)) {
+  if (!integrationText && worktreeSetup.isCardReply(item?.payload)) {
     worktreeSetup.onCardReply(item.payload).then((out) => {
       if (!out) return;
       Promise.resolve(itemsClient.close(item.payload.item_id, out.close)).catch(() => {});
@@ -10046,7 +10056,7 @@ function journalOnItem(session, item, ctx) {
     return;
   }
   const hasPendingPlan = !!(session.pendingPlan || session.pendingPlanDenialId);
-  if (hasPendingPlan && planItems.isBuildReply(session, item?.payload)) {
+  if (!integrationText && hasPendingPlan && planItems.isBuildReply(session, item?.payload)) {
     const cmdCtx = journalSessionCommandCtx(session);
     // The build reply itself is what the approval's turn is for, exactly as
     // for any other reply on an item (lib/items-turn.js).
