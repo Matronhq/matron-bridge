@@ -64,11 +64,39 @@ describe('box status wiring', () => {
     expect(index).toMatch(/getLimits: \(\) => \{ refreshUsageLimits\(DEFAULT_WORKDIR\); return buildLimits\(usageLimitsCache, codexLimits\.cache\); \}/);
   });
 
-  it('re-publishes on an unref\'d 5-minute heartbeat, Codex boxes only, that shutdown clears', () => {
-    expect(index).toMatch(/_boxStatusRepublishHandle = setInterval\(\(\) => \{\n\s*if \(!codexSpawnable\(\)\) return;\n(?:\s*\/\/.*\n)*\s*refreshCodexLimits\(\);\n\s*publishBoxStatus\('heartbeat'\);\n\s*\}, BOX_STATUS_REPUBLISH_MS\);\n\s*if \(typeof _boxStatusRepublishHandle\.unref === 'function'\) _boxStatusRepublishHandle\.unref\(\);/);
+  it('re-publishes on an unref\'d 5-minute heartbeat on every box, refreshing Codex where it runs and Claude on its schedule', () => {
+    expect(index).toMatch(/_boxStatusRepublishHandle = setInterval\(\(\) => \{\n\s*if \(codexSpawnable\(\)\) refreshCodexLimits\(\);\n\s*heartbeatClaudeLimits\(\);\n\s*publishBoxStatus\('heartbeat'\);\n\s*\}, BOX_STATUS_REPUBLISH_MS\);\n\s*if \(typeof _boxStatusRepublishHandle\.unref === 'function'\) _boxStatusRepublishHandle\.unref\(\);/);
+    const hb = index.slice(index.indexOf('function heartbeatClaudeLimits('), index.indexOf('function heartbeatClaudeLimits(') + 700);
+    expect(hb).toMatch(/if \(!JOURNAL_ENABLED\) return null;/);
+    expect(hb).toMatch(/syncClaudeIdentity\(\);/);
+    expect(hb).toMatch(/if \(live > 0\) lastLiveSessionAt = now;/);
+    expect(hb).toMatch(/claudeLimitsHeartbeatDue\(\{\n?\s*cache: usageLimitsCache, now, liveSessions: live, lastActiveAt: lastLiveSessionAt, refreshMs: LIMITS_REFRESH_MS,/);
+    expect(hb).toMatch(/return refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\);/);
     const shutdownStart = index.indexOf('async function gracefulShutdown(');
     const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
     expect(shutdown).toMatch(/clearInterval\(_boxStatusRepublishHandle\)/);
+  });
+
+  it('re-reads stale limits (bounded) before the shutdown report, except on a self-restart', () => {
+    const shutdownStart = index.indexOf('async function gracefulShutdown(');
+    const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
+    expect(shutdown).toMatch(/await refreshLimitsBeforeShutdown\(signal\);\n\s*publishBoxStatus\('shutdown'\);/);
+    const fnStart = index.indexOf('async function refreshLimitsBeforeShutdown(');
+    const fn = index.slice(fnStart, index.indexOf('\n}\n', fnStart) + 2);
+    expect(fn).toMatch(/signal === 'code-update'/);
+    expect(fn).toMatch(/shutdownLimitsWaitMs\(\)/);
+    expect(fn).toMatch(/now - usageLimitsCache\.fetchedAt >= LIMITS_REFRESH_MS/);
+    expect(fn).toMatch(/refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\)/);
+    expect(fn).toMatch(/codexLimits\.refresh\(\{ force: true \}\)/);
+    expect(fn).toMatch(/Promise\.race\(\[Promise\.all\(pending\), deadline\]\)/);
+    // A read still running when the wait runs out is killed, not orphaned.
+    expect(fn).toMatch(/if \(timedOut\) killUsageFetches\(\);/);
+    const killStart = index.indexOf('function killUsageFetches(');
+    expect(index.slice(killStart, index.indexOf('\n}\n', killStart))).toMatch(/for \(const proc of usageFetchProcs\)[\s\S]*?killProcessTree\(proc\.pid, 'SIGKILL'/);
+    const fetchStart = index.indexOf('function fetchUsageLimitsText(');
+    const fetchFn = index.slice(fetchStart, index.indexOf('\n}\n', fetchStart));
+    expect(fetchFn).toMatch(/usageFetchProcs\.add\(proc\);/);
+    expect(fetchFn).toMatch(/usageFetchProcs\.delete\(proc\);/);
   });
 
   it('ties the Claude reading to the login it was read under', () => {

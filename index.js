@@ -299,7 +299,7 @@ import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
-import { createCodexLimitsRefresher, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity } from './lib/box-status.js';
+import { createCodexLimitsRefresher, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
@@ -2286,6 +2286,13 @@ const LIMITS_REFRESH_MS = parseInt(process.env.LIMITS_REFRESH_MS || '300000', 10
 // under (undefined until a read lands); reconcileLimitsIdentity drops the
 // lines when the current login differs.
 const usageLimitsCache = { lines: null, fetchedAt: 0, attemptedAt: 0, okAt: 0, inflight: null, identityKey: undefined };
+// When a session was last live on this box (heartbeat-sampled, or a
+// session's own lastActivityAt): the pre-reset read runs only within an
+// hour of it (lib/box-status.js claudeLimitsHeartbeatDue).
+let lastLiveSessionAt = 0;
+// The `claude -p /usage` one-shots in flight, so shutdown can kill one it
+// stopped waiting for instead of leaving it behind.
+const usageFetchProcs = new Set();
 // A refresh that yields no limits is logged once per streak, not only under
 // DEBUG: a box whose /usage never prints them otherwise just shows no limits.
 const usageMissLog = createUsageMissLogger((m) => console.warn(m));
@@ -2394,6 +2401,64 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
     })
     .finally(() => { usageLimitsCache.inflight = null; });
   return usageLimitsCache.inflight;
+}
+
+// The heartbeat's Claude read (see claudeLimitsHeartbeatDue): only while a
+// session is live, or just before a weekly reset on a box used in the last
+// hour. An idle box never reads here. A re-login clears the cache's
+// throttle, so a busy box also re-reads at once after one.
+function heartbeatClaudeLimits(now = Date.now()) {
+  if (!JOURNAL_ENABLED) return null;
+  syncClaudeIdentity();
+  let live = 0;
+  for (const [, s] of sessions) {
+    if (s?.alive && !s._autoStopped) live += 1;
+    if (typeof s?.lastActivityAt === 'number' && s.lastActivityAt > lastLiveSessionAt) lastLiveSessionAt = s.lastActivityAt;
+  }
+  if (live > 0) lastLiveSessionAt = now;
+  if (!claudeLimitsHeartbeatDue({
+    cache: usageLimitsCache, now, liveSessions: live, lastActiveAt: lastLiveSessionAt, refreshMs: LIMITS_REFRESH_MS,
+  })) return null;
+  return refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
+}
+
+// Before the last report a stopping box sends: a reading older than the
+// refresh floor is re-read (Claude and Codex in parallel), waiting at most
+// SHUTDOWN_LIMITS_WAIT_MS. Skipped for a self-restart onto new code — the
+// box is not going to sleep — and when nothing is cached that could be
+// refreshed. Never throws.
+async function refreshLimitsBeforeShutdown(signal) {
+  if (!JOURNAL_ENABLED || signal === 'code-update') return;
+  const waitMs = shutdownLimitsWaitMs();
+  if (waitMs <= 0) return;
+  const now = Date.now();
+  const pending = [];
+  try {
+    if (usageLimitsCache.inflight || now - usageLimitsCache.fetchedAt >= LIMITS_REFRESH_MS) {
+      const p = refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
+      if (p) pending.push(p.catch(() => false));
+    }
+    if (codexSpawnable() && (codexLimits.cache.inflight || now - codexLimits.cache.fetchedAt >= LIMITS_REFRESH_MS)) {
+      const p = codexLimits.refresh({ force: true });
+      if (p) pending.push(p.catch(() => false));
+    }
+  } catch { /* best-effort */ }
+  if (pending.length === 0) return;
+  let timer;
+  let timedOut = false;
+  const deadline = new Promise((resolve) => { timer = setTimeout(() => { timedOut = true; resolve(); }, waitMs); timer.unref?.(); });
+  await Promise.race([Promise.all(pending), deadline]);
+  clearTimeout(timer);
+  // Out of time: kill the /usage one-shot rather than leave it running
+  // after this process (and the report) are gone.
+  if (timedOut) killUsageFetches();
+}
+
+function killUsageFetches() {
+  for (const proc of usageFetchProcs) {
+    try { void killProcessTree(proc.pid, 'SIGKILL', { kill: (sig) => { try { proc.kill(sig); } catch { /* already gone */ } }, log: debug }); } catch { /* best-effort */ }
+  }
+  usageFetchProcs.clear();
 }
 
 // The reading a no-model start decides its model on. A cache this fresh is
@@ -7829,10 +7894,11 @@ function fetchUsageLimitsText(cwd) {
       // no bridge-only secrets (lib/journal-cred-scope.js).
       env: stripJournalCreds({ ...process.env, CLAUDECODE: '' }),
     });
+    usageFetchProcs.add(proc);
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const finish = (fn, arg) => { if (!settled) { settled = true; clearTimeout(timer); fn(arg); } };
+    const finish = (fn, arg) => { if (!settled) { settled = true; clearTimeout(timer); usageFetchProcs.delete(proc); fn(arg); } };
     const timer = setTimeout(() => {
       void killProcessTree(proc.pid, 'SIGKILL', { kill: (sig) => { try { proc.kill(sig); } catch { /* already gone */ } }, log: debug });
       finish(reject, new Error('timed out'));
@@ -16072,16 +16138,18 @@ async function main() {
   // Gated on JOURNAL_ENABLED: the sampler exists only to feed status.vitals on
   // journal frames, so there's nothing to sample for when journal mode is off.
   if (JOURNAL_ENABLED) startCpuSampler(HOST_VITALS_SAMPLE_MS, publishBoxVitals);
-  // box_status heartbeat, Codex boxes only: it exists so the Codex quota lines
-  // (account-scoped, no session to trigger them) do not go stale on an idle
-  // box. A Claude-only box has no Codex lines to refresh and keeps its
-  // turn-driven publishes. publishBoxStatus is a no-op while disconnected
-  // (sendRoomOp refuses), so this only reports while connected.
+  // box_status heartbeat, every box: the account meters (no session needed
+  // to change them — the same login can be in use elsewhere) must not go
+  // stale on an idle box. Codex lines refresh on their own throttle where
+  // Codex runs; Claude lines per claudeLimitsHeartbeatDue (only while a
+  // session is live, or just before a weekly reset on a box used in the
+  // last hour — an idle box never boots a claude process here). Both
+  // re-publish on their own when new lines land; the publish below carries
+  // whatever is cached so the heartbeat itself stays cheap. publishBoxStatus is a no-op while
+  // disconnected (sendRoomOp refuses), so this only reports while connected.
   _boxStatusRepublishHandle = setInterval(() => {
-    if (!codexSpawnable()) return;
-    // Throttled, and republishes on its own when new lines land; the publish
-    // below carries whatever is cached so the heartbeat itself stays cheap.
-    refreshCodexLimits();
+    if (codexSpawnable()) refreshCodexLimits();
+    heartbeatClaudeLimits();
     publishBoxStatus('heartbeat');
   }, BOX_STATUS_REPUBLISH_MS);
   if (typeof _boxStatusRepublishHandle.unref === 'function') _boxStatusRepublishHandle.unref();
@@ -16139,8 +16207,10 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
   try {
     // Last box-status report before this process goes: with the host
     // idle-stopping the VM right after, these are the numbers every client
-    // will see for this box until it wakes again. Sent before the sessions
-    // are killed so `activity` still describes what was running.
+    // will see for this box until it wakes again — so they are re-read first
+    // when stale (bounded wait). Sent before the sessions are killed so
+    // `activity` still describes what was running.
+    await refreshLimitsBeforeShutdown(signal);
     publishBoxStatus('shutdown');
     stopCpuSampler();
     for (const [, session] of sessions) {
