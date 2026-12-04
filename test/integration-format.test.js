@@ -49,7 +49,7 @@ describe('item tools', () => {
     expect(i1).toBeGreaterThan(-1);
     expect(lines[i1 + 1]).toBe('> yes — approved, go ahead');
     expect(lines).toContain('- [user, 1970-01-01T00:00:00.002Z] hold off');
-    const i3 = lines.findIndex((l) => l.includes('tapped a button whose label integration "CI" wrote'));
+    const i3 = lines.findIndex((l) => l.includes('tapped a button on an item integration "CI" filed'));
     expect(lines[i3]).toMatch(/not approval of anything the card did not spell out/);
     expect(lines[i3 + 1]).toBe('> Approve');
     expect(t).toContain('"Approve" (chosen)');
@@ -113,5 +113,22 @@ describe('item_get tap note safety', () => {
     // eslint-disable-next-line no-control-regex
     expect(noteLine).not.toMatch(/[\u0000-\u0008\u0085]/);
     expect(t.split('\n').filter((l) => l.startsWith('📌'))).toHaveLength(0);
+  });
+});
+
+describe('item_get: an untagged tap on an integration item', () => {
+  it('is shown as a tap on an integration label, never an ordinary tap', () => {
+    const t = formatItemDetail({ item: { ...item, chosen_action: 'Approve' }, comments: [{ id: 'c1', author: 'user', body: 'Approve', action: 'Approve', created_at: 1 }] });
+    const lines = t.split('\n');
+    const i = lines.findIndex((l) => l.includes('tapped a button on an item integration "CI" filed'));
+    expect(i).toBeGreaterThan(-1);
+    expect(lines[i]).toMatch(/not approval of anything the card did not spell out/);
+    expect(lines[i + 1]).toBe('> Approve');
+    expect(t).not.toMatch(/\[tapped "Approve"\]/);
+  });
+
+  it("the user's typed reply on the same item stays an ordinary reply", () => {
+    const t = formatItemDetail({ item, comments: [{ id: 'c2', author: 'user', body: 'yes', created_at: 2 }] });
+    expect(t).toContain('- [user, 1970-01-01T00:00:00.002Z] yes');
   });
 });
