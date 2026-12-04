@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { handleCodexControl, isCodexAuthError } from '../lib/codex-controls.js';
+import * as turnCause from '../lib/turn-cause.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -32,6 +33,46 @@ describe('Codex authentication recovery in the bridge', () => {
     // A duplicate terminal event must not replace the active login.
     codex.emit('turn-exit', { code: 1, sawTurnCompleted: false });
     expect(codex.rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('suppresses recovery and queued dispatch during shutdown (auth error=%s)', authError => {
+    for (const shuttingDown of [true, false]) {
+      const codex = Object.assign(new EventEmitter(), { transport: 'app-server' });
+      const queuedMessages = [[{ type: 'text', text: 'follow-up' }]];
+      const session = { codex, alive: true, busy: true, queuedMessages, _codexTurnFinished: false,
+        _codexLastError: authError ? '401 Unauthorized' : 'turn failed', turnCount: 0, toolCalls: [] };
+      const runCodexControl = vi.fn();
+      const flushPendingSessionQueue = vi.fn(s => { s.queuedMessages = null; return true; });
+      const context = vm.createContext({ ...turnCause, codex, session, clearInterval, shuttingDown, CODEX_APP_SERVER: true,
+        isCodexAuthError, runCodexControl, flushPendingSessionQueue,
+        refreshCodexTelemetry: vi.fn(), refreshCodexMetadata: vi.fn(), offerCodexBuild: vi.fn(),
+        flushResponse: vi.fn(), journalStreamClear: vi.fn(), journalSessionState: vi.fn(),
+        journalActivity: vi.fn(), maybeSummarizeAtTurnEnd: vi.fn(), journalStatus: vi.fn(),
+        inflightMarker: { noteTurnEnd: vi.fn() }, journalConvoIdFor: vi.fn(),
+        dispatchDeferredCommand: vi.fn(() => false), maybeFlushRoomDelivery: vi.fn(), dropBackgroundMarkerWhenNoWork: vi.fn(),
+      });
+      const finishStart = source.indexOf('function finishCodexTurn(');
+      vm.runInContext(source.slice(finishStart, source.indexOf('\n}\n', finishStart) + 2), context);
+      const exitStart = source.indexOf("  codex.on('turn-exit',");
+      vm.runInContext(source.slice(exitStart, source.indexOf('\n  });', exitStart) + 6), context);
+      codex.emit('turn-exit', { code: 1, sawTurnCompleted: false });
+      expect(session.busy).toBe(false);
+      expect(session._codexTurnFinished).toBe(true);
+      if (shuttingDown) {
+        expect(runCodexControl).not.toHaveBeenCalled();
+        expect(flushPendingSessionQueue).not.toHaveBeenCalled();
+        expect(session.queuedMessages).toBe(queuedMessages);
+        expect(session.queuedMessages).toEqual([[{ type: 'text', text: 'follow-up' }]]);
+      } else if (authError) {
+        expect(runCodexControl).toHaveBeenCalledExactlyOnceWith(session, '/login');
+        expect(flushPendingSessionQueue).not.toHaveBeenCalled();
+        expect(session.queuedMessages).toBe(queuedMessages);
+      } else {
+        expect(runCodexControl).not.toHaveBeenCalled();
+        expect(flushPendingSessionQueue).toHaveBeenCalledExactlyOnceWith(session);
+        expect(session.queuedMessages).toBeNull();
+      }
+    }
   });
 
   it.each([{ _codexLoginId: 'login' }, { _codexAccountCommandPending: true }])('keeps input out of the model while signing in: %j', state => {
