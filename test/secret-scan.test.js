@@ -263,6 +263,8 @@ describe('secretKindsIn', () => {
       'token=${HOME_TOKEN}', 'secret=self._cache.value', 'secret=process.env.SOME_SECRET',
       'token: accessToken', 'token=undefined', 'secret=getSecretFromVault', 'token: e.accessToken,',
       'token: string', 'password: string;', 'token=getToken();',
+      'secret=os.getenv(KEY_NAME)', 'token=env[KEY_NAME]', 'token={{secretValue}}', 'secret={value,other}',
+      'token=e=>e.accessToken', 'token=(x)=>x.tokenValue', 'password=newPassword', 'token=e.apiKey',
     ])('does not count %j', (text) => {
       expect(kinds(text), text).toEqual([]);
     });
@@ -275,6 +277,8 @@ describe('secretKindsIn', () => {
       'password=secret_pass_word', 'export API_TOKEN=s3cr3tValue99;', 'password=hunter2,hunter2',
       'password=P@ss(w0rd)2024', 'password=letmein{2024}', 'password=$uperSecret99', 'password=@Hunter2Hunter2',
       'password=my.secret.pass', 'password = config.password', 'token=&reference', 'token=*pointerx',
+      'password: Tr0ub4dor(3x', 'password=hunter2(', 'password=P4ssw0rd[2024]', 'password={Xk9mQ2pL7v',
+      'token=abc=>defghij', 'password=correctHorseBatteryStaple', 'password=x.correctHorseBattery',
       'API_KEY=process.env.API_KEY', `password=${'a'.repeat(300)}`, `token=getSecret(${'x'.repeat(300)})`,
       `token=getSecret(x)${'y'.repeat(300)}`,
     ])('counts %j', (text) => {
