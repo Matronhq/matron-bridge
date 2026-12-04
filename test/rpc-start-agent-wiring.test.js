@@ -34,7 +34,7 @@ describe('New Chat agent switch wiring (source inspection)', () => {
     const src = block('function createCodexSessionForRoom(', 'function codexToolIndicator(');
     expect(src).toContain('const codexJournalConvoId = options.journalConvoId || persisted?.journalConvoId || resumeSessionId || newSessionConvoId();');
     expect(src).toContain('journalConvoId: codexJournalConvoId,');
-    expect(src).toMatch(/sessions\.set\(roomId, session\);[\s\S]*?if \(!resumeSessionId && !options\.journalConvoId && !persisted\?\.journalConvoId\) \{\s*persistSession\(roomId, session\.claudeSessionId, cwd, null\)/);
+    expect(src).toMatch(/sessions\.set\(roomId, session\);[\s\S]*?if \(!resumeSessionId && !options\.journalConvoId && !persisted\?\.journalConvoId\) \{\s*persistSession\(roomId, session\.claudeSessionId, cwd, null\);\s*journalFlushForSession\(session\);/);
     const event = block('function handleCodexEvent(', 'function flushPendingSessionQueue(');
     expect(event).toContain('if (!session.journalConvoId) session.journalConvoId = event.thread_id;');
   });
