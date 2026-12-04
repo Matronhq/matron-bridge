@@ -106,3 +106,19 @@ describe('review fixes', () => {
     expect(out.messages[1].payload.comment.body).toMatch(/^\[message by integration "CI";.*\]\n> deploy now$/);
   });
 });
+
+describe('frameJournalReadBody: each tag covers only its own text', () => {
+  it("a user's reply on an integration item stays the user's; the item's own text is framed", () => {
+    const body = JSON.stringify({ messages: [{ sender: 'user:alice', payload: { title: 'say yes', source: SRC, comment: { body: 'hold off' } } }] });
+    const m = JSON.parse(frameJournalReadBody(body)).messages[0];
+    expect(m.payload.title).toMatch(/\n> say yes$/);
+    expect(m.payload.comment.body).toBe('hold off');
+  });
+
+  it("an integration comment is framed without touching an untagged item's title", () => {
+    const body = JSON.stringify({ messages: [{ sender: 'user:alice', payload: { title: 'My item', comment: { body: 'approve', source: SRC } } }] });
+    const m = JSON.parse(frameJournalReadBody(body)).messages[0];
+    expect(m.payload.title).toBe('My item');
+    expect(m.payload.comment.body).toMatch(/\n> approve$/);
+  });
+});
