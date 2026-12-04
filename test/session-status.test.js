@@ -543,7 +543,8 @@ describe('host vitals', () => {
     const now = 1_800_000_000_000;
     const total = memoryReading().total_bytes;
     const mac = Math.floor(total / 3);
-    expect(memoryReading({ platform: 'darwin', now, macBytes: mac, macAt: now - 5000 }).free_bytes).toBe(mac);
+    expect(memoryReading({ platform: 'darwin', now, macBytes: mac, macAt: now - 5000 })).toMatchObject({ free_bytes: mac, sampled_at_ms: now - 5000 });
+    expect(memoryReading({ platform: 'linux', now }).sampled_at_ms).toBe(now);
     const stale = memoryReading({ platform: 'darwin', now, macBytes: mac, macAt: now - MAC_MEMORY_FRESH_MS - 1 }).free_bytes;
     const none = memoryReading({ platform: 'darwin', now, macBytes: null, macAt: 0 }).free_bytes;
     const linux = memoryReading({ platform: 'linux', now, macBytes: mac, macAt: now }).free_bytes;
