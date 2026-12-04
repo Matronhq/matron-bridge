@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'fs';
+import os from 'os';
 import { join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { effectiveExtras } from '../lib/mcp-config.js';
@@ -30,6 +31,7 @@ import {
   loadReading,
   memoryReading,
   coreCount,
+  MAC_MEMORY_FRESH_MS,
 } from '../lib/session-status.js';
 
 describe('sameModelFamily', () => {
@@ -535,6 +537,22 @@ describe('host vitals', () => {
     // Both read live memory, so allow a point of drift between the two calls.
     const fromReading = Math.round(((m.total_bytes - m.free_bytes) / m.total_bytes) * 100);
     expect(Math.abs(ramPercent() - fromReading)).toBeLessThanOrEqual(1);
+  });
+
+  it('memoryReading uses a fresh vm_stat reading on macOS and falls back to os.freemem() once it goes stale', () => {
+    const now = 1_800_000_000_000;
+    const total = memoryReading().total_bytes;
+    const mac = Math.floor(total / 3);
+    expect(memoryReading({ platform: 'darwin', now, macBytes: mac, macAt: now - 5000 }).free_bytes).toBe(mac);
+    const stale = memoryReading({ platform: 'darwin', now, macBytes: mac, macAt: now - MAC_MEMORY_FRESH_MS - 1 }).free_bytes;
+    const none = memoryReading({ platform: 'darwin', now, macBytes: null, macAt: 0 }).free_bytes;
+    const linux = memoryReading({ platform: 'linux', now, macBytes: mac, macAt: now }).free_bytes;
+    // The fallbacks read os.freemem() live, so they are close to each other, not exactly equal.
+    for (const v of [stale, none, linux]) expect(Math.abs(v - none)).toBeLessThan(total / 50);
+  });
+
+  it('coreCount is the cores the OS lists (the same scope as the load average)', () => {
+    expect(coreCount()).toBe(os.cpus().length);
   });
 
   it('parseVmStat counts macOS memory as Activity Monitor does (app + wired + compressed is used)', () => {

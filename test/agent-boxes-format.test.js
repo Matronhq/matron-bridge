@@ -213,7 +213,10 @@ describe('formatBox', () => {
 
     it('flags a box whose 1-minute load is above its core count', () => {
       const vitals = { cpu_pct: 99, ram_pct: 50, sampled_at_ms: AT, load_1: 12.6, load_5: 9, cores: 4 };
-      expect(formatBox({ ...base, vitals }, NOW)).toContain('  load: 13 / 4 cores (5 min: 9) — busier than its cores · memory: 50% used');
+      expect(formatBox({ ...base, vitals }, NOW)).toContain('  load: 12.6 / 4 cores (5 min: 9) — busier than its cores · memory: 50% used');
+      // The flag follows the shown number: 12.04 shows as 12 on 12 cores, not flagged; 12.05 shows as 12.1, flagged.
+      expect(formatBox({ ...base, vitals: { ...vitals, load_1: 12.04, cores: 12 } }, NOW)).toContain('  load: 12 / 12 cores (5 min: 9) · ');
+      expect(formatBox({ ...base, vitals: { ...vitals, load_1: 12.06, cores: 12 } }, NOW)).toContain('  load: 12.1 / 12 cores (5 min: 9) — busier than its cores');
     });
 
     it('falls back to the CPU and RAM percentages an older bridge sends', () => {
