@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { buildLimits } from '../lib/spawn-capacity.js';
 import {
   createCodexLimitsRefresher, isWireLimitLine, BOX_LIMIT_LINES_MAX, BOX_STATUS_REPUBLISH_MS,
+  accountKey, reconcileLimitsIdentity,
 } from '../lib/box-status.js';
 
 const claude = (n) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Claude ${i}`, percent: i }));
@@ -12,7 +13,7 @@ const codex = (n) => Array.from({ length: n }, (_, i) => ({
 describe('buildLimits with codex lines (contract §1)', () => {
   it('keeps the legacy one-argument behaviour', () => {
     const lines = claude(2);
-    expect(buildLimits({ lines, fetchedAt: 5 })).toEqual({ as_of: 5, lines });
+    expect(buildLimits({ lines, fetchedAt: 5 })).toEqual({ as_of: 5, lines, claude: { as_of: 5 } });
   });
 
   it('puts Claude lines first, then Codex lines', () => {
@@ -31,7 +32,7 @@ describe('buildLimits with codex lines (contract §1)', () => {
 
   it('reports Codex lines alone (as_of from the codex cache) while the Claude cache is cold', () => {
     const out = buildLimits({ lines: null, fetchedAt: 0 }, { lines: codex(1), fetchedAt: 9 });
-    expect(out).toEqual({ as_of: 9, lines: codex(1) });
+    expect(out).toEqual({ as_of: 9, lines: codex(1), codex: { as_of: 9 } });
   });
 
   it('stamps the merged block with its OLDEST sample', () => {
@@ -39,6 +40,16 @@ describe('buildLimits with codex lines (contract §1)', () => {
     expect(buildLimits({ lines: claude(1), fetchedAt: 100 }, { lines: codex(1), fetchedAt: 500 }).as_of).toBe(100);
     // Codex lines all dropped (cap / invalid) -> only Claude's time counts.
     expect(buildLimits({ lines: claude(12), fetchedAt: 500 }, { lines: codex(1), fetchedAt: 100 }).as_of).toBe(500);
+  });
+
+  it('reports each provider\'s own sample time beside the deprecated combined as_of', () => {
+    const out = buildLimits({ lines: claude(1), fetchedAt: 500 }, { lines: codex(1), fetchedAt: 100 });
+    expect(out.claude).toEqual({ as_of: 500 });
+    expect(out.codex).toEqual({ as_of: 100 });
+    expect(out.as_of).toBe(100);
+    // A provider whose lines are all dropped gets no block.
+    expect(buildLimits({ lines: claude(12), fetchedAt: 500 }, { lines: codex(1), fetchedAt: 100 })).not.toHaveProperty('codex');
+    expect(buildLimits({ lines: null, fetchedAt: 0 }, { lines: codex(1), fetchedAt: 9 })).not.toHaveProperty('claude');
   });
 
   it('drops Codex lines the journal would reject rather than invalidating the whole block', () => {
@@ -148,5 +159,78 @@ describe('createCodexLimitsRefresher', () => {
     await expect(r.refresh()).resolves.toBe(true);
     expect(r.cache.lines).toEqual(codex(2));
     expect(r.cache.inflight).toBeNull();
+  });
+});
+
+describe('createCodexLimitsRefresher: account', () => {
+  const mk = (reads) => {
+    let t = 1_000_000;
+    const read = vi.fn(async () => reads.shift());
+    const r = createCodexLimitsRefresher({ read, available: () => true, refreshMs: 300_000, now: () => t });
+    return { r, read, advance: (ms) => { t += ms; } };
+  };
+  const alice = { id: 'acct-a', email: 'alice@example.com', plan: 'pro' };
+  const bob = { id: 'acct-b', email: 'bob@example.com', plan: 'plus' };
+
+  it('keeps the Codex login the lines were read under', async () => {
+    const { r } = mk([{ limits: codex(1), account: alice }]);
+    await r.refresh();
+    expect(r.cache.account).toEqual(alice);
+  });
+
+  it('drops the previous login\'s lines when a read names another login but returns no limits', async () => {
+    const { r, advance } = mk([{ limits: codex(1), account: alice }, { limits: [], limitsError: 'x', account: bob }]);
+    await r.refresh();
+    advance(300_000);
+    await expect(r.refresh()).resolves.toBe(false);
+    expect(r.cache.lines).toBeNull();
+    expect(r.cache.account).toEqual(bob);
+    expect(buildLimits(null, r.cache)).toBeNull();
+  });
+
+  it('a failed read of the same login keeps its lines', async () => {
+    const { r, advance } = mk([{ limits: codex(1), account: alice }, { limits: [], limitsError: 'x', account: alice }]);
+    await r.refresh();
+    advance(300_000);
+    await r.refresh();
+    expect(r.cache.lines).toEqual(codex(1));
+  });
+});
+
+describe('accountKey / reconcileLimitsIdentity', () => {
+  it('compares logins case-insensitively on id, email and org', () => {
+    expect(accountKey({ email: 'Alice@Example.com' })).toBe(accountKey({ email: 'alice@example.com' }));
+    expect(accountKey({ email: 'alice@example.com', org_id: 'o1' })).not.toBe(accountKey({ email: 'alice@example.com', org_id: 'o2' }));
+    expect(accountKey(null)).toBe('');
+  });
+
+  const filled = (identity) => ({
+    lines: claude(1), fetchedAt: 10, okAt: 10, attemptedAt: 10, identityKey: accountKey(identity),
+  });
+
+  it('keeps the lines while the login is unchanged', () => {
+    const cache = filled({ email: 'alice@example.com' });
+    expect(reconcileLimitsIdentity(cache, { email: 'alice@example.com' })).toBe(false);
+    expect(cache.lines).toEqual(claude(1));
+  });
+
+  it('drops the lines and the throttle after a re-login, so the box reports no Claude reading until a fresh one', () => {
+    const cache = filled({ email: 'alice@example.com' });
+    expect(reconcileLimitsIdentity(cache, { email: 'bob@example.com' })).toBe(true);
+    expect(cache).toMatchObject({ lines: null, fetchedAt: 0, okAt: 0, attemptedAt: 0, identityKey: undefined });
+    expect(buildLimits(cache)).toBeNull();
+  });
+
+  it('drops them on an organisation switch and on logout', () => {
+    const a = filled({ email: 'alice@example.com', org_id: 'o1' });
+    expect(reconcileLimitsIdentity(a, { email: 'alice@example.com', org_id: 'o2' })).toBe(true);
+    const b = filled({ email: 'alice@example.com' });
+    expect(reconcileLimitsIdentity(b, null)).toBe(true);
+  });
+
+  it('leaves a never-filled cache alone', () => {
+    const cache = { lines: null, fetchedAt: 0, attemptedAt: 5, identityKey: undefined };
+    expect(reconcileLimitsIdentity(cache, { email: 'bob@example.com' })).toBe(false);
+    expect(cache.attemptedAt).toBe(5);
   });
 });
