@@ -278,6 +278,7 @@ describe('secretKindsIn', () => {
       'password=P@ss(w0rd)2024', 'password=letmein{2024}', 'password=$uperSecret99', 'password=@Hunter2Hunter2',
       'password=my.secret.pass', 'password = config.password', 'token=&reference', 'token=*pointerx',
       'password: Tr0ub4dor(3x', 'password=hunter2(', 'password=P4ssw0rd[2024]', 'password={Xk9mQ2pL7v',
+      'password={hunter22}', 'token={password}',
       'token=abc=>defghij', 'password=correctHorseBatteryStaple', 'password=x.correctHorseBattery',
       'API_KEY=process.env.API_KEY', `password=${'a'.repeat(300)}`, `token=getSecret(${'x'.repeat(300)})`,
       `token=getSecret(x)${'y'.repeat(300)}`,
