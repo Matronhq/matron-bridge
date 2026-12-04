@@ -2411,28 +2411,32 @@ function startModelFallbackFromLimits() {
 // Logged-in Claude account for the status frame and box_status, read from
 // ~/.claude.json's oauthAccount (the same account every session on this
 // bridge runs as): {email, org_id?}. The file is re-parsed only when its
-// mtime or size changes (one stat per call), so a re-login is seen at the
+// mtime or size changes (one open and fstat per call), so a re-login is seen at the
 // next report instead of up to LIMITS_REFRESH_MS later. Read failures (file
 // missing mid-login, torn write) keep the previous value; a stale identity
 // beats a flickering one. `fresh` skips the stat shortcut.
 const accountIdentityCache = { identity: null, stamp: null };
 
 function getAccountIdentity({ fresh = false } = {}) {
-  const file = path.join(os.homedir(), '.claude.json');
-  let stamp;
+  // One descriptor for the stat and the read, so the stamp describes the
+  // bytes that were parsed.
+  let fd;
   try {
-    const st = fs.statSync(file);
-    stamp = `${st.mtimeMs}:${st.size}`;
+    fd = fs.openSync(path.join(os.homedir(), '.claude.json'), 'r');
   } catch {
     return accountIdentityCache.identity;
   }
-  if (!fresh && stamp === accountIdentityCache.stamp) return accountIdentityCache.identity;
   try {
-    const config = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    const st = fs.fstatSync(fd);
+    const stamp = `${st.mtimeMs}:${st.size}`;
+    if (!fresh && stamp === accountIdentityCache.stamp) return accountIdentityCache.identity;
+    const config = JSON.parse(fs.readFileSync(fd, 'utf-8'));
     accountIdentityCache.identity = claudeIdentityFromConfig(config);
     accountIdentityCache.stamp = stamp;
   } catch (e) {
     debug(`Could not read account email from ~/.claude.json: ${e.message}`);
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
   }
   return accountIdentityCache.identity;
 }
