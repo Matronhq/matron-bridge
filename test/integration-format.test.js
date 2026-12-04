@@ -132,3 +132,25 @@ describe('item_get: an untagged tap on an integration item', () => {
     expect(t).toContain('- [user, 1970-01-01T00:00:00.002Z] yes');
   });
 });
+
+describe('item_get: integration taps keep the trust checks', () => {
+  it("names another person's tap and quotes their note", () => {
+    const t = formatItemDetail({ item, comments: [{ id: 'c1', author: 'user', body: 'Only staging', action: 'Approve', contributor: { name: 'bob', via: 'user' }, created_at: 1 }] });
+    const lines = t.split('\n');
+    const i = lines.findIndex((l) => l.includes('tapped a button on an item integration'));
+    expect(lines[i]).toMatch(/^- \[bob \(another person\), /);
+    expect(t).toContain('  note with the tap, by bob:\n  | Only staging');
+    expect(t).not.toContain("the user's own words");
+  });
+
+  it('shows a failed signature check and the saved approval file', () => {
+    const failed = formatItemDetail({ item, comments: [{ id: 'c2', author: 'user', body: 'Approve', action: 'Approve', approval_check: { ok: false, reason: 'signature' }, created_at: 2 }] });
+    expect(failed).toMatch(/\(signature NOT verified on this box: signature\) tapped a button on an item integration "CI" filed/);
+    const ok = formatItemDetail({ item, comments: [{
+      id: 'c3', author: 'user', body: 'Approve', action: 'Approve', created_at: 3,
+      approval: { statement: JSON.stringify({ key_id: 'abcdef0123456789' }) }, approval_file: 'approvals/c3.json',
+    }] });
+    expect(ok).toMatch(/\(signed with the user's device key abcdef01\) tapped a button/);
+    expect(ok).toContain('  · signed approval saved as approvals/c3.json');
+  });
+});
