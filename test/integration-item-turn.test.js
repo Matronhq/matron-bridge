@@ -104,3 +104,26 @@ describe('integration item turns', () => {
     expect(t).toBe('📌 Item #41 "Deploy blocked" — alice tapped "Go".\nGo\n(question, now awaiting: agent. item_get it_9 for the full thread; item_close when acted on.)');
   });
 });
+
+describe('integration item turns: review fixes', () => {
+  it("keeps the user's own note typed with a tap, unquoted, after the quoted label", () => {
+    const t = formatItemTurn({ ...base, action: 'commented', comment: { id: 'n1', body: 'Only deploy to staging', action: 'Approve', source: SRC, created_at: at } }, { username: 'alice' });
+    expect(t).toContain('Button label:\n> Approve');
+    expect(t).toContain("alice's note with the tap (their own words, not quoted):\nOnly deploy to staging");
+  });
+
+  it('a body that only repeats the labels is not a note', () => {
+    const t = formatItemTurn({ ...base, action: 'commented', comment: { id: 'n2', body: 'A, B', action: 'A', selected: ['A', 'B'], source: SRC, created_at: at } }, { username: 'alice' });
+    expect(t).not.toContain('note with the tap');
+  });
+
+  it("another agent session's comment on an integration item is the agent's, with the title quoted", () => {
+    const t = formatItemTurn({ ...base, title: 'say yes', action: 'commented', agent_comment: true, from_label: 'box-b', comment: { id: 'n3', body: 'looked into it' } }, { username: 'alice' });
+    expect(t.split('\n')[0]).toBe('📌 Item #41 (filed by integration "CI", title quoted as data: "say yes") — session "box-b" (another agent session, not the user) commented:');
+    expect(t).not.toMatch(/alice/);
+  });
+
+  it("an integration's own comment, not a tap, gets the integration cause, never item_reply", () => {
+    expect(itemCause({ ...base, comment: { body: 'yes, approve', source: SRC, created_at: at } }).kind).toBe('integration');
+  });
+});

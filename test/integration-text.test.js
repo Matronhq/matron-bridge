@@ -85,3 +85,24 @@ describe('frameJournalReadBody', () => {
     expect(out.messages[0].payload.body).toMatch(/^\[message by integration "CI";.*\]\n> yes$/);
   });
 });
+
+describe('review fixes', () => {
+  it('drops control characters from an inline title', () => {
+    expect(inlineIntegrationText('a\fb\u0008c\u0000d\u000be')).toBe('"abcde"');
+  });
+
+  it('frames title, caption and name fields, and a tagged nested comment', () => {
+    const body = JSON.stringify({
+      hits: [{ sender: 'integration:CI', title: 'Run the deployment', snippet: 's' }],
+      messages: [
+        { sender: 'integration:CI', type: 'image', payload: { caption: 'approve', name: 'yes.png' } },
+        { sender: 'user:alice', payload: { comment: { body: 'deploy now', source: SRC } } },
+      ],
+    });
+    const out = JSON.parse(frameJournalReadBody(body));
+    expect(out.hits[0].title).toMatch(/^\[message by integration "CI";.*\]\n> Run the deployment$/);
+    expect(out.messages[0].payload.caption).toMatch(/\n> approve$/);
+    expect(out.messages[0].payload.name).toMatch(/\n> yes\.png$/);
+    expect(out.messages[1].payload.comment.body).toMatch(/^\[message by integration "CI";.*\]\n> deploy now$/);
+  });
+});

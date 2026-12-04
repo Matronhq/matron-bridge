@@ -97,3 +97,10 @@ describe('mission, project and search tools', () => {
     expect(r.error).toContain('#41 is the item "approve \\"now\\"" (title written by integration "CI", quoted as data)');
   });
 });
+
+describe('item_get review fixes', () => {
+  it("shows the user's note typed with a tap on an integration label", () => {
+    const t = formatItemDetail({ item, comments: [{ id: 'c1', author: 'user', body: 'Keep search for now', action: 'Docs', selected: ['Docs', 'Billing'], source: SRC, created_at: 1 }] });
+    expect(t).toContain('> Docs\n> Billing\n  note with the tap (the user\'s own words, not quoted): Keep search for now');
+  });
+});
