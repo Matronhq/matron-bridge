@@ -1327,6 +1327,18 @@ function journalHandleTransferFrame(frame) {
   }
 }
 
+// Log every rejected convo_upsert. The journal drops the whole frame (title,
+// summary, agent_kind and session_state with it), and the publisher's own
+// op_error logging warns once per code per connection, so a recurring
+// rejection goes silent after the first. This should never fire, so a repeat
+// is signal, not noise. Observational only: it never consumes the ref.
+function warnRejectedConvoUpsert(e) {
+  if (e?.code !== 'bad_request' || e?.ref !== 'convo_upsert') return;
+  console.warn('[journal] convo_upsert rejected, frame dropped (title/summary/state lost)', {
+    detail: e.detail ?? null, roomId: e.roomId ?? null,
+  });
+}
+
 // Box status lives in the journal (matron-journal #82): this box's activity,
 // usage limits, disk and account, sent as a `box_status` op so every client
 // sees them from /devices — including one that has never talked to this
@@ -1467,7 +1479,7 @@ const journalPublisher = createJournalPublisher({
   // and consumed the ref, so the invite manager never sees it. Op-error refs
   // are never shared between the two managers, so this ordering is not a
   // race, just "ask the spawn side first."
-  onOpError: (e) => { if (sessionControlHandlers?.onOpError?.(e)) return; if (agentSpawnHandlers?.onOpError?.(e)) return; agentInvites?.onOpError(e); },
+  onOpError: (e) => { warnRejectedConvoUpsert(e); if (sessionControlHandlers?.onOpError?.(e)) return; if (agentSpawnHandlers?.onOpError?.(e)) return; agentInvites?.onOpError(e); },
   ...(JOURNAL_STREAM_INTERVAL_MS ? { streamIntervalMs: JOURNAL_STREAM_INTERVAL_MS } : {}),
 });
 // Voice-note vocabulary: the built-in words (or WHISPER_PROMPT) plus this
@@ -3281,6 +3293,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         // so its established flag carries as well.
         restarted._journalBuffer = session._journalBuffer;
         restarted._journalTitleHint = session._journalTitleHint;
+        restarted._fallbackTitleApplied = session._fallbackTitleApplied;
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
@@ -4210,6 +4223,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         // Carry journal-mirror state (see the matching print-mode block).
         restarted._journalBuffer = session._journalBuffer;
         restarted._journalTitleHint = session._journalTitleHint;
+        restarted._fallbackTitleApplied = session._fallbackTitleApplied;
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
