@@ -1580,7 +1580,10 @@ function generateSecretLink(secretId, label, roomId, { ttlMs = LINK_EXPIRY_MS, m
   if (multiline) payloadObj.multiline = true;
   const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
   const sig = createHmac('sha256', HMAC_SECRET).update(payload).digest('base64url');
-  return shortenLink(`${VIEWER_BASE_URL}/secret?token=${payload}.${sig}`);
+  const appLink = `${VIEWER_BASE_URL}/secret?token=${payload}.${sig}`;
+  // People get the short link; the apps get the form's own address (see
+  // lib/secret-requests.js fileItem).
+  return { link: shortenLink(appLink), appLink };
 }
 
 function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneTime = true } = {}) {
