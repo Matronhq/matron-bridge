@@ -216,6 +216,19 @@ describe('createCodexLimitsRefresher: account and force', () => {
     expect(read).toHaveBeenCalledTimes(2);
     expect(r.cache.lines).toEqual(codex(2));
   });
+  it('a forced refresh behind an unforced read in flight makes its own forced read', async () => {
+    // Shutdown order: a stale Claude reading starts an unforced Codex refresh,
+    // then the shutdown asks for a forced one. Sharing the unforced read would
+    // return the reader's cached failure.
+    const { r, read } = mk([{ limitsError: 'cached failure' }, { limits: codex(2) }]);
+    const unforced = r.refresh();
+    const forced = r.refresh({ force: true });
+    await expect(unforced).resolves.toBe(false);
+    await expect(forced).resolves.toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith({ force: true });
+    expect(r.cache.lines).toEqual(codex(2));
+  });
 });
 
 describe('accountKey / reconcileLimitsIdentity', () => {
