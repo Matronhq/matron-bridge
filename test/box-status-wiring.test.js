@@ -49,7 +49,7 @@ describe('box status wiring', () => {
 
   it('feeds Codex lines from the account reader, only where Codex runs, on the Claude throttle', () => {
     const block = index.slice(index.indexOf('const codexLimits = createCodexLimitsRefresher('), index.indexOf('const codexLimits = createCodexLimitsRefresher(') + 700);
-    expect(block).toMatch(/read: \(\) => codexAccountReader\.read\(DEFAULT_WORKDIR\)/);
+    expect(block).toMatch(/read: \(\{ force \} = \{\}\) => codexAccountReader\.read\(DEFAULT_WORKDIR, \{ force \}\)/);
     expect(block).toMatch(/available: \(\) => detectCodexBinary\(\)/);
     expect(block).toMatch(/refreshMs: LIMITS_REFRESH_MS/);
     expect(block).toMatch(/onFresh: \(\) => publishBoxStatus\('codex limits refresh'\)/);
@@ -66,6 +66,10 @@ describe('box status wiring', () => {
 
   it('re-publishes on an unref\'d 5-minute heartbeat on every box, refreshing Codex where it runs and Claude on its schedule', () => {
     expect(index).toMatch(/_boxStatusRepublishHandle = setInterval\(\(\) => \{\n\s*if \(codexSpawnable\(\)\) refreshCodexLimits\(\);\n\s*heartbeatClaudeLimits\(\);\n\s*publishBoxStatus\('heartbeat'\);\n\s*\}, BOX_STATUS_REPUBLISH_MS\);\n\s*if \(typeof _boxStatusRepublishHandle\.unref === 'function'\) _boxStatusRepublishHandle\.unref\(\);/);
+    // Session start/stop stamp lastLiveSessionAt too, so a session shorter than a tick still counts.
+    expect(index).toMatch(/class SessionMap extends Map \{[\s\S]*?set\(key, value\) \{ lastLiveSessionAt = Date\.now\(\);[\s\S]*?delete\(key\) \{ if \(this\.has\(key\)\) lastLiveSessionAt = Date\.now\(\);/);
+    expect(index).toMatch(/const sessions = new SessionMap\(\);/);
+    expect(index).toMatch(/read: \(\{ force \} = \{\}\) => codexAccountReader\.read\(DEFAULT_WORKDIR, \{ force \}\),/);
     const hb = index.slice(index.indexOf('function heartbeatClaudeLimits('), index.indexOf('function heartbeatClaudeLimits(') + 700);
     expect(hb).toMatch(/if \(!JOURNAL_ENABLED\) return null;/);
     expect(hb).toMatch(/syncClaudeIdentity\(\);/);

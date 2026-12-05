@@ -1828,7 +1828,13 @@ function findPersistedAgentSession(agent, sessionId) {
 
 // --- Session Manager ---
 
-const sessions = new Map(); // roomId -> session
+// A session that starts and stops between two heartbeat ticks is never seen by
+// the sampler (heartbeatClaudeLimits), so both ends stamp lastLiveSessionAt.
+class SessionMap extends Map {
+  set(key, value) { lastLiveSessionAt = Date.now(); return super.set(key, value); }
+  delete(key) { if (this.has(key)) lastLiveSessionAt = Date.now(); return super.delete(key); }
+}
+const sessions = new SessionMap(); // roomId -> session
 
 // Persistent, crash-safe write-ahead outbox for queued_release resolutions
 // (loop #536). Constructed here so it loads + relabels any inherited on-disk
@@ -2302,7 +2308,7 @@ const codexAccountReader = createCodexAccountReader();
 // only where Codex can run. A failed read keeps the previous lines
 // (lib/box-status.js).
 const codexLimits = createCodexLimitsRefresher({
-  read: () => codexAccountReader.read(DEFAULT_WORKDIR),
+  read: ({ force } = {}) => codexAccountReader.read(DEFAULT_WORKDIR, { force }),
   available: () => detectCodexBinary(),
   refreshMs: LIMITS_REFRESH_MS,
   onFresh: () => publishBoxStatus('codex limits refresh'),

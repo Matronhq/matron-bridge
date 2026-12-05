@@ -108,6 +108,15 @@ describe('createCodexLimitsRefresher', () => {
     expect(onFresh).toHaveBeenCalledTimes(1);
   });
 
+  it('passes force on to read, so a forced refresh bypasses the reader cache too', async () => {
+    const { r, read, advance } = mk();
+    await r.refresh();
+    expect(read).toHaveBeenLastCalledWith({ force: false });
+    advance(1);
+    await r.refresh({ force: true });
+    expect(read).toHaveBeenLastCalledWith({ force: true });
+  });
+
   it('throttles to refreshMs and coalesces concurrent calls', async () => {
     const { r, read, advance } = mk();
     const a = r.refresh();
