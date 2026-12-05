@@ -273,6 +273,13 @@ describe('createSecretRequests.create', () => {
     expect(h.chat[0].info.plain).not.toContain('t-long');
   });
 
+  it('files the browser link alone when the apps\' link would not fit', async () => {
+    const h = makeHarness({ generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: null }) });
+    await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    expect(h.items.calls.create[0].body).toContain('https://viewer.example/l/abc');
+    expect(h.items.calls.create[0].links).toBeUndefined();
+  });
+
   it('files no link when the viewer is not configured', async () => {
     const h = makeHarness({ generateLink: () => null });
     await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
