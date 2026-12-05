@@ -253,6 +253,54 @@ describe('secretKindsIn', () => {
     expect(secretKindsIn(text)).toEqual(expected);
   });
 
+  // The password_assignment matcher is stricter than its regex (which stays
+  // the superset); these are the values it must not count as secrets.
+  describe('password_assignment values', () => {
+    const kinds = (t) => secretKindsIn(t).filter((k) => k === 'password_assignment');
+    it.each([
+      'token:e.accessToken', 'const R=x;secret=getSecret(x)', 'token=self._token_cache',
+      'token = items[0]long', 'secret={value:abcdefgh}', 'token=a=>b.cdefgh', 'token=$HOME_TOKEN',
+      'token=${HOME_TOKEN}', 'secret=self._cache.value', 'secret=process.env.SOME_SECRET',
+      'token: accessToken', 'token=undefined', 'secret=getSecretFromVault', 'token: e.accessToken,',
+      'token: string', 'password: string;', 'token=getToken();',
+      'secret=os.getenv(KEY_NAME)', 'token=env[KEY_NAME]', 'token={{secretValue}}', 'secret={value,other}',
+      'token=e=>e.accessToken', 'token=(x)=>x.tokenValue', 'password=newPassword', 'token=e.apiKey',
+    ])('does not count %j', (text) => {
+      expect(kinds(text), text).toEqual([]);
+    });
+
+    it.each([
+      'password=hunter2hunter2', 'token=abc123def456ghi', 'secret: "getSecretFromVault"',
+      "token: 'e.accessToken'", 'password = "hasnospaces"', 'token=1234567890', 'passwd=Abcdef-ghij',
+      'token=e.token2.9bad', 'token=abc.123456789',
+      'DB_PASSWORD=mysecretpassword', 'PASSWORD=CorrectHorseBatteryStaple', 'api_key=abcDEFghiJKLmnoPQRstuVWXyz',
+      'password=secret_pass_word', 'export API_TOKEN=s3cr3tValue99;', 'password=hunter2,hunter2',
+      'password=P@ss(w0rd)2024', 'password=letmein{2024}', 'password=$uperSecret99', 'password=@Hunter2Hunter2',
+      'password=my.secret.pass', 'password = config.password', 'token=&reference', 'token=*pointerx',
+      'password: Tr0ub4dor(3x', 'password=hunter2(', 'password=P4ssw0rd[2024]', 'password={Xk9mQ2pL7v',
+      'password={hunter22}', 'token={password}',
+      'token=abc=>defghij', 'password=correctHorseBatteryStaple', 'password=x.correctHorseBattery',
+      'API_KEY=process.env.API_KEY', `password=${'a'.repeat(300)}`, `token=getSecret(${'x'.repeat(300)})`,
+      `token=getSecret(x)${'y'.repeat(300)}`,
+    ])('counts %j', (text) => {
+      expect(kinds(text), text).toEqual(['password_assignment']);
+    });
+
+    it('still flags a real secret after a code match on the same line', () => {
+      expect(kinds('token:e.accessToken, password=hunter2hunter2')).toEqual(['password_assignment']);
+      expect(kinds('token=f(x);secret="realsecretvalue"')).toEqual(['password_assignment']);
+      expect(kinds('token:e.accessToken,password="realsecret1"')).toEqual(['password_assignment']);
+    });
+
+    it('stays linear on a long minified run of code assignments', () => {
+      const t = Date.now();
+      kinds('token=a.b,'.repeat(1 << 17));
+      kinds('token=f(x)'.repeat(1 << 17));
+      kinds('PASSWORD'.repeat(1 << 17));
+      expect(Date.now() - t).toBeLessThan(5000);
+    });
+  });
+
   // A synchronous regex blocks the event loop, so a quadratic match would
   // hang rather than time out; keep the inputs big enough to notice.
   it('stays linear on long runs that defeat the plain regexes', () => {
