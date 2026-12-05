@@ -31,6 +31,12 @@ describe('items tracker wiring', () => {
     expect(index).toMatch(/uploadLocalFile: \(session, reqPath\) => resolveAndUploadLocalFile\(\{ session, reqPath, publisher: journalPublisher \}\)/);
   });
 
+  it('callItems attaches an idempotency key for create and comment', () => {
+    expect(askUser).toContain('itemIdemKey');
+    expect(askUser).toMatch(/name === 'create' \|\| name === 'comment'/);
+    expect(askUser).toMatch(/payload\.idem_key = itemIdemKey\(/);
+  });
+
   it('hands the item attachment saver to both the 📌 turn router and the item_get handler', () => {
     // Without this an attachment on an item reaches the agent as a name only
     // and the user has to send the file again in chat.

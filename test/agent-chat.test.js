@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { z } from 'zod';
+import { readApiHeaderFile, explainUnauthorized } from '../lib/api-header-file.js';
 import { createAgentChatHandlers, probeJoinedRoom } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { formatMuteAnnouncement, parseMuteAnnouncement, PEER_MUTED_SEND_NOTE } from '../lib/room-delivery.js';
@@ -1887,6 +1892,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     ['agent_chat_accept', '/agent-chat-accept', ['roomId: ROOM_ID', 'room_id']],
     ['agent_chat_refuse', '/agent-chat-refuse', ['roomId: ROOM_ID', 'room_id', 'reason']],
     ['agent_chat_join', '/agent-chat-join', ['roomId: ROOM_ID', 'room_id', 'justification']],
+    ['agent_chat_invite', '/agent-chat-invite', ['roomId: ROOM_ID', 'room_id', 'target_convo_id', 'justification']],
     ['agent_chat_mute', '/agent-chat-mute', ['roomId: ROOM_ID', 'room_id', 'reason']],
     ['agent_chat_unmute', '/agent-chat-unmute', ['roomId: ROOM_ID', 'room_id']],
     ['agent_chat_read', '/agent-chat-read', ['roomId: ROOM_ID', 'room_id', 'limit']],
@@ -1902,6 +1908,40 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
       const block = toolBlock(name);
       expect(block, `${name} fetches ${path}`).toContain('${BRIDGE_API}' + path + '`');
       for (const key of keys) expect(block, `${name} body carries ${key}`).toContain(key);
+    }
+  });
+
+  it.each([
+    ['agent_sessions', '/agent-sessions', {}],
+    ['agent_chat_invite', '/agent-chat-invite', { room_id: 'room-1', target_convo_id: 'convo-remote', justification: 'Review together' }],
+  ])('%s sends the session token through the authenticated bridge helper', async (name, route, args) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'agent-chat-auth-'));
+    try {
+      const headerFile = path.join(dir, 'session.header');
+      writeFileSync(headerFile, 'X-Matron-Session-Token: session-test-token\n', { mode: 0o600 });
+      const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ sessions: [], status: 'accepted' }) }));
+      let handler;
+      const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
+      runInNewContext(`${helper}\nserver.tool(\n${toolBlock(name)}`, {
+        server: { tool: (_name, _description, _schema, callback) => { handler = callback; } },
+        z, fetch, readApiHeaderFile, explainUnauthorized,
+        process: { env: { MATRON_BRIDGE_API_HEADER_FILE: headerFile } },
+        BRIDGE_API: 'http://127.0.0.1:9802', ROOM_ID: '!sess',
+        describeRoomOutcome: () => 'accepted',
+      });
+      const result = await handler(args);
+      expect(result.content[0].text).not.toMatch(/^Error:/);
+      expect(fetch).toHaveBeenCalledOnce();
+      const [url, options] = fetch.mock.calls[0];
+      expect(url).toBe(`http://127.0.0.1:9802${route}`);
+      expect(options.method).toBe('POST');
+      expect(options.headers).toEqual({
+        'Content-Type': 'application/json',
+        'X-Matron-Session-Token': 'session-test-token',
+      });
+      expect(JSON.parse(options.body)).toMatchObject({ roomId: '!sess', ...args });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

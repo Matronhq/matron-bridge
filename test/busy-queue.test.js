@@ -1640,6 +1640,20 @@ describe('index.js queued-send finalizer', () => {
       .toBeLessThan(harness.emitRelease.mock.invocationCallOrder[0]);
   });
 
+  it('retains a detached batch and its cards when merged dispatch throws', () => {
+    const h = loadFlushHarness();
+    h.dispatchMergedFlush.mockImplementation(() => { throw new Error('stdin closed'); });
+    const queued = [[{ type: 'text', text: 'retry me' }]];
+    const later = [{ type: 'text', text: 'later' }];
+    const notification = { id: 'pr_1::0' };
+    const session = { alive: true, queuedMessages: [later], queueNotifications: [notification] };
+    expect(h.flushQueue(session, queued)).toBe(false);
+    expect(session.queuedMessages).toEqual([...queued, later]);
+    expect(session.queueNotifications).toEqual([notification]);
+    expect(h.emitRelease).not.toHaveBeenCalled();
+    expect(h.dropItem).not.toHaveBeenCalled();
+  });
+
   it('skips a batch notification whose registry entry is no longer live', () => {
     const harness = loadFlushHarness();
     const queued = [[{ type: 'text', text: 'live' }], [{ type: 'text', text: 'stale' }]];
