@@ -237,6 +237,7 @@ import { createItemTurnRouter } from './lib/items-turn.js';
 import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-text.js';
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
 import { createSecretRequests, isOwnSecretFileName, requestSecretForSession } from './lib/secret-requests.js';
+import { buildSecretLinks } from './lib/secret-links.js';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush } from './lib/queue-flush.js';
 import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
@@ -1578,10 +1579,9 @@ function generateSecretLink(secretId, label, roomId, { ttlMs = LINK_EXPIRY_MS, m
   if (context) payloadObj.context = context;
   if (convoId) payloadObj.convoId = convoId;
   if (multiline) payloadObj.multiline = true;
-  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
-  const sig = createHmac('sha256', HMAC_SECRET).update(payload).digest('base64url');
-  return shortenLink(`${VIEWER_BASE_URL}/secret?token=${payload}.${sig}`);
+  return buildSecretLinks({ baseUrl: VIEWER_BASE_URL, hmacSecret: HMAC_SECRET, payload: payloadObj, shorten: shortenLink });
 }
+
 
 function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneTime = true } = {}) {
   if (!HMAC_SECRET || !VIEWER_BASE_URL) return null;
