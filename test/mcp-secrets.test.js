@@ -260,9 +260,12 @@ describe('Windows command resolution', () => {
     const plan = windowsSpawnPlan('git', ['status'], { env, platform: 'win32', exists: has('C:\\bin\\git.EXE') });
     expect(plan).toEqual({ file: 'C:\\bin\\git.EXE', args: ['status'], options: {} });
   });
-  it('doubles backslashes at the end of a quoted argument', () => {
-    const plan = windowsSpawnPlan('npx', ['C:\\My Projects\\', 'x'], { env, platform: 'win32', exists: has('C:\\node\\npx.CMD') });
-    expect(plan.args[3]).toBe('"C:\\node\\npx.CMD "C:\\My Projects\\\\" x"');
+  it('refuses an argument that needs quoting and ends in a backslash, but not one that does not', () => {
+    const exists = has('C:\\node\\npx.CMD');
+    const refused = windowsSpawnPlan('npx', ['C:\\My Projects\\'], { env, platform: 'win32', exists });
+    expect(refused.error).toMatch(/ends in a backslash/);
+    const fine = windowsSpawnPlan('npx', ['C:\\Projects\\', 'C:\\My Projects\\x'], { env, platform: 'win32', exists });
+    expect(fine.error).toBeUndefined();
   });
   it('refuses a .cmd argument it cannot quote safely', () => {
     const plan = windowsSpawnPlan('npx', ['%PATH%'], { env, platform: 'win32', exists: has('C:\\node\\npx.CMD') });
@@ -281,5 +284,8 @@ describe('status does not show an extra that was left out', () => {
   it('all three spawns record the skipped extras and the status header filters them', () => {
     expect(src.match(/skippedMcpExtras: \w+\.skipped\.map/g)).toHaveLength(3);
     expect(src).toContain('!session.skippedMcpExtras?.includes(extra)');
+    // The start and later messages list what the session got, not what was requested.
+    expect(src).toContain('.filter((e) => !session.skippedMcpExtras?.includes(e))');
+    expect(src).toContain('.filter((e) => !restarted.skippedMcpExtras?.includes(e))');
   });
 });

@@ -8271,7 +8271,7 @@ async function handleCommand(roomId, text, sendReply) {
         persistSession(roomId, restarted.claudeSessionId, restarted.workdir, restarted.originRoomId,
           { model: restartModelFlag.model, ...explicitModelFlag(restartModelFlag.model) });
       }
-      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, DEFAULT_MCP_EXTRAS);
+      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, DEFAULT_MCP_EXTRAS).filter((e) => !restarted.skippedMcpExtras?.includes(e));
       const extrasLine = shownRestartExtras.length > 0
         ? `\nExtras: ${shownRestartExtras.join(', ')}`
         : '';
