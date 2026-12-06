@@ -483,8 +483,12 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   name, and the bridge keeps the submission in a 0600 file under
   `~/.secrets/mcp-extras/` instead of handing it to the agent. The server is
   started through `bin/mcp-secret-exec.js`, which reads the file at server
-  start and puts the value in that server's environment only, so it is never
-  in a config file, argv, chat, a log or the agent's own environment. A session
+  start and puts the value in that server's environment only, so it is kept
+  out of chat, config, argv and the agent's environment. It is not protected
+  from a same-user agent's file tools: agents run as the same user as the
+  bridge and could read the file or the server's process environment. Real
+  isolation needs a separate system user or a proxy, which is a follow-up. A
+  session
   that starts with an extra whose secret is not stored yet leaves that extra
   out and says so in chat; start a new session once the secret is saved. Secret
   refs are supported only for stdio servers inside `mcpExtras`: a ref on an

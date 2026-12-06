@@ -296,7 +296,7 @@ import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
 import { trimChatHistory } from './lib/chat-history-cap.js';
 import { codexMcpPlan } from './lib/codex-mcp.js';
-import { createMcpSecretStore, referencedSecretNames, validateMcpExtras } from './lib/mcp-secrets.js';
+import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
@@ -574,10 +574,8 @@ function mcpConfigPathFor(extras = []) {
 // Said in chat once the session exists (sendToRoom journals only for a
 // registered session), for each extra that was left out.
 function postSkippedExtrasNotice(roomId, skipped) {
-  for (const { extra, missing } of skipped || []) {
-    const names = missing.map((n) => `"${n}"`).join(', ');
-    Promise.resolve(sendToRoom(roomId,
-      `The "${extra}" extra needs a secret and was left out of this session. Ask the agent to request ${names} securely (request_secret with store_as), then /restart.`)).catch(() => {});
+  for (const entry of skipped || []) {
+    Promise.resolve(sendToRoom(roomId, skippedExtraNotice(entry))).catch(() => {});
   }
 }
 
@@ -13123,6 +13121,7 @@ const secretRequests = createSecretRequests({
   removeSecretFile: (filePath) => { fs.unlink(filePath, () => {}); },
   // store_as: kept for an MCP extra in the bridge's own store, never given to the agent.
   storeSecret: (name, value) => { MCP_SECRET_STORE.write(name, value); },
+  hasStoredSecret: (name) => MCP_SECRET_STORE.has(name),
   // The file's hour starts when its turn is delivered; restamping mtime lets
   // the startup sweep count from the same moment after a restart.
   touchSecretFile: (filePath, mtimeMs) => {

@@ -118,6 +118,7 @@ function makeHarness(opts = {}) {
     }),
     removeSecretFile: (p) => removed.push(p),
     ...(opts.storeSecret ? { storeSecret: opts.storeSecret } : {}),
+    ...(opts.hasStoredSecret ? { hasStoredSecret: opts.hasStoredSecret } : {}),
     touchSecretFile: (p, mtimeMs) => touched.push({ path: p, mtimeMs }),
     ...(opts.awaitingDelivery ? { awaitingDelivery: opts.awaitingDelivery } : {}),
     listSecretFiles: opts.listSecretFiles ?? (() => []),
@@ -1066,6 +1067,38 @@ describe('store_as: a secret kept for an MCP extra', () => {
     expect(stored).toEqual([]);
     expect(h.files.get('sec-1')).toBe(DUMMY);
     expect(h.turns[0].text).toContain('read it from /tmp/secrets/sec-1.txt');
+  });
+
+  it('rejects a value that is only whitespace and keeps the request pending', async () => {
+    const { h, stored } = make();
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    const res = await h.store.submit('sec-1', '  \r\n ');
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe(400);
+    expect(stored).toEqual([]);
+    expect(h.store.isPending('sec-1')).toBe(true);
+  });
+
+  it('says on the item, the chat line and the form that it replaces a stored value', async () => {
+    const labels = [];
+    const h = makeHarness({
+      storeSecret: () => {},
+      hasStoredSecret: (n) => n === 'ci-token',
+      generateLink: (secretId, { label }) => { labels.push(label); return `https://viewer.example/secret?token=${secretId}`; },
+    });
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    expect(h.items.calls.create[0].body).toContain('This replaces the value already stored');
+    expect(h.chat[0].info.plain).toContain('This replaces the stored value.');
+    expect(labels[0]).toContain('replaces the stored value');
+    // The persisted label is the agent's own.
+    expect(h.store.peekForTest('sec-1').label).toBe('CI token');
+  });
+
+  it('does not say so when nothing is stored yet', async () => {
+    const h = makeHarness({ storeSecret: () => {}, hasStoredSecret: () => false });
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    expect(h.items.calls.create[0].body).not.toContain('replaces');
+    expect(h.chat[0].info.plain).not.toContain('replaces');
   });
 
   describe('requestSecretForSession', () => {

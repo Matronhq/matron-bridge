@@ -5,9 +5,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildMcpServers, mcpExtrasCatalogue } from '../lib/mcp-config.js';
+import { resolveWindowsCommand, windowsSpawnPlan } from '../lib/win-command.js';
 import { codexMcpConfig, codexMcpPlan } from '../lib/codex-mcp.js';
 import {
-  createMcpSecretStore, isValidSecretName, referencedSecretNames, validateMcpExtras,
+  createMcpSecretStore, isValidSecretName, referencedSecretNames, skippedExtraNotice, validateMcpExtras,
 } from '../lib/mcp-secrets.js';
 
 const EXEC = fileURLToPath(new URL('../bin/mcp-secret-exec.js', import.meta.url));
@@ -174,10 +175,99 @@ describe('bin/mcp-secret-exec.js', () => {
     expect(r.stdout).toBe(DUMMY);
     expect(r.status).toBe(0);
   });
+  it('does not start the server with a blank secret', () => {
+    const blank = path.join(tmp, 'blank');
+    fs.writeFileSync(blank, ' \n', { mode: 0o600 });
+    const r = spawnSync(process.execPath, [EXEC, '--env', `CI_TOKEN=${blank}`, '--', 'node', ...printEnv], { encoding: 'utf-8' });
+    expect(r.status).toBe(3);
+  });
   it('does not start the server with a missing or empty secret', () => {
     const r = spawnSync(process.execPath, [EXEC, '--env', `CI_TOKEN=${path.join(tmp, 'none')}`, '--', 'node', ...printEnv], { encoding: 'utf-8' });
     expect(r.status).toBe(3);
     expect(r.stdout).toBe('');
     expect(r.stderr).not.toContain(DUMMY);
+  });
+});
+
+describe('launcher unwrapping still happens for a server with secrets', () => {
+  const cfg = { mcpServers: {}, mcpExtras: { browser: { b: {
+    command: './hooks/xvfb-wrap.sh', args: ['node', './x.js'], env: { T: { secret: 'ci-token' } },
+  } } } };
+  it.each(['darwin', 'win32'])('%s: the wrapped command is the real one, not the Xvfb launcher', (platform) => {
+    const { config } = buildMcpServers({ baseConfig: cfg, extras: ['browser'], secrets: storeWith('ci-token'), askUserBaseDir: '/b', platform });
+    const { command, args } = config.mcpServers.b;
+    expect(command).toBe('node');
+    expect(args.slice(args.indexOf('--') + 1)).toEqual(['node', './x.js']);
+    expect(JSON.stringify(config)).not.toContain('xvfb');
+  });
+  it('linux keeps the launcher, wrapped by the secret reader', () => {
+    const { config } = buildMcpServers({ baseConfig: cfg, extras: ['browser'], secrets: storeWith('ci-token'), askUserBaseDir: '/b', platform: 'linux' });
+    const { args } = config.mcpServers.b;
+    expect(args.slice(args.indexOf('--') + 1)).toEqual(['/b/hooks/xvfb-wrap.sh', 'node', './x.js']);
+  });
+});
+
+describe('invalid secret names', () => {
+  const cfg = { mcpServers: {}, mcpExtras: { x: { s: { command: 'node', env: { T: { secret: 'Bad_Name' } } } } } };
+  it('the skip entry and notice say to fix the config', () => {
+    const { skipped } = buildMcpServers({ baseConfig: cfg, extras: ['x'], secrets: storeWith() });
+    expect(skipped).toEqual([{ extra: 'x', missing: ['Bad_Name'], invalid: ['Bad_Name'] }]);
+    expect(skippedExtraNotice(skipped[0])).toContain('Fix the config');
+  });
+  it('a missing but valid name says to request it securely', () => {
+    expect(skippedExtraNotice({ extra: 'ci', missing: ['ci-token'] })).toContain('request_secret with store_as');
+  });
+});
+
+describe('secret store hardening', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-secrets-h-'));
+  it('a blank file counts as missing', () => {
+    const store = createMcpSecretStore({ dir: path.join(base, 'a') });
+    store.write('ci-token', ' \n\t');
+    expect(store.has('ci-token')).toBe(false);
+    store.write('ci-token', DUMMY);
+    expect(store.has('ci-token')).toBe(true);
+  });
+  it.skipIf(process.platform === 'win32')('tightens an existing directory to 0700 and leaves no temp file', () => {
+    const dir = path.join(base, 'b');
+    fs.mkdirSync(dir, { mode: 0o755 });
+    fs.chmodSync(dir, 0o755);
+    createMcpSecretStore({ dir }).write('ci-token', DUMMY);
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    expect(fs.readdirSync(dir)).toEqual(['ci-token']);
+  });
+  it('creates the temp file exclusively', () => {
+    const calls = [];
+    const fake = {
+      mkdirSync: () => {}, chmodSync: () => {}, renameSync: () => {}, unlinkSync: () => {},
+      writeFileSync: (p, v, o) => calls.push(o),
+    };
+    createMcpSecretStore({ dir: '/x', fsImpl: fake }).write('ci-token', DUMMY);
+    expect(calls).toEqual([{ flag: 'wx', mode: 0o600 }]);
+  });
+});
+
+describe('Windows command resolution', () => {
+  const env = { PATH: 'C:\\node;C:\\bin', PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  const has = (...files) => (p) => files.includes(p);
+  it('finds npx.cmd through PATHEXT and runs it through cmd.exe', () => {
+    const plan = windowsSpawnPlan('npx', ['-y', '@scope/pkg', 'a b'], { env, platform: 'win32', exists: has('C:\\node\\npx.CMD'), comspec: 'cmd.exe' });
+    expect(plan.file).toBe('cmd.exe');
+    expect(plan.args).toEqual(['/d', '/s', '/c', '"C:\\node\\npx.CMD -y @scope/pkg "a b""']);
+    expect(plan.options).toEqual({ windowsVerbatimArguments: true });
+  });
+  it('an .exe is started directly', () => {
+    const plan = windowsSpawnPlan('git', ['status'], { env, platform: 'win32', exists: has('C:\\bin\\git.EXE') });
+    expect(plan).toEqual({ file: 'C:\\bin\\git.EXE', args: ['status'], options: {} });
+  });
+  it('refuses a .cmd argument it cannot quote safely', () => {
+    const plan = windowsSpawnPlan('npx', ['%PATH%'], { env, platform: 'win32', exists: has('C:\\node\\npx.CMD') });
+    expect(plan.error).toMatch(/cannot start npx/);
+  });
+  it('is a pass-through on other platforms', () => {
+    expect(windowsSpawnPlan('npx', ['-y'], { platform: 'linux' })).toEqual({ file: 'npx', args: ['-y'], options: {} });
+  });
+  it('resolves nothing it cannot find', () => {
+    expect(resolveWindowsCommand('nope', { env, exists: () => false })).toBeNull();
   });
 });

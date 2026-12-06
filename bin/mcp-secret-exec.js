@@ -7,6 +7,7 @@
 // start with an empty credential.
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
+import { windowsSpawnPlan } from '../lib/win-command.js';
 
 const argv = process.argv.slice(2);
 const secrets = {};
@@ -30,7 +31,7 @@ const env = { ...process.env };
 for (const [name, file] of Object.entries(secrets)) {
   let value = '';
   try { value = fs.readFileSync(file, 'utf-8').replace(/[\r\n]+$/, ''); } catch { /* reported below */ }
-  if (!value) {
+  if (!value.trim()) {
     console.error(`mcp-secret-exec: the secret for ${name} is missing or empty`);
     process.exit(3);
   }
@@ -39,7 +40,12 @@ for (const [name, file] of Object.entries(secrets)) {
 
 // `node` means the node running this wrapper: a launcher with a bare PATH may
 // not have it.
-const child = spawn(command === 'node' ? process.execPath : command, args, { env, stdio: 'inherit' });
+const plan = windowsSpawnPlan(command === 'node' ? process.execPath : command, args, { env });
+if (plan.error) {
+  console.error(`mcp-secret-exec: ${plan.error}`);
+  process.exit(2);
+}
+const child = spawn(plan.file, plan.args, { env, stdio: 'inherit', ...plan.options });
 child.on('error', (e) => { console.error(`mcp-secret-exec: could not start ${command}: ${e.code || e.message}`); process.exit(127); });
 child.on('exit', (code, signal) => process.exit(signal ? 1 : code ?? 1));
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => child.kill(sig));
