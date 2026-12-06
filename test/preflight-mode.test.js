@@ -178,7 +178,10 @@ it('validates boot configuration and its numeric boundaries in gate mode', async
     file: 'KEY=value', env: { SHOW_FILE_UPLOAD_TIMEOUT_MS: timeout, MATRON_CODE_UPDATE_FORCE_AFTER_MS: '0',
       MATRON_CODE_UPDATE_POLL_MS: '9007199254740991' },
   })).code).toBe(0);
-  expect((await f.run('gate', { file: 'KEY=value', env: { SHOW_FILE_ARTIFACT_ROOTS: f.checkout } })).code).toBe(0);
+  // SHOW_FILE_ARTIFACT_ROOTS is colon-separated, so a Windows drive path cannot be one root.
+  if (process.platform !== 'win32') {
+    expect((await f.run('gate', { file: 'KEY=value', env: { SHOW_FILE_ARTIFACT_ROOTS: f.checkout } })).code).toBe(0);
+  }
   for (const tokenFile of ['empty.env', 'unreadable.env']) {
     const tokenPath = path.join(f.checkout, tokenFile);
     if (tokenFile === 'empty.env') fs.writeFileSync(tokenPath, '');
