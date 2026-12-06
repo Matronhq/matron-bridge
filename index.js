@@ -910,6 +910,17 @@ if (PREFLIGHT_MODE === 'gate') {
     console.error('[preflight] JOURNAL_WS_URL and journal token required');
     process.exit(1);
   }
+  // The approval checks startup runs below: MATRON_LOCKED=1 needs a keys file,
+  // and a set keys file must be usable. No nonce ledger, so nothing is read or
+  // written beyond the keys file itself.
+  try {
+    const approval = readApprovalConfig(process.env, { journalWsUrl: JOURNAL_WS_URL });
+    createApprovalGate({ keysFile: approval.keysFile, maxAgeMs: approval.maxAgeMs, noncesFile: null,
+      journalHost: approval.journalHost, user: () => null, log: console });
+  } catch {
+    console.error('[preflight] invalid approval keys configuration');
+    process.exit(1);
+  }
   console.error('[preflight] ok');
   process.exit(0);
 }

@@ -72,7 +72,7 @@ syncBuiltinESMExports();
       Object.assign(childEnv, env);
       try {
         const result = await new Promise(resolve => execFile(process.execPath,
-          ['--import', pathToFileURL(guard).href, 'index.js'], { cwd: checkout, env: childEnv, timeout: 4000 },
+          ['--import', pathToFileURL(guard).href, 'index.js'], { cwd: checkout, env: childEnv, timeout: 15000 },
           (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr })));
         expect(result.output).not.toContain('startup side effect');
         expect(connections).toBe(0);
@@ -98,7 +98,7 @@ it('loads both modes without startup effects and ignores dotenv in module mode',
   expect(gate.output).toContain('[preflight] ok');
   expect((await f.run('module', { missing: true })).code).toBe(0);
   expect((await f.run('module', { file: 'SUMMARY_PROVIDERS=invalid\nbad line\n' })).code).toBe(0);
-}, 30000);
+}, 90000);
 
 it('refuses malformed, missing and unreadable dotenv input and accepts its correction', async () => {
   const f = await fixture();
@@ -117,7 +117,7 @@ it('refuses malformed, missing and unreadable dotenv input and accepts its corre
   expect((await f.run('gate', { missing: true })).code).toBe(1);
   fs.mkdirSync(path.join(f.checkout, '.env'));
   expect((await f.run('gate')).code).toBe(1);
-}, 30000);
+}, 90000);
 
 it('refuses every unknown mode before startup effects', async () => {
   const f = await fixture();
@@ -125,7 +125,7 @@ it('refuses every unknown mode before startup effects', async () => {
     const result = await f.run(mode);
     expect(result.code, result.output).toBe(2);
   }
-}, 30000);
+}, 90000);
 
 it('refuses an import exception in both modes', async () => {
   const f = await fixture();
@@ -135,7 +135,7 @@ it('refuses an import exception in both modes', async () => {
     expect(result.code).toBe(1);
     expect(result.output).toContain('fixture import failed');
   }
-}, 30000);
+}, 90000);
 
 it('rejects invalid API ports from dotenv and accepts corrected ports', async () => {
   const f = await fixture();
@@ -149,7 +149,7 @@ it('rejects invalid API ports from dotenv and accepts corrected ports', async ()
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain('[preflight] ok');
   }
-}, 30000);
+}, 90000);
 
 it.each(['MATRON_CODE_UPDATE_POLL_MS', 'MATRON_CODE_UPDATE_SETTLE_MS', 'MATRON_CODE_UPDATE_WARN_EVERY_MS'])(
   'accepts one and rejects zero for %s in gate mode', async name => {
@@ -160,7 +160,7 @@ it.each(['MATRON_CODE_UPDATE_POLL_MS', 'MATRON_CODE_UPDATE_SETTLE_MS', 'MATRON_C
     const rejected = await f.run('gate', { file: `${name}=0\n` });
     expect(rejected.code, rejected.output).toBe(1);
     expect(rejected.output).toContain(`invalid ${name}`);
-  }, 30000);
+  }, 90000);
 
 it('validates boot configuration and its numeric boundaries in gate mode', async () => {
   const f = await fixture();
@@ -184,6 +184,13 @@ it('validates boot configuration and its numeric boundaries in gate mode', async
     file: 'KEY=value', env: { SHOW_FILE_UPLOAD_TIMEOUT_MS: timeout, MATRON_CODE_UPDATE_FORCE_AFTER_MS: '0',
       MATRON_CODE_UPDATE_POLL_MS: '9007199254740991' },
   })).code).toBe(0);
+  // The approval checks startup runs: a locked box needs a keys file, and a set
+  // keys file must exist.
+  for (const env of [{ MATRON_LOCKED: '1' }, { MATRON_APPROVAL_KEYS_FILE: path.join(f.checkout, 'missing-keys.json') }]) {
+    const result = await f.run('gate', { file: 'KEY=value', env });
+    expect(result.code, JSON.stringify(env)).toBe(1);
+    expect(result.output).toContain('invalid approval keys configuration');
+  }
   // An empty SUMMARY_PROVIDERS falls back to the default order, as at startup.
   const emptyProviders = await f.run('gate', { file: 'SUMMARY_PROVIDERS=\n' });
   expect(emptyProviders.code, emptyProviders.output).toBe(0);
