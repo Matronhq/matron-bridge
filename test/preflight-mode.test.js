@@ -4,7 +4,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { liveLogDir } from '../lib/live-log-dir.js';
 import { afterEach, expect, it } from 'vitest';
@@ -25,7 +25,7 @@ async function fixture() {
     'BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md', 'BRIDGE_COORDINATOR.md', 'BRIDGE_NOTICES.md']) {
     fs.cpSync(path.join(repo, name), path.join(checkout, name), { recursive: true });
   }
-  fs.symlinkSync(path.join(repo, 'node_modules'), path.join(checkout, 'node_modules'));
+  fs.symlinkSync(path.join(repo, 'node_modules'), path.join(checkout, 'node_modules'), 'junction');
   // Prevent a broken early-exit rule from writing, sweeping live logs or starting timers/listeners.
   const guard = path.join(root, 'guard.mjs');
   fs.writeFileSync(guard, `import fs from 'node:fs';
@@ -63,7 +63,7 @@ syncBuiltinESMExports();
       await once(journal, 'listening');
       let connections = 0;
       journal.on('connection', socket => { connections++; socket.close(); });
-      const childEnv = { HOME: childHome, TMPDIR: root, PATH: path.dirname(process.execPath),
+      const childEnv = { HOME: childHome, USERPROFILE: childHome, TMPDIR: root, PATH: path.dirname(process.execPath), ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
         MATRON_BRIDGE_PREFLIGHT: mode, MATRON_BRIDGE_API_PORT: String(port) };
       if (mode !== 'module') {
         childEnv.JOURNAL_WS_URL = `ws://${loopback}:${journal.address().port}/ws`;
@@ -72,7 +72,7 @@ syncBuiltinESMExports();
       Object.assign(childEnv, env);
       try {
         const result = await new Promise(resolve => execFile(process.execPath,
-          ['--import', guard, 'index.js'], { cwd: checkout, env: childEnv, timeout: 4000 },
+          ['--import', pathToFileURL(guard).href, 'index.js'], { cwd: checkout, env: childEnv, timeout: 4000 },
           (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr })));
         expect(result.output).not.toContain('startup side effect');
         expect(connections).toBe(0);
