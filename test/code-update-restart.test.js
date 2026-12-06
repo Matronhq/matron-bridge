@@ -144,6 +144,52 @@ describe('defaultPreflight', () => {
     await defaultPreflight('/srv/bridge', { exec, readFileSync: unreadable });
     expect(calls[1].args[0]).toBe('--input-type=module');
   });
+
+  describe('gate step', () => {
+    const marker = "export const PREFLIGHT_PROTOCOL = 'gate/1';\nif (process.env.MATRON_BRIDGE_PREFLIGHT === 'module') process.exit(0);";
+    const recorder = () => {
+      const calls = [];
+      const exec = (bin, args, opts, cb) => { calls.push({ args, env: opts.env }); cb(null, '', ''); };
+      return { calls, exec };
+    };
+
+    it("runs the gate after the module check, on the checkout's own config, only for a tree that advertises it", async () => {
+      const { calls, exec } = recorder();
+      const env = { PATH: '/bin', STALE_KEY: 'from the boot .env', KEPT: 'x' };
+      expect(await defaultPreflight('/srv/bridge', { exec, readFileSync: () => marker, bootDotenvKeys: ['STALE_KEY'], env })).toEqual({ ok: true });
+      expect(calls.map(c => c.args)).toEqual([['--check', 'index.js'], ['index.js'], ['index.js']]);
+      expect(calls[1].env.MATRON_BRIDGE_PREFLIGHT).toBe('module');
+      expect(calls[2].env.MATRON_BRIDGE_PREFLIGHT).toBe('gate');
+      expect(calls[2].env.STALE_KEY).toBeUndefined();
+      expect(calls[2].env.KEPT).toBe('x');
+    });
+
+    it('skips the gate for a module-mode tree without the marker', async () => {
+      const { calls, exec } = recorder();
+      const older = () => "if (process.env.MATRON_BRIDGE_PREFLIGHT === 'module') process.exit(0);";
+      expect(await defaultPreflight('/srv/bridge', { exec, readFileSync: older })).toEqual({ ok: true });
+      expect(calls.map(c => c.args)).toEqual([['--check', 'index.js'], ['index.js']]);
+    });
+
+    it('does not run the gate when the module check failed', async () => {
+      const calls = [];
+      const exec = (bin, args, opts, cb) => { calls.push(args); cb(args[0] === 'index.js' ? new Error('exit 1') : null, '', 'Cannot find module'); };
+      const res = await defaultPreflight('/srv/bridge', { exec, readFileSync: () => marker });
+      expect(res.ok).toBe(false);
+      expect(calls).toHaveLength(2);
+    });
+
+    it("fails with a fixed message that carries nothing from the gate's stderr", async () => {
+      const exec = (bin, args, opts, cb) => {
+        const gate = opts.env?.MATRON_BRIDGE_PREFLIGHT === 'gate';
+        cb(gate ? new Error('exit 1') : null, '', gate ? 'SECRET_VALUE=hunter2' : '');
+      };
+      const res = await defaultPreflight('/srv/bridge', { exec, readFileSync: () => marker });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/gate preflight failed/);
+      expect(res.error).not.toContain('hunter2');
+    });
+  });
 });
 
 describe('createCodeUpdateWatcher — when nothing has changed', () => {
