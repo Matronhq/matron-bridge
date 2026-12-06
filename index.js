@@ -547,11 +547,10 @@ const mcpConfigPathCache = new Map(); // sorted-extras-key -> generated file pat
 const MCP_SECRET_STORE = createMcpSecretStore({ dir: path.join(os.homedir(), '.secrets', 'mcp-extras') });
 for (const problem of validateMcpExtras(RAW_MCP_CONFIG)) console.warn(`[mcp-config] ${problem}`);
 
-// The generated config for one session's extras, the environment variables its
-// HTTP bearer tokens need, and the extras left out because a secret they name
+// The generated config for one session's extras and the extras left out because a secret they name
 // has not been stored yet.
 function mcpForSpawn(extras = []) {
-  const { config, extras: active, skipped, bearerEnv } = buildMcpServers({
+  const { config, extras: active, skipped } = buildMcpServers({
     baseConfig: RAW_MCP_CONFIG,
     extras,
     askUserBaseDir: __dirname,
@@ -565,7 +564,7 @@ function mcpForSpawn(extras = []) {
     fs.writeFileSync(p, JSON.stringify(config, null, 2));
     mcpConfigPathCache.set(key, p);
   }
-  return { path: p, env: bearerEnvValues(bearerEnv), skipped };
+  return { path: p, skipped };
 }
 
 function mcpConfigPathFor(extras = []) {
@@ -574,16 +573,6 @@ function mcpConfigPathFor(extras = []) {
 
 // Said in chat once the session exists (sendToRoom journals only for a
 // registered session), for each extra that was left out.
-// { VAR: secret name } -> { VAR: value }, for the agent process's environment.
-function bearerEnvValues(bearerEnv) {
-  const env = {};
-  for (const [variable, name] of Object.entries(bearerEnv || {})) {
-    const value = MCP_SECRET_STORE.read(name);
-    if (value) env[variable] = value;
-  }
-  return env;
-}
-
 function postSkippedExtrasNotice(roomId, skipped) {
   for (const { extra, missing } of skipped || []) {
     const names = missing.map((n) => `"${n}"`).join(', ');
@@ -3098,7 +3087,6 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // session object below and MATRON_CONVO_ID in the child env share it.
   const printJournalConvoId = options.journalConvoId || persistedMode?.journalConvoId || identity.sessionId;
   const spawnEnv = buildClaudeSpawnEnv({
-    extraEnv: printMcp.env,
     coordinator: options.coordinator === true,
     roleKnown: options.roleKnown === true,
     roomId,
@@ -3506,7 +3494,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     ? codexMcpPlan({ baseConfig: RAW_MCP_CONFIG, extras, secrets: MCP_SECRET_STORE,
       bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId),
       toolRole: toolRoleFor({ coordinator: options.coordinator === true, roleKnown: options.roleKnown === true }) })
-    : { config: {}, skipped: [], env: {} };
+    : { config: {}, skipped: [] };
   const codex = new Adapter({
     cwd,
     threadId: resumeSessionId || null,
@@ -3535,7 +3523,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
       appServer: CODEX_APP_SERVER,
       journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE,
       apiHeaderFile: apiHeaderFileFor(roomId),
-    }), ...deepseekKeyEnv(process.env), ...bearerEnvValues(codexMcp.env) },
+    }), ...deepseekKeyEnv(process.env) },
     config: codexMcp.config,
   });
   codex.planMode = CODEX_APP_SERVER && persisted?.codexPlanMode === true;
@@ -4066,7 +4054,6 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
   const ivJournalConvoId = options.journalConvoId || persistedForRoom?.journalConvoId || sessionId;
   const interactiveEnv = buildClaudeSpawnEnv({
-    extraEnv: ivMcp.env,
     coordinator: options.coordinator === true,
     roleKnown: options.roleKnown === true,
     roomId,

@@ -476,20 +476,20 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   per-machine; e.g. `circleci`). Enable per session with `!start --<name>`
   (e.g. `!start --browser --circleci`). Sessions run with `--strict-mcp-config`,
   so servers from your personal `~/.claude.json` do NOT leak in.
-- **Secrets for extras** — an extra can name a secret instead of holding a
-  literal: `"env": {"CIRCLECI_TOKEN": {"secret": "circleci-token"}}` for a
-  stdio server, `"bearerToken": {"secret": "docs-token"}` for an HTTP one
-  (names are lower-case words joined by dashes). The value is entered through
-  the secure form: the agent calls `request_secret` with `store_as` set to the
+- **Secrets for extras** — a stdio extra can name a secret instead of holding
+  a literal: `"env": {"CIRCLECI_TOKEN": {"secret": "circleci-token"}}` (names
+  are lower-case words joined by dashes). The value is entered through the
+  secure form: the agent calls `request_secret` with `store_as` set to the
   name, and the bridge keeps the submission in a 0600 file under
-  `~/.secrets/mcp-extras/` instead of handing it to the agent. A stdio server is
+  `~/.secrets/mcp-extras/` instead of handing it to the agent. The server is
   started through `bin/mcp-secret-exec.js`, which reads the file at server
-  start; an HTTP bearer token is passed to the agent process as an environment
-  variable (`MATRON_MCP_SECRET_<NAME>`; Codex gets `bearer_token_env_var`). The
-  value is never in a config file, argv, chat or a log. A session that starts
-  with an extra whose secret is not stored yet leaves that extra out and says
-  so in chat; `/restart` after the secret is saved. Secret refs are only
-  supported inside `mcpExtras`.
+  start and puts the value in that server's environment only, so it is never
+  in a config file, argv, chat, a log or the agent's own environment. A session
+  that starts with an extra whose secret is not stored yet leaves that extra
+  out and says so in chat; start a new session once the secret is saved. Secret
+  refs are supported only for stdio servers inside `mcpExtras`: a ref on an
+  HTTP server (`bearerToken`) or in `mcpServers` drops that server, with a
+  warning at boot.
 - **Extra metadata** — an extra may carry an optional `_meta` entry (not a
   server): `{"description": "...", "ram": <rough MB per session>, "needsSecret":
   true|false}`, validated at boot and exposed by `mcpExtrasCatalogue()` in

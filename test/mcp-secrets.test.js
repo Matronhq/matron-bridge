@@ -6,9 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildMcpServers, mcpExtrasCatalogue } from '../lib/mcp-config.js';
 import { codexMcpConfig, codexMcpPlan } from '../lib/codex-mcp.js';
-import { buildClaudeSpawnEnv } from '../lib/spawn-env.js';
 import {
-  createMcpSecretStore, isValidSecretName, referencedSecretNames, secretEnvVar, validateMcpExtras,
+  createMcpSecretStore, isValidSecretName, referencedSecretNames, validateMcpExtras,
 } from '../lib/mcp-secrets.js';
 
 const EXEC = fileURLToPath(new URL('../bin/mcp-secret-exec.js', import.meta.url));
@@ -24,6 +23,7 @@ const CONFIG = Object.freeze({
     },
     remote: {
       docs: { type: 'http', url: 'https://mcp.example.test/mcp', bearerToken: { secret: 'docs-token' } },
+      open: { type: 'http', url: 'https://mcp.example.test/open' },
     },
     plain: { tool: { command: 'node', args: ['./tool.js'] } },
   },
@@ -51,21 +51,19 @@ describe('secret refs in extras', () => {
   });
 
   it('with no secret store at all, an extra that names a secret is skipped', () => {
-    const { skipped } = buildMcpServers({ baseConfig: CONFIG, extras: ['remote'] });
-    expect(skipped).toEqual([{ extra: 'remote', missing: ['docs-token'] }]);
+    const { skipped } = buildMcpServers({ baseConfig: CONFIG, extras: ['ci'] });
+    expect(skipped).toEqual([{ extra: 'ci', missing: ['ci-token'] }]);
   });
 
-  it('Claude HTTP: the bearer token is a header naming an environment variable', () => {
-    const { config, bearerEnv } = buildMcpServers({ baseConfig: CONFIG, extras: ['remote'], secrets: storeWith('docs-token') });
-    expect(config.mcpServers.docs.headers).toEqual({ Authorization: `Bearer \${${secretEnvVar('docs-token')}}` });
-    expect(config.mcpServers.docs.bearerToken).toBeUndefined();
-    expect(bearerEnv).toEqual({ MATRON_MCP_SECRET_DOCS_TOKEN: 'docs-token' });
-  });
-
-  it('the value only ever reaches the child environment, never argv', () => {
-    const env = buildClaudeSpawnEnv({ roomId: 'r', apiPort: 1, extraEnv: { MATRON_MCP_SECRET_DOCS_TOKEN: DUMMY } });
-    expect(env.MATRON_MCP_SECRET_DOCS_TOKEN).toBe(DUMMY);
-    expect(buildClaudeSpawnEnv({ roomId: 'r', apiPort: 1 })).not.toHaveProperty('MATRON_MCP_SECRET_DOCS_TOKEN');
+  it('an HTTP server with a secret ref is dropped, never given a token; its secret is not asked for', () => {
+    const { config, extras, skipped } = buildMcpServers({ baseConfig: CONFIG, extras: ['remote'], secrets: storeWith() });
+    expect(extras).toEqual(['remote']);
+    expect(skipped).toEqual([]);
+    expect(Object.keys(config.mcpServers)).toEqual(['ask-user', 'open']);
+    const text = JSON.stringify(config);
+    expect(text).not.toContain('docs-token');
+    expect(text).not.toContain('Bearer');
+    expect(text).not.toContain('MATRON_MCP_SECRET');
   });
 
   it('a ref outside an extra is dropped, not passed on as an object', () => {
@@ -77,11 +75,10 @@ describe('secret refs in extras', () => {
 describe('unchanged by default', () => {
   const NO_REFS = { mcpServers: CONFIG.mcpServers, mcpExtras: { plain: CONFIG.mcpExtras.plain } };
   it('a config without refs or metadata builds exactly what it did', () => {
-    const { config, extras, skipped, bearerEnv } = buildMcpServers({ baseConfig: NO_REFS, extras: ['plain'], askUserBaseDir: '/b' });
+    const { config, extras, skipped } = buildMcpServers({ baseConfig: NO_REFS, extras: ['plain'], askUserBaseDir: '/b' });
     expect(config).toEqual({ mcpServers: { 'ask-user': { command: 'node', args: ['/b/ask-user.js'] }, tool: { command: 'node', args: ['./tool.js'] } } });
     expect(extras).toEqual(['plain']);
     expect(skipped).toEqual([]);
-    expect(bearerEnv).toEqual({});
   });
   it('a store passed with nothing to resolve changes nothing', () => {
     const a = buildMcpServers({ baseConfig: NO_REFS, extras: ['plain'], askUserBaseDir: '/b' });
@@ -99,15 +96,14 @@ describe('Codex', () => {
     expect(mcp_servers.ci.env).toEqual({ REGION: 'eu' });
     expect(JSON.stringify(mcp_servers)).not.toContain('"secret"');
   });
-  it('HTTP: bearer_token_env_var, with the variable to fill reported', () => {
+  it('an HTTP server with a secret ref is dropped, with no bearer env var', () => {
     const plan = codexMcpPlan({ ...opts, extras: ['remote'], secrets: storeWith('docs-token') });
-    expect(plan.config.mcp_servers.docs.bearer_token_env_var).toBe('MATRON_MCP_SECRET_DOCS_TOKEN');
-    expect(plan.config.mcp_servers.docs.http_headers).toEqual({});
-    expect(plan.env).toEqual({ MATRON_MCP_SECRET_DOCS_TOKEN: 'docs-token' });
+    expect(Object.keys(plan.config.mcp_servers).sort()).toEqual(['ask-user', 'open']);
+    expect(JSON.stringify(plan)).not.toMatch(/bearer|docs-token/i);
   });
   it('a missing secret skips the extra', () => {
-    const plan = codexMcpPlan({ ...opts, extras: ['remote', 'plain'], secrets: storeWith() });
-    expect(plan.skipped).toEqual([{ extra: 'remote', missing: ['docs-token'] }]);
+    const plan = codexMcpPlan({ ...opts, extras: ['ci', 'plain'], secrets: storeWith() });
+    expect(plan.skipped).toEqual([{ extra: 'ci', missing: ['ci-token'] }]);
     expect(Object.keys(plan.config.mcp_servers).sort()).toEqual(['ask-user', 'tool']);
   });
   it('default output is the same shape as before', () => {
@@ -128,14 +124,16 @@ describe('catalogue metadata', () => {
   it('validates metadata and refs', () => {
     const bad = { mcpServers: {}, mcpExtras: {
       a: { _meta: { description: 3, ram: -1, needsSecret: 'yes' } },
-      b: { s: { url: 'u', bearerToken: 'literal' } },
+      b: { s: { url: 'u', bearerToken: { secret: 'x' } } },
       c: { s: { command: 'x', env: { T: { secret: 'Bad_Name' } } } },
     } };
     expect(validateMcpExtras(bad)).toHaveLength(5);
-    expect(validateMcpExtras(CONFIG)).toEqual([]);
+    expect(validateMcpExtras(bad).join('\n')).toContain('HTTP bearer tokens are not supported');
+    // CONFIG's HTTP server with a ref is the one thing it warns about.
+    expect(validateMcpExtras(CONFIG)).toHaveLength(1);
   });
   it('lists the names a store_as may take', () => {
-    expect(referencedSecretNames(CONFIG).sort()).toEqual(['ci-token', 'docs-token']);
+    expect(referencedSecretNames(CONFIG)).toEqual(['ci-token']);
   });
 });
 
