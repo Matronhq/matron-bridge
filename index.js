@@ -24,11 +24,23 @@ if (PREFLIGHT_MODE === 'module') process.exit(0);
 export const BOOT_DOTENV_KEYS = Object.keys(dotenv.config({ override: true }).parsed || {});
 if (PREFLIGHT_MODE === 'gate') {
   try {
-    const lines = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8').split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
+    // dotenv's own line pattern, so a value it loads (leading spaces, spaces
+    // around '=', quoted multiline values) passes; a line no assignment covers
+    // is one dotenv would silently skip.
+    const text = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8').replace(/\r\n?/g, '\n');
+    const assignment = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/mg;
+    const covered = [];
+    for (let match; (match = assignment.exec(text));) {
+      if (match[0].length === 0) { assignment.lastIndex++; continue; }
+      covered.push([match.index, match.index + match[0].length]);
+    }
+    let offset = 0;
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; offset += lines[i].length + 1, i++) {
       const line = lines[i];
       if (!line.trim() || line.trimStart().startsWith('#')) continue;
-      if (!/^(export )?[A-Za-z_][A-Za-z0-9_]*=/.test(line)) {
+      const start = offset + line.length - line.trimStart().length;
+      if (!covered.some(([from, to]) => start >= from && start < to)) {
         throw new Error(`malformed .env line ${i + 1}`);
       }
     }
@@ -362,7 +374,7 @@ if (PREFLIGHT_MODE === 'gate') {
     valid('MATRON_PERMISSION_MODE', value => !value || ['bypass', 'auto'].includes(value));
     valid('CODEX_SANDBOX_MODE', value => !value || ['read-only', 'workspace-write', 'danger-full-access'].includes(value.trim().toLowerCase()));
     valid('CODEX_NETWORK_ACCESS', value => !value || normalizeCodexNetworkAccess(value) !== null);
-    parseSummaryProviders(env.SUMMARY_PROVIDERS);
+    parseSummaryProviders(env.SUMMARY_PROVIDERS || undefined);
     valid('SHOW_FILE_UPLOAD_TIMEOUT_MS', value => Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 300000);
     for (const name of ['MATRON_CODE_UPDATE_POLL_MS', 'MATRON_CODE_UPDATE_SETTLE_MS', 'MATRON_CODE_UPDATE_WARN_EVERY_MS', 'MATRON_CODE_UPDATE_FORCE_AFTER_MS']) {
       valid(name, value => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= (name === 'MATRON_CODE_UPDATE_FORCE_AFTER_MS' ? 0 : 1));

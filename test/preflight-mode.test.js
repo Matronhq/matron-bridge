@@ -102,8 +102,14 @@ it('loads both modes without startup effects and ignores dotenv in module mode',
 
 it('refuses malformed, missing and unreadable dotenv input and accepts its correction', async () => {
   const f = await fixture();
-  for (const line of ['bad line', ' KEY=value', 'KEY =value', '1KEY=value', 'export  KEY=value']) {
-    expect((await f.run('gate', { file: line })).code).toBe(1);
+  for (const file of ['bad line', 'KEY', '=value', 'KEY=value\nbad line', 'KEY="open\nnever closed\nbad line']) {
+    expect((await f.run('gate', { file })).code, file).toBe(1);
+  }
+  // Every form dotenv loads passes: leading spaces, spaces around '=', export
+  // with extra spaces, and quoted multiline values.
+  for (const file of [' KEY=value', 'KEY = value', 'export  KEY=value', 'KEY="first\nsecond"', "KEY='a\nb = c\nd'", 'A=1 # note\r\nB=2']) {
+    const result = await f.run('gate', { file });
+    expect(result.code, `${file}: ${result.output}`).toBe(0);
   }
   const corrected = await f.run('gate', { file: 'KEY=value\n' });
   expect(corrected.code).toBe(0);
@@ -178,6 +184,9 @@ it('validates boot configuration and its numeric boundaries in gate mode', async
     file: 'KEY=value', env: { SHOW_FILE_UPLOAD_TIMEOUT_MS: timeout, MATRON_CODE_UPDATE_FORCE_AFTER_MS: '0',
       MATRON_CODE_UPDATE_POLL_MS: '9007199254740991' },
   })).code).toBe(0);
+  // An empty SUMMARY_PROVIDERS falls back to the default order, as at startup.
+  const emptyProviders = await f.run('gate', { file: 'SUMMARY_PROVIDERS=\n' });
+  expect(emptyProviders.code, emptyProviders.output).toBe(0);
   // SHOW_FILE_ARTIFACT_ROOTS is colon-separated, so a Windows drive path cannot be one root.
   if (process.platform !== 'win32') {
     expect((await f.run('gate', { file: 'KEY=value', env: { SHOW_FILE_ARTIFACT_ROOTS: f.checkout } })).code).toBe(0);
