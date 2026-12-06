@@ -501,6 +501,26 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
 - **Per-machine default** — `MCP_DEFAULT_EXTRAS=circleci` turns an extra on for
   every session on this machine. Explicit `--flags` stack on top (no per-session
   opt-out; change the env and restart to go lean).
+- **claude.ai connectors** (Claude sessions only; opt-in, allow-list) — the
+  connectors on your claude.ai login (Notion, Gmail, ...) are blocked by
+  `--strict-mcp-config`. List the connector tools you want in `mcp-config.json`
+  or `mcp-config.local.json`:
+
+  ```json
+  "connectors": { "Notion": { "allow": ["notion-search", "notion-fetch"] } }
+  ```
+
+  Names are as claude.ai shows them; tools are bare names, no `mcp__` prefix,
+  no wildcards. A connector, or a tool the provider adds later, that is not
+  listed stays off. Then `!start --connectors` turns it on for a session, or
+  `BRIDGE_CLAUDEAI_CONNECTORS=1` for every session on this machine (the flag
+  exists only while at least one tool is listed). Such a session drops
+  `--strict-mcp-config`, forces `ENABLE_TOOL_SEARCH=true` (connector tool
+  definitions are otherwise sent with every request), keeps `ask-user` and
+  `show-file` fully loaded, and blocks every MCP call that is not a bridge
+  server or a listed connector tool, in bypass mode too. The box needs a
+  claude.ai subscription login with the connectors permission. Codex sessions
+  are not affected. Details and limits: `lib/claudeai-connectors.js`.
 - **Plugin MCP servers** (context7, serena, …) — disabled by default via an
   empty `CLAUDE_CODE_PLUGIN_CACHE_DIR`. Set `BRIDGE_PLUGIN_CACHE_DIR` to
   `~/.claude/plugins` (all plugins) or a curated dir to re-enable. Your
