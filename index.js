@@ -2607,7 +2607,7 @@ function journalStatus(session) {
     // array, so "off" reaches clients as []. Legacy Codex exec spawns with an
     // empty MCP config and so has none. Share's token is only minted after
     // pinning roots succeeds, so a failed setup must not report it as on.
-    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], DEFAULT_MCP_EXTRAS).filter(extra => extra !== 'share' || session.showFileToken),
+    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], DEFAULT_MCP_EXTRAS).filter(extra => (extra !== 'share' || session.showFileToken) && !session.skippedMcpExtras?.includes(extra)),
   });
   // The shared account email cache is Claude-specific — strip it from Codex
   // frames. Codex supplies its own limits; host vitals stay on both.
@@ -3139,6 +3139,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     pageLinkPinnedRoots,
     _showFileInFlight: 0,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    skippedMcpExtras: printMcp.skipped.map((s) => s.extra),
     bypassMode: requestedBypassMode,
     permAllowedTools: new Set(),
     // Spawn-time MCP permission snapshot ({mcpAllow,mcpDeny,mcpAsk} from the
@@ -3539,6 +3542,9 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     // The bridge-made worktree this spawn runs in, or null (lib/worktree-service.js).
     worktree: worktreeInfo,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    skippedMcpExtras: codexMcp.skipped.map((s) => s.extra),
     ...(showFileToken ? { showFileToken } : {}),
     showFilePinnedRoots,
     pageLinkPinnedRoots,
@@ -4108,6 +4114,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     pageLinkPinnedRoots,
     _showFileInFlight: 0,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    skippedMcpExtras: ivMcp.skipped.map((s) => s.extra),
     responseBuffer: '',
     sendCallback: null,
     pendingPlan: null,
@@ -8126,7 +8135,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Confirm in the origin room/convo. No link to the new conversation:
       // it appears in Matron on its own.
       // Show what the session actually got: machine defaults plus its own flags.
-      const shownStartExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
+      const shownStartExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS).filter((e) => !session.skippedMcpExtras?.includes(e));
       const extrasNote = shownStartExtras.length > 0 ? ` (extras: ${shownStartExtras.join(', ')})` : '';
       const permNote = permissionNote(session);
       const startModelNote = startModel ? ` on ${aliasLabel(startModel)}` : '';

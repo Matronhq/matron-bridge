@@ -31,8 +31,8 @@ const env = { ...process.env };
 for (const [name, file] of Object.entries(secrets)) {
   let value = '';
   try { value = fs.readFileSync(file, 'utf-8').replace(/[\r\n]+$/, ''); } catch { /* reported below */ }
-  if (!value.trim()) {
-    console.error(`mcp-secret-exec: the secret for ${name} is missing or empty`);
+  if (!value.trim() || value.includes('\0')) {
+    console.error(`mcp-secret-exec: the secret for ${name} is missing, empty or invalid`);
     process.exit(3);
   }
   env[name] = value;

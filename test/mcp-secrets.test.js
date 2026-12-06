@@ -181,7 +181,7 @@ describe('bin/mcp-secret-exec.js', () => {
     const r = spawnSync(process.execPath, [EXEC, '--env', `CI_TOKEN=${blank}`, '--', 'node', ...printEnv], { encoding: 'utf-8' });
     expect(r.status).toBe(3);
   });
-  it('does not start the server with a missing or empty secret', () => {
+  it('does not start the server with a missing, empty or invalid secret', () => {
     const r = spawnSync(process.execPath, [EXEC, '--env', `CI_TOKEN=${path.join(tmp, 'none')}`, '--', 'node', ...printEnv], { encoding: 'utf-8' });
     expect(r.status).toBe(3);
     expect(r.stdout).toBe('');
@@ -260,6 +260,10 @@ describe('Windows command resolution', () => {
     const plan = windowsSpawnPlan('git', ['status'], { env, platform: 'win32', exists: has('C:\\bin\\git.EXE') });
     expect(plan).toEqual({ file: 'C:\\bin\\git.EXE', args: ['status'], options: {} });
   });
+  it('doubles backslashes at the end of a quoted argument', () => {
+    const plan = windowsSpawnPlan('npx', ['C:\\My Projects\\', 'x'], { env, platform: 'win32', exists: has('C:\\node\\npx.CMD') });
+    expect(plan.args[3]).toBe('"C:\\node\\npx.CMD "C:\\My Projects\\\\" x"');
+  });
   it('refuses a .cmd argument it cannot quote safely', () => {
     const plan = windowsSpawnPlan('npx', ['%PATH%'], { env, platform: 'win32', exists: has('C:\\node\\npx.CMD') });
     expect(plan.error).toMatch(/cannot start npx/);
@@ -269,5 +273,13 @@ describe('Windows command resolution', () => {
   });
   it('resolves nothing it cannot find', () => {
     expect(resolveWindowsCommand('nope', { env, exists: () => false })).toBeNull();
+  });
+});
+
+describe('status does not show an extra that was left out', () => {
+  const src = fs.readFileSync(fileURLToPath(new URL('../index.js', import.meta.url)), 'utf-8');
+  it('all three spawns record the skipped extras and the status header filters them', () => {
+    expect(src.match(/skippedMcpExtras: \w+\.skipped\.map/g)).toHaveLength(3);
+    expect(src).toContain('!session.skippedMcpExtras?.includes(extra)');
   });
 });

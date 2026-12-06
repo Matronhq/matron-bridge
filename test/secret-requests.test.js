@@ -1079,6 +1079,16 @@ describe('store_as: a secret kept for an MCP extra', () => {
     expect(h.store.isPending('sec-1')).toBe(true);
   });
 
+  it('rejects a value with a NUL byte and keeps the request pending', async () => {
+    const { h, stored } = make();
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    const res = await h.store.submit('sec-1', 'abc\0def');
+    expect(res).toMatchObject({ ok: false, status: 400 });
+    expect(res.error).not.toContain('abc');
+    expect(stored).toEqual([]);
+    expect(h.store.isPending('sec-1')).toBe(true);
+  });
+
   it('says on the item, the chat line and the form that it replaces a stored value', async () => {
     const labels = [];
     const h = makeHarness({
