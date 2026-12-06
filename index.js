@@ -1,4 +1,6 @@
 import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
 // Deploy preflight. Two modes, both run by lib/code-update-restart.js (and
 // module mode by deploy.sh / deploy.ps1) in a child process before a restart:
 //   module  every static import in this file has loaded by the time this line
@@ -108,8 +110,6 @@ import { createCleanupService, discardQuestion, verifyDiscardTap } from './lib/w
 import { extractWorktreeFlag, worktreeHeaderLine, worktreeNoticeBlock } from './lib/worktree.js';
 import { createServer } from 'http';
 import { createHmac, randomUUID, randomBytes } from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import os from 'os';
