@@ -101,6 +101,10 @@ describe('managedBypassDisabled', () => {
     }))).toBe(true);
   });
 
+  it('skips hidden drop-ins, as Claude Code does', () => {
+    expect(managedBypassDisabled(opts({ [`${DROP}/.retired.json`]: JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } }) }))).toBe(false);
+  });
+
   it('ignores other values and other keys', () => {
     expect(managedBypassDisabled(opts({ [BASE]: JSON.stringify({ permissions: { disableBypassPermissionsMode: 'enable' }, disableBypassPermissionsMode: 'disable' }) }))).toBe(false);
   });
