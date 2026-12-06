@@ -476,6 +476,24 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   per-machine; e.g. `circleci`). Enable per session with `!start --<name>`
   (e.g. `!start --browser --circleci`). Sessions run with `--strict-mcp-config`,
   so servers from your personal `~/.claude.json` do NOT leak in.
+- **Secrets for extras** — an extra can name a secret instead of holding a
+  literal: `"env": {"CIRCLECI_TOKEN": {"secret": "circleci-token"}}` for a
+  stdio server, `"bearerToken": {"secret": "docs-token"}` for an HTTP one
+  (names are lower-case words joined by dashes). The value is entered through
+  the secure form: the agent calls `request_secret` with `store_as` set to the
+  name, and the bridge keeps the submission in a 0600 file under
+  `~/.secrets/mcp-extras/` instead of handing it to the agent. A stdio server is
+  started through `bin/mcp-secret-exec.js`, which reads the file at server
+  start; an HTTP bearer token is passed to the agent process as an environment
+  variable (`MATRON_MCP_SECRET_<NAME>`; Codex gets `bearer_token_env_var`). The
+  value is never in a config file, argv, chat or a log. A session that starts
+  with an extra whose secret is not stored yet leaves that extra out and says
+  so in chat; `/restart` after the secret is saved. Secret refs are only
+  supported inside `mcpExtras`.
+- **Extra metadata** — an extra may carry an optional `_meta` entry (not a
+  server): `{"description": "...", "ram": <rough MB per session>, "needsSecret":
+  true|false}`, validated at boot and exposed by `mcpExtrasCatalogue()` in
+  `lib/mcp-config.js` for a client that lists extras.
 - **Per-machine default** — `MCP_DEFAULT_EXTRAS=circleci` turns an extra on for
   every session on this machine. Explicit `--flags` stack on top (no per-session
   opt-out; change the env and restart to go lean).

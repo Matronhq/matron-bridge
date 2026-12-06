@@ -117,6 +117,7 @@ function makeHarness(opts = {}) {
       return `/tmp/secrets/${secretId}.txt`;
     }),
     removeSecretFile: (p) => removed.push(p),
+    ...(opts.storeSecret ? { storeSecret: opts.storeSecret } : {}),
     touchSecretFile: (p, mtimeMs) => touched.push({ path: p, mtimeMs }),
     ...(opts.awaitingDelivery ? { awaitingDelivery: opts.awaitingDelivery } : {}),
     listSecretFiles: opts.listSecretFiles ?? (() => []),
@@ -1013,5 +1014,88 @@ describe('submitted file lifetime', () => {
     await (await h.store.submit('sec-1', DUMMY)).done;
     expect(JSON.stringify(seen)).not.toContain(DUMMY);
     expect(JSON.stringify(h.touched)).not.toContain(DUMMY);
+  });
+});
+
+describe('store_as: a secret kept for an MCP extra', () => {
+  const ctx = 'For the CI extra: read-only project token.';
+  const make = () => {
+    const stored = [];
+    const h = makeHarness({ storeSecret: (name, value) => stored.push({ name, value }) });
+    return { h, stored };
+  };
+
+  it('stores the value under the name, writes no agent-readable file, and tells the agent nothing about where', async () => {
+    const { h, stored } = make();
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    h.scheduler.armed.clear();
+    const res = await h.store.submit('sec-1', DUMMY);
+    await res.done;
+    expect(stored).toEqual([{ name: 'ci-token', value: DUMMY }]);
+    expect(h.files.size).toBe(0);
+    expect(res.path).toBeNull();
+    expect(h.turns).toHaveLength(1);
+    expect(h.turns[0].text).toContain('saved as "ci-token"');
+    expect(h.turns[0].text).not.toContain(DUMMY);
+    expect(h.turns[0].text).not.toContain('/tmp/secrets');
+    // No hour-long cleanup timer: the value is the bridge's to keep.
+    expect(h.scheduler.armed.size).toBe(0);
+  });
+
+  it('keeps the name, not a value, in the persisted record', async () => {
+    const { h } = make();
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    expect(JSON.stringify(h.saved)).toContain('ci-token');
+    expect(JSON.stringify(h.saved)).not.toContain(DUMMY);
+  });
+
+  it('leaves the request pending when the store write fails', async () => {
+    const h = makeHarness({ storeSecret: () => { throw new Error('disk full'); } });
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    const res = await h.store.submit('sec-1', DUMMY);
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe(500);
+    expect(h.store.isPending('sec-1')).toBe(true);
+  });
+
+  it('without store_as, behaves as before: a file the agent reads', async () => {
+    const { h, stored } = make();
+    await h.store.create({ label: 'token', context: ctx, roomId: '!room', convoId: 'convo-1' });
+    const res = await h.store.submit('sec-1', DUMMY);
+    await res.done;
+    expect(stored).toEqual([]);
+    expect(h.files.get('sec-1')).toBe(DUMMY);
+    expect(h.turns[0].text).toContain('read it from /tmp/secrets/sec-1.txt');
+  });
+
+  describe('requestSecretForSession', () => {
+    const deps = (calls) => ({
+      getSession: () => ({}),
+      convoIdFor: () => 'convo-1',
+      requests: { create: async (a) => { calls.push(a); return { secretId: 's' }; } },
+      knownStoreNames: () => ['ci-token'],
+    });
+    const data = { label: 'l', context: ctx, roomId: '!room' };
+
+    it('accepts a name some extra refers to', async () => {
+      const calls = [];
+      await requestSecretForSession({ ...data, storeAs: 'ci-token' }, deps(calls));
+      expect(calls[0].storeAs).toBe('ci-token');
+    });
+
+    it('refuses any other name, so the form cannot write arbitrary files', async () => {
+      for (const storeAs of ['other', '../x', 'CI-TOKEN', '']) {
+        const calls = [];
+        const res = await requestSecretForSession({ ...data, storeAs }, deps(calls));
+        expect(res.status).toBe(400);
+        expect(calls).toEqual([]);
+      }
+    });
+
+    it('passes nothing extra when store_as is absent', async () => {
+      const calls = [];
+      await requestSecretForSession(data, deps(calls));
+      expect(calls[0]).toEqual({ label: 'l', context: ctx, roomId: '!room', convoId: 'convo-1', multiline: false });
+    });
   });
 });
