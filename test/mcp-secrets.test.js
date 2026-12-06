@@ -38,7 +38,7 @@ describe('secret refs in extras', () => {
     expect(skipped).toEqual([]);
     const ci = config.mcpServers.ci;
     expect(ci.command).toBe('node');
-    expect(ci.args).toEqual([expect.stringMatching(/bin\/mcp-secret-exec\.js$/), '--env', 'CI_TOKEN=/store/ci-token', '--', 'node', '/srv/ci/server.js']);
+    expect(ci.args).toEqual([expect.stringMatching(/bin[\\/]mcp-secret-exec\.js$/), '--env', 'CI_TOKEN=/store/ci-token', '--', 'node', '/srv/ci/server.js']);
     expect(ci.env).toEqual({ REGION: 'eu' });
     expect(JSON.stringify(config)).not.toContain('"secret"');
   });
@@ -143,8 +143,11 @@ describe('secret store', () => {
     const store = createMcpSecretStore({ dir });
     expect(store.has('ci-token')).toBe(false);
     const p = store.write('ci-token', `${DUMMY}\n`);
-    expect(fs.statSync(p).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    // Windows has no POSIX modes.
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(p).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    }
     expect(store.has('ci-token')).toBe(true);
     expect(store.read('ci-token')).toBe(DUMMY);
   });
