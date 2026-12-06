@@ -232,6 +232,10 @@ describe('index.js wiring (source inspection)', () => {
     expect(indexSource).toContain("process.env.BRIDGE_CLAUDEAI_CONNECTORS === '1' ? [CONNECTORS_EXTRA] : []");
   });
 
+  it('does not report the Claude-only connectors flag as an active extra of a Codex session', () => {
+    expect(indexSource).toContain("(extra !== 'connectors' || !isCodex)");
+  });
+
   it('the spawned config marks the bridge servers alwaysLoad for connectors sessions', () => {
     expect(indexSource).toContain('connectors ? withAlwaysLoad(config, INFRA_ALWAYS_LOAD_SERVERS) : config');
     expect(indexSource).toContain("const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file']");
