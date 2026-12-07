@@ -402,9 +402,52 @@ describe('createCodeUpdateWatcher — code that will not boot', () => {
     expect((await watcher.tick()).action).toBe('waiting');
     expect(state.preflights).toBe(2);
     expect(state.logs.filter(line => line.includes('new code on disk'))).toHaveLength(1);
+    // The gate's go after a hold re-checks once, quietly, then restarts.
     hold = false;
     expect((await watcher.tick()).action).toBe('restart');
-    expect(state.preflights).toBe(2);
+    expect(state.preflights).toBe(3);
+    expect(state.logs.filter(line => line.includes('new code on disk'))).toHaveLength(1);
+  });
+
+  it('does not restart onto a configuration that broke while the restart gate held the update', async () => {
+    let ok = true;
+    let hold = true;
+    const state = { now: T0, preflights: 0, restarts: [] };
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => 0,
+      preflight: async () => { state.preflights++; return ok ? { ok: true } : { ok: false, retry: true, error: 'gate preflight failed' }; },
+      gate: async () => (hold ? { hold: true, reason: 'quiet hours' } : { hold: false }),
+      gateMaxMs: 0,
+      restart: (info) => state.restarts.push(info), now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    expect((await watcher.tick()).action).toBe('waiting');
+    state.now += 60 * 60_000;
+    expect((await watcher.tick()).action).toBe('waiting');
+    // .env breaks during the hold, then the gate says go.
+    ok = false;
+    hold = false;
+    state.now += 60 * 60_000;
+    expect((await watcher.tick()).action).toBe('refused');
+    expect(state.restarts).toEqual([]);
+  });
+
+  it('re-checks before restarting when the gate hold lapses past its cap', async () => {
+    let ok = true;
+    const state = { now: T0, preflights: 0, restarts: [] };
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => 0,
+      preflight: async () => { state.preflights++; return ok ? { ok: true } : { ok: false, retry: true, error: 'gate preflight failed' }; },
+      gate: async () => ({ hold: true, reason: 'quiet hours' }),
+      gateMaxMs: 30 * 60_000,
+      restart: (info) => state.restarts.push(info), now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    expect((await watcher.tick()).action).toBe('waiting');
+    ok = false;
+    state.now += 31 * 60_000;
+    expect((await watcher.tick()).action).toBe('refused');
+    expect(state.restarts).toEqual([]);
   });
 
   it('checks a config refusal again after a delay, without HEAD moving, but never a syntax or import one', async () => {
