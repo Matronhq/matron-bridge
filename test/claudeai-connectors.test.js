@@ -248,6 +248,13 @@ describe('inline settings', () => {
     expect(s).not.toHaveProperty('deniedMcpServers');
   });
 
+  it('fails closed when the hook times out, is killed or is missing', () => {
+    const e = connectorGateEntry({ hooksDir: '/h', gatePolicy: POLICY, platform: 'linux', execPath: 'node' });
+    expect(e.hooks[0]).toMatchObject({ type: 'command', timeout: 10, onFailure: 'block' });
+    const w = connectorGateEntry({ hooksDir: 'C:\\h', gatePolicy: POLICY, platform: 'win32', execPath: 'node.exe' });
+    expect(w.hooks[0].onFailure).toBe('block');
+  });
+
   it('builds the hook entry in exec form on Windows', () => {
     const e = connectorGateEntry({ hooksDir: 'C:\\h', gatePolicy: POLICY, platform: 'win32', execPath: 'node.exe' });
     expect(e.hooks[0]).toMatchObject({ command: 'node.exe', args: ['C:\\h\\connector-gate.mjs', '--policy', encodeGatePolicy(POLICY)] });
@@ -292,7 +299,7 @@ describe('index.js wiring (source inspection)', () => {
       const src = body(fn);
       expect(src).toContain("...(connectorsOn ? ['--disallowed-tools', ...CONNECTOR_DISALLOWED_TOOLS] : ['--strict-mcp-config'])");
       expect(src).toContain('claudeaiConnectors: connectorsOn');
-      expect(src).toContain('const connectorsOn = connectorsEnabledFor(roomId, effectiveMcpExtras)');
+      expect(src).toContain('const connectorsOn = connectors.on');
     }
   });
 
@@ -306,7 +313,16 @@ describe('index.js wiring (source inspection)', () => {
 
   it('refuses the opt-in (stays strict, says why) when the managed settings stop inline hooks', () => {
     expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy())');
-    expect(indexSource).toMatch(/function connectorsEnabledFor[\s\S]*return false;/);
+    expect(indexSource).toMatch(/function connectorsEnabledFor[\s\S]*on: !refusal/);
+  });
+
+  it('posts the refusal after the session exists and leaves connectors out of its reported extras', () => {
+    // The notice goes through the post-registration path, not at spawn time.
+    expect(indexSource).not.toMatch(/function connectorsEnabledFor[^}]*sendToRoom/);
+    expect(indexSource.match(/postConnectorsRefusal\(roomId, connectors\.refusal\)/g)).toHaveLength(2);
+    // Recorded like a skipped extra, so journalStatus and the start line filter it.
+    expect(indexSource.match(/\.concat\(connectors\.refusal \? \[CONNECTORS_EXTRA\] : \[\]\)/g)).toHaveLength(2);
+    expect(indexSource).toContain('!session.skippedMcpExtras?.includes(extra) && (extra !== CONNECTORS_EXTRA || !isCodex)');
   });
 
   it('offers the --connectors flag only when a connector lists a tool', () => {
@@ -319,7 +335,7 @@ describe('index.js wiring (source inspection)', () => {
   });
 
   it('does not report the Claude-only connectors flag as an active extra of a Codex session', () => {
-    expect(indexSource).toContain("(extra !== 'connectors' || !isCodex)");
+    expect(indexSource).toContain('(extra !== CONNECTORS_EXTRA || !isCodex)');
   });
 
   it('disallows the MCP resource tools in connector sessions (they bypass the mcp__ gate)', () => {

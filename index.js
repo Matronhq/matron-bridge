@@ -605,13 +605,17 @@ const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
 // Whether this session really uses connectors: the extra is on AND the gate
 // that enforces the allow list can run (managed settings may stop the bridge's
 // inline hooks). When it cannot, the session stays strict and says why.
-function connectorsEnabledFor(roomId, extras) {
-  if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return false;
-  const reason = connectorsBlockedReason(managedHookPolicy());
-  if (!reason) return true;
-  console.warn(`[connectors] ${roomId}: ${reason}`);
-  Promise.resolve(sendToRoom(roomId, reason)).catch(() => {});
-  return false;
+function connectorsEnabledFor(extras) {
+  if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return { on: false, refusal: null };
+  const refusal = connectorsBlockedReason(managedHookPolicy());
+  if (refusal) console.warn(`[connectors] ${refusal}`);
+  return { on: !refusal, refusal };
+}
+
+// Said in chat once the session exists (sendToRoom journals only for a
+// registered session), like postSkippedExtrasNotice.
+function postConnectorsRefusal(roomId, refusal) {
+  if (refusal) Promise.resolve(sendToRoom(roomId, refusal)).catch(() => {});
 }
 
 // What a connectors session adds to its inline --settings: local servers kept
@@ -3068,7 +3072,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
   if (bypassDowngradeWarning) console.warn(`[permissions] ${roomId}: ${bypassDowngradeWarning}`);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectorsOn = connectorsEnabledFor(roomId, effectiveMcpExtras);
+  const connectors = connectorsEnabledFor(effectiveMcpExtras);
+  const connectorsOn = connectors.on;
   const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
   const printMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
   const shareEnabled = effectiveMcpExtras.includes('share');
@@ -3193,7 +3198,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     mcpExtras,
     // Extras left out of this spawn for a missing secret: the status header
     // must not show them as running, while mcpExtras keeps the request.
-    skippedMcpExtras: printMcp.skipped.map((s) => s.extra),
+    // The connectors opt-in refused by managed settings counts as left out too, so status and the start line leave it off.
+    skippedMcpExtras: printMcp.skipped.map((s) => s.extra).concat(connectors.refusal ? [CONNECTORS_EXTRA] : []),
     bypassMode: requestedBypassMode,
     permAllowedTools: new Set(),
     // Spawn-time MCP permission snapshot ({mcpAllow,mcpDeny,mcpAsk} from the
@@ -3490,6 +3496,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // fresh !start / RPC start / recreateSession spawn would drop it.
   if (bypassDowngradeWarning) postBypassDowngradeWarning(roomId, bypassDowngradeWarning);
   postSkippedExtrasNotice(roomId, printMcp.skipped);
+  postConnectorsRefusal(roomId, connectors.refusal);
   if (interactiveSpawnError) reportInteractiveFallback(session, interactiveSpawnError, persistedMode);
   return session;
 }
@@ -4016,7 +4023,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectorsOn = connectorsEnabledFor(roomId, effectiveMcpExtras);
+  const connectors = connectorsEnabledFor(effectiveMcpExtras);
+  const connectorsOn = connectors.on;
   const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
   const ivMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
   const shareEnabled = effectiveMcpExtras.includes('share');
@@ -4173,7 +4181,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     mcpExtras,
     // Extras left out of this spawn for a missing secret: the status header
     // must not show them as running, while mcpExtras keeps the request.
-    skippedMcpExtras: ivMcp.skipped.map((s) => s.extra),
+    // The connectors opt-in refused by managed settings counts as left out too, so status and the start line leave it off.
+    skippedMcpExtras: ivMcp.skipped.map((s) => s.extra).concat(connectors.refusal ? [CONNECTORS_EXTRA] : []),
     responseBuffer: '',
     sendCallback: null,
     pendingPlan: null,
@@ -4517,6 +4526,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // After sessions.set for the same reason as in createSession.
   if (ivBypassWarning) postBypassDowngradeWarning(roomId, ivBypassWarning);
   postSkippedExtrasNotice(roomId, ivMcp.skipped);
+  postConnectorsRefusal(roomId, connectors.refusal);
   return session;
 }
 

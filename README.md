@@ -510,6 +510,9 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   "connectors": { "Claude Docs": { "allow": ["guide", "read"] } }
   ```
 
+  `mcp-config.local.example.json` carries this block under the inert name
+  `_connectors_example`; rename it to `connectors` to turn the feature on.
+
   Names are as claude.ai shows them; tools are bare names, no `mcp__` prefix,
   no wildcards. Find a connector's real tool names in the `tools` array of a
   session's stream-json `init` event (they appear as
@@ -522,21 +525,25 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   `show-file` fully loaded, and blocks every MCP call that is not a bridge
   server or a listed connector tool, in bypass mode too. The box needs a
   claude.ai subscription login with the connectors permission. Codex sessions
-  are not affected. The two built-in MCP resource tools are disallowed in these
+  are not affected. The three built-in MCP resource tools (`ListMcpResourcesTool`,
+  `ReadMcpResourceTool`, `ReadMcpResourceDirTool`) are disallowed in these
   sessions, and `connectors` is reserved as a name (an `mcpExtras` group of
   that name is ignored with a warning). If Claude Code's managed settings
   stop the bridge's inline hooks (`disableAllHooks`, `allowManagedHooksOnly`),
-  the opt-in is refused: the session stays strict and says why.
+  the opt-in is refused: the session stays strict, says why in chat once it has
+  started, and does not list `connectors` among its extras.
 
-  What the gate guarantees: a Claude Code hook denies, fail closed, every
-  `mcp__` call that is not a bridge server's tool or a listed connector tool,
-  and a hook that cannot load or read its policy denies and exits 2. What it
-  does not: the hook has a 10 s limit and Claude Code lets a call through when
-  a hook times out or is killed; unlisted tools stay visible to the model by
-  name and are refused when called; `deniedMcpServers` only covers servers
-  found in `~/.claude.json` and `.mcp.json`, so the hook is the real fence; and
-  a local server named `claude_ai_<Name>` that appears after spawn would share
-  that connector's allow list. Details: `lib/claudeai-connectors.js`.
+  What the gate guarantees: a Claude Code hook denies every `mcp__` call that
+  is not a bridge server's tool or a listed connector tool. The hook entry
+  carries `onFailure: "block"`, so a call is also denied when the hook times
+  out (10 s limit), is killed, cannot load or read its policy, or is missing
+  (without that field Claude Code lets a call through on a timeout or on any
+  exit code other than 2). What it does not cover: unlisted tools stay visible
+  to the model by name and are refused when called; `deniedMcpServers` only
+  covers servers found in `~/.claude.json` and `.mcp.json`, so the hook is the
+  real fence; and a local server named `claude_ai_<Name>` that appears after
+  spawn would share that connector's allow list. Details:
+  `lib/claudeai-connectors.js`.
 - **Plugin MCP servers** (context7, serena, …) — disabled by default via an
   empty `CLAUDE_CODE_PLUGIN_CACHE_DIR`. Set `BRIDGE_PLUGIN_CACHE_DIR` to
   `~/.claude/plugins` (all plugins) or a curated dir to re-enable. Your
