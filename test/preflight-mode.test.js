@@ -124,14 +124,6 @@ it('warns about dotenv lines startup skips, naming the line only, and never refu
   expect((await f.run('gate')).code).toBe(0);
 }, 90000);
 
-it('refuses every unknown mode before startup effects', async () => {
-  const f = await fixture();
-  for (const mode of ['gat', '', 'GATE', 'module ']) {
-    const result = await f.run(mode);
-    expect(result.code, result.output).toBe(2);
-  }
-}, 90000);
-
 it('refuses an import exception in both modes', async () => {
   const f = await fixture();
   fs.appendFileSync(path.join(f.checkout, 'lib/transcribe.js'), "\nthrow new Error('fixture import failed');\n");

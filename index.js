@@ -14,11 +14,10 @@ import { serviceOverrides } from './lib/code-update-restart.js';
 // The marker line below tells a running bridge that this checkout has a gate
 // mode; an older checkout ignores the variable and would boot for real.
 export const PREFLIGHT_PROTOCOL = 'gate/1';
-const PREFLIGHT_MODE = process.env.MATRON_BRIDGE_PREFLIGHT;
-if (PREFLIGHT_MODE !== undefined && !['gate', 'module'].includes(PREFLIGHT_MODE)) {
-  console.error('[preflight] unknown mode');
-  process.exit(2);
-}
+// Any other value, empty included, is ignored and the bridge starts normally,
+// as before gate mode existed.
+const PREFLIGHT_MODE = ['gate', 'module'].includes(process.env.MATRON_BRIDGE_PREFLIGHT)
+  ? process.env.MATRON_BRIDGE_PREFLIGHT : undefined;
 if (PREFLIGHT_MODE === 'module') process.exit(0);
 // The keys .env set at boot, so a restart check can take them out of the
 // child's environment and let the new checkout's own .env decide. A key the

@@ -374,6 +374,39 @@ describe('createCodeUpdateWatcher — code that will not boot', () => {
     expect(state.restarts).toHaveLength(1);
   });
 
+  it('re-checks once per session hold, quietly, and never on each poll while a restart gate holds', async () => {
+    const state = { now: T0, preflights: 0, busy: 0, restarts: [], logs: [] };
+    let hold = true;
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => state.busy,
+      preflight: async () => { state.preflights++; return { ok: true }; },
+      gate: async () => (hold ? { hold: true, reason: 'quiet hours' } : { hold: false }),
+      restart: (info) => state.restarts.push(info), now: () => state.now,
+      log: (line) => state.logs.push(line), warn: () => {}, bootSha: OLD,
+    });
+    for (let i = 0; i < 5; i++) {
+      expect((await watcher.tick()).action).toBe('waiting');
+      state.now += 60_000;
+    }
+    expect(state.preflights).toBe(1);
+    expect(state.logs.filter(line => line.includes('new code on disk'))).toHaveLength(1);
+    // A session holds the update for a while, then lets go: one quiet re-check.
+    state.busy = 1;
+    expect((await watcher.tick()).action).toBe('waiting');
+    state.busy = 0;
+    state.now += 60_000;
+    expect((await watcher.tick()).action).toBe('waiting');
+    expect(state.preflights).toBe(2);
+    state.now += 60_000;
+    expect((await watcher.tick()).action).toBe('waiting');
+    expect(state.preflights).toBe(2);
+    expect(state.logs.filter(line => line.includes('new code on disk'))).toHaveLength(1);
+    hold = false;
+    expect((await watcher.tick()).action).toBe('restart');
+    expect(state.preflights).toBe(2);
+  });
+
   it('checks a config refusal again after a delay, without HEAD moving, but never a syntax or import one', async () => {
     let result = { ok: false, retry: true, error: 'gate preflight failed' };
     const state = { now: T0, preflights: 0 };
