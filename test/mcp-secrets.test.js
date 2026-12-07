@@ -253,8 +253,13 @@ describe('Windows command resolution', () => {
   it('finds npx.cmd through PATHEXT and runs it through cmd.exe', () => {
     const plan = windowsSpawnPlan('npx', ['-y', '@scope/pkg', 'a b'], { env, platform: 'win32', exists: has('C:\\node\\npx.CMD'), comspec: 'cmd.exe' });
     expect(plan.file).toBe('cmd.exe');
-    expect(plan.args).toEqual(['/d', '/s', '/c', '"C:\\node\\npx.CMD -y @scope/pkg "a b""']);
+    expect(plan.args).toEqual(['/d', '/v:off', '/s', '/c', '"C:\\node\\npx.CMD -y @scope/pkg "a b""']);
     expect(plan.options).toEqual({ windowsVerbatimArguments: true });
+  });
+  it('turns delayed expansion off so a ! in an argument is not expanded', () => {
+    const plan = windowsSpawnPlan('npx', ['hello!world'], { env, platform: 'win32', exists: has('C:\\node\\npx.CMD'), comspec: 'cmd.exe' });
+    expect(plan.args.slice(0, 4)).toEqual(['/d', '/v:off', '/s', '/c']);
+    expect(plan.args[4]).toContain('hello!world');
   });
   it('an .exe is started directly', () => {
     const plan = windowsSpawnPlan('git', ['status'], { env, platform: 'win32', exists: has('C:\\bin\\git.EXE') });
