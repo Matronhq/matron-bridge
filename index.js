@@ -605,9 +605,22 @@ const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
 // Whether this session really uses connectors: the extra is on AND the gate
 // that enforces the allow list can run (managed settings may stop the bridge's
 // inline hooks). When it cannot, the session stays strict and says why.
+// `claude --version`, read once; '' when it cannot be read.
+let claudeVersionCache = null;
+function installedClaudeVersion() {
+  if (claudeVersionCache === null) {
+    try {
+      claudeVersionCache = execFileSync('claude', ['--version'], { encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      claudeVersionCache = '';
+    }
+  }
+  return claudeVersionCache;
+}
+
 function connectorsEnabledFor(extras) {
   if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return { on: false, refusal: null };
-  const refusal = connectorsBlockedReason(managedHookPolicy());
+  const refusal = connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion());
   if (refusal) console.warn(`[connectors] ${refusal}`);
   return { on: !refusal, refusal };
 }

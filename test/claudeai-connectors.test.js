@@ -8,6 +8,7 @@ import {
   CONNECTORS_EXTRA,
   CONNECTOR_DISALLOWED_TOOLS,
   connectorGateDecision,
+  claudeVersionAtLeast,
   connectorsBlockedReason,
   connectorServerId,
   connectorSettingsFragment,
@@ -136,13 +137,63 @@ describe('connectorGateDecision', () => {
 });
 
 describe('connectorsBlockedReason', () => {
-  it('is null while the bridge\'s inline hooks run', () => {
-    expect(connectorsBlockedReason({ bridgeHooksRun: true })).toBeNull();
+  const V = '2.1.326 (Claude Code)';
+  it('is null while the bridge\'s inline hooks run on a new enough Claude Code', () => {
+    expect(connectorsBlockedReason({ bridgeHooksRun: true }, V)).toBeNull();
   });
 
   it('explains the refusal when managed settings stop inline hooks', () => {
-    expect(connectorsBlockedReason({ bridgeHooksRun: false, allHooksOff: true })).toMatch(/managed settings stop the bridge's inline hooks/);
-    expect(connectorsBlockedReason(undefined)).toMatch(/connectors are off/);
+    expect(connectorsBlockedReason({ bridgeHooksRun: false, allHooksOff: true }, V)).toMatch(/managed settings stop the bridge's inline hooks/);
+    expect(connectorsBlockedReason(undefined, V)).toMatch(/connectors are off/);
+  });
+
+  it('refuses a Claude Code that predates onFailure, or whose version cannot be read', () => {
+    expect(connectorsBlockedReason({ bridgeHooksRun: true }, '2.1.294 (Claude Code)')).toMatch(/2\.1\.295 or newer/);
+    expect(connectorsBlockedReason({ bridgeHooksRun: true }, '')).toMatch(/unreadable/);
+    expect(connectorsBlockedReason({ bridgeHooksRun: true })).toMatch(/unreadable/);
+  });
+});
+
+describe('claudeVersionAtLeast', () => {
+  it('compares releases numerically', () => {
+    expect(claudeVersionAtLeast('2.1.295 (Claude Code)')).toBe(true);
+    expect(claudeVersionAtLeast('2.1.326')).toBe(true);
+    expect(claudeVersionAtLeast('2.2.0')).toBe(true);
+    expect(claudeVersionAtLeast('3.0.1')).toBe(true);
+    expect(claudeVersionAtLeast('2.1.9')).toBe(false);
+    expect(claudeVersionAtLeast('1.99.999')).toBe(false);
+    expect(claudeVersionAtLeast('garbage')).toBe(false);
+    expect(claudeVersionAtLeast(undefined)).toBe(false);
+  });
+});
+
+describe('review follow-ups', () => {
+  it('validates a tool name after trimming it', () => {
+    const { servers, warnings } = parseConnectorPolicy({ Notion: { allow: [' mcp__claude_ai_Notion__notion-search', '  notion-fetch  '] } });
+    expect(servers.claude_ai_Notion).toEqual(['notion-fetch']);
+    expect(warnings).toHaveLength(1);
+    expect(hasEnabledConnectors(parseConnectorPolicy({ Notion: { allow: [' mcp__x__y'] } }))).toBe(false);
+  });
+
+  it('matches own servers by the name Claude Code puts in the tool name', () => {
+    const f = connectorSettingsFragment({ own: ['team.docs', 'ask-user'], policy: {}, localNames: [] });
+    expect(f.gatePolicy.own).toEqual(['ask-user', 'team_docs']);
+    expect(connectorGateDecision('mcp__team_docs__read', f.gatePolicy)).toBeNull();
+  });
+
+  it('lets an overlay narrow a connector whichever spelling either file uses', () => {
+    const merged = mergeMcpConfigs(
+      { connectors: { Notion: { allow: ['read', 'write'] }, Gmail: { allow: ['search'] }, _comment: 'x' } },
+      { connectors: { 'claude.ai Notion': { allow: ['read'] } } },
+    );
+    expect(Object.keys(merged.connectors).sort()).toEqual(['Gmail', '_comment', 'claude.ai Notion']);
+    expect(parseConnectorPolicy(merged.connectors).servers.claude_ai_Notion).toEqual(['read']);
+    const same = mergeMcpConfigs({ connectors: { Notion: { allow: ['a'] } } }, { connectors: { claude_ai_Notion: { allow: ['b'] } } });
+    expect(parseConnectorPolicy(same.connectors).servers.claude_ai_Notion).toEqual(['b']);
+  });
+
+  it('reads the installed Claude Code version before dropping strict mode', () => {
+    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion())');
   });
 });
 
@@ -312,7 +363,7 @@ describe('index.js wiring (source inspection)', () => {
   });
 
   it('refuses the opt-in (stays strict, says why) when the managed settings stop inline hooks', () => {
-    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy())');
+    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion())');
     expect(indexSource).toMatch(/function connectorsEnabledFor[\s\S]*on: !refusal/);
   });
 
