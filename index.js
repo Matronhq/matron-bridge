@@ -1266,8 +1266,8 @@ function trackerLinksNow(text) {
 // summary and its summary events (lib/summary-model-nag.js). Nothing said so
 // until now — a 2026-09-10 fleet survey found ten of eleven boxes in that
 // state — so file one tracker notice per box (a task on an older journal)
-// instead of a log line nobody reads. Built unconditionally; it no-ops when
-// a model IS configured.
+// instead of a log line nobody reads. Built unconditionally: with a model
+// configured it only speaks up once every provider has failed for an hour.
 const summaryModelNag = createSummaryModelNag({
   client: itemsClient,
   // The hostname, not SERVER_LABEL: that one is a room-name abbreviation
