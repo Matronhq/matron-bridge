@@ -605,14 +605,11 @@ const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
 // Whether this session really uses connectors: the extra is on AND the gate
 // that enforces the allow list can run (managed settings may stop the bridge's
 // inline hooks). When it cannot, the session stays strict and says why.
-// `claude --version`, read once; '' when it cannot be read.
-let claudeVersionCache = null;
+// `claude --version` for the binary a session would launch, read on every
+// connectors launch (no cache: a later install or PATH change must be seen).
+// With the PATH a session gets (node's bin first), not the bridge's own.
 function installedClaudeVersion() {
-  if (claudeVersionCache === null) {
-    // With the PATH a session gets (node's bin first), not the bridge's own.
-    claudeVersionCache = readClaudeVersion({ exec: execFileSync });
-  }
-  return claudeVersionCache;
+  return readClaudeVersion({ exec: execFileSync });
 }
 
 function connectorsEnabledFor(extras) {

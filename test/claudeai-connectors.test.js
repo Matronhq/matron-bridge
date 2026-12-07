@@ -202,7 +202,7 @@ describe('review follow-ups', () => {
     expect(parseConnectorPolicy(widened.connectors).servers.claude_ai_Notion).toEqual(['read', 'write']);
   });
 
-  it('probes the version with the session PATH, not the bridge PATH', () => {
+  it.skipIf(process.platform === 'win32')('probes the version with the session PATH, not the bridge PATH', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ver-'));
     try {
       const mk = (dir, version) => {
@@ -233,6 +233,11 @@ describe('review follow-ups', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('probes on every connectors launch, with no cached version', () => {
+    expect(indexSource).not.toContain('claudeVersionCache');
+    expect(indexSource).toContain('return readClaudeVersion({ exec: execFileSync });');
   });
 
   it('reads the installed Claude Code version before dropping strict mode', () => {
