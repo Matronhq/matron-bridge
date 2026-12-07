@@ -21,7 +21,7 @@ import {
   withAlwaysLoad,
 } from '../lib/claudeai-connectors.js';
 import { buildPrintSessionSettings, connectorGateEntry } from '../lib/permission-prompt.js';
-import { buildClaudeSpawnEnv, readClaudeVersion } from '../lib/spawn-env.js';
+import { buildClaudeSpawnEnv, readClaudeVersion, resolveClaudeOnPath } from '../lib/spawn-env.js';
 import { mergeMcpConfigs } from '../lib/mcp-config.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -230,6 +230,33 @@ describe('review follow-ups', () => {
       });
       expect(relative).toBe('');
       expect(connectorsBlockedReason({ bridgeHooksRun: true }, relative)).toMatch(/unreadable/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('on Windows resolves claude.exe like spawn without a shell, skipping an earlier claude.cmd', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ver-win-'));
+    try {
+      const mk = (dir, file) => {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, file), '', { mode: 0o755 });
+      };
+      mk(path.join(root, 'new'), 'claude.cmd');
+      mk(path.join(root, 'old'), 'claude.exe');
+      const sessionPath = `${path.join(root, 'new')};${path.join(root, 'old')}`;
+      expect(resolveClaudeOnPath(sessionPath, { platform: 'win32', delimiter: ';' })).toBe(path.join(root, 'old', 'claude.exe'));
+      expect(resolveClaudeOnPath(path.join(root, 'new'), { platform: 'win32', delimiter: ';' })).toBeNull();
+      const seen = [];
+      const out = readClaudeVersion({
+        baseEnv: { PATH: sessionPath },
+        execPath: path.join(root, 'emptybin', 'node.exe'),
+        platform: 'win32',
+        pathDelimiter: ';',
+        exec: (cmd) => { seen.push(cmd); return '2.1.100 (Claude Code)'; },
+      });
+      expect(seen).toEqual([path.join(root, 'old', 'claude.exe')]);
+      expect(claudeVersionAtLeast(out)).toBe(false);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
