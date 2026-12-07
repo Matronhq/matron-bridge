@@ -245,8 +245,8 @@ describe('review follow-ups', () => {
       mk(path.join(root, 'new'), 'claude.cmd');
       mk(path.join(root, 'old'), 'claude.exe');
       const sessionPath = `${path.join(root, 'new')};${path.join(root, 'old')}`;
-      expect(resolveClaudeOnPath(sessionPath, { platform: 'win32', delimiter: ';', cwd: root })).toBe(path.join(root, 'old', 'claude.exe'));
-      expect(resolveClaudeOnPath(path.join(root, 'new'), { platform: 'win32', delimiter: ';', cwd: root })).toBeNull();
+      expect(resolveClaudeOnPath(sessionPath, { platform: 'win32', delimiter: ';', cwd: root, hostEnv: {} })).toBe(path.join(root, 'old', 'claude.exe'));
+      expect(resolveClaudeOnPath(path.join(root, 'new'), { platform: 'win32', delimiter: ';', cwd: root, hostEnv: {} })).toBeNull();
       const seen = [];
       const out = readClaudeVersion({
         baseEnv: { PATH: sessionPath },
@@ -254,6 +254,7 @@ describe('review follow-ups', () => {
         platform: 'win32',
         pathDelimiter: ';',
         cwd: root,
+        hostEnv: {},
         exec: (cmd) => { seen.push(cmd); return '2.1.100 (Claude Code)'; },
       });
       expect(seen).toEqual([path.join(root, 'old', 'claude.exe')]);
@@ -274,8 +275,14 @@ describe('review follow-ups', () => {
       const onPath = path.join(root, 'new');
       mk(repo, 'claude.exe');
       mk(onPath, 'claude.exe');
-      const win = { platform: 'win32', delimiter: ';' };
+      const win = { platform: 'win32', delimiter: ';', hostEnv: {} };
       expect(resolveClaudeOnPath(onPath, { ...win, cwd: repo })).toBe(path.join(repo, 'claude.exe'));
+      // NoDefaultCurrentDirectoryInExePath in the bridge's own env (any value,
+      // any case) turns libuv's cwd search off, so the probe skips it too.
+      for (const hostEnv of [{ NoDefaultCurrentDirectoryInExePath: '' }, { NODEFAULTCURRENTDIRECTORYINEXEPATH: '1' }]) {
+        expect(resolveClaudeOnPath(onPath, { ...win, hostEnv, cwd: repo })).toBe(path.join(onPath, 'claude.exe'));
+        expect(resolveClaudeOnPath(onPath, { ...win, hostEnv })).toBe(path.join(onPath, 'claude.exe'));
+      }
       // A .com beats .exe in the same directory; a .cmd in cwd is not launchable.
       mk(repo, 'claude.com');
       expect(resolveClaudeOnPath(onPath, { ...win, cwd: repo })).toBe(path.join(repo, 'claude.com'));
@@ -293,6 +300,7 @@ describe('review follow-ups', () => {
         platform: 'win32',
         pathDelimiter: ';',
         cwd: repo,
+        hostEnv: {},
         exec: (cmd) => { seen.push(cmd); return cmd.startsWith(repo) ? '2.1.100 (Claude Code)' : '2.1.326 (Claude Code)'; },
       });
       expect(seen).toEqual([path.join(repo, 'claude.exe')]);
