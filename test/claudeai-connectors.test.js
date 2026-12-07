@@ -216,11 +216,20 @@ describe('review follow-ups', () => {
         baseEnv: { PATH: `${path.join(root, 'global')}:/usr/bin:/bin` },
         execPath: path.join(root, 'nodebin', 'node'),
         platform: 'linux',
-        exec: (cmd, args, opts) => { const r = spawnSync(path.join(opts.env.PATH.split(':')[0], cmd), args, opts); return r.stdout; },
+        exec: (cmd, args, opts) => spawnSync(cmd, args, opts).stdout,
       });
       expect(out.trim()).toBe('2.1.326 (Claude Code)');
       expect(claudeVersionAtLeast(out)).toBe(true);
       expect(readClaudeVersion({ baseEnv: {}, exec: () => { throw new Error('x'); } })).toBe('');
+      // A relative PATH entry ahead of the first hit resolves per workdir: unverifiable.
+      const relative = readClaudeVersion({
+        baseEnv: { PATH: `bin:${path.join(root, 'global')}` },
+        execPath: path.join(root, 'emptybin', 'node'),
+        platform: 'linux',
+        exec: () => { throw new Error('must not run'); },
+      });
+      expect(relative).toBe('');
+      expect(connectorsBlockedReason({ bridgeHooksRun: true }, relative)).toMatch(/unreadable/);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
