@@ -235,6 +235,10 @@ describe('review follow-ups', () => {
     }
   });
 
+  it('ships no claude binary in the shim directory the launcher may prepend to PATH', () => {
+    expect(fs.readdirSync(path.join(HERE, '..', 'bin', 'shim'))).not.toContain('claude');
+  });
+
   it('probes on every connectors launch, with no cached version', () => {
     expect(indexSource).not.toContain('claudeVersionCache');
     expect(indexSource).toContain('return readClaudeVersion({ exec: execFileSync });');
