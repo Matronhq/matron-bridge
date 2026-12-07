@@ -24,9 +24,10 @@ if (PREFLIGHT_MODE === 'module') process.exit(0);
 // service environment also set keeps that value (BOOT_DOTENV_PRIOR, undefined
 // when it was unset), which is what the new checkout boots with if its .env
 // no longer sets the key.
-const ENV_BEFORE_DOTENV = { ...process.env };
-export const BOOT_DOTENV_KEYS = Object.keys(dotenv.config({ override: true }).parsed || {});
-export const BOOT_DOTENV_PRIOR = Object.fromEntries(BOOT_DOTENV_KEYS.map(key => [key, ENV_BEFORE_DOTENV[key]]));
+const BOOT_DOTENV = dotenv.config({ processEnv: {}, override: true }).parsed || {};
+export const BOOT_DOTENV_KEYS = Object.keys(BOOT_DOTENV);
+export const BOOT_DOTENV_PRIOR = Object.fromEntries(BOOT_DOTENV_KEYS.map(key => [key, process.env[key]]));
+Object.assign(process.env, BOOT_DOTENV);
 if (PREFLIGHT_MODE === 'gate') {
   // dotenv silently skips a line it cannot parse, and so does startup, so this
   // only warns, naming the line number and never echoing content. It uses
