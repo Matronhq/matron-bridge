@@ -19,9 +19,14 @@ if (PREFLIGHT_MODE !== undefined && !['gate', 'module'].includes(PREFLIGHT_MODE)
   process.exit(2);
 }
 if (PREFLIGHT_MODE === 'module') process.exit(0);
-// The keys .env set at boot, so a restart check can drop them from the child's
-// environment and let the new checkout's own .env decide.
+// The keys .env set at boot, so a restart check can take them out of the
+// child's environment and let the new checkout's own .env decide. A key the
+// service environment also set keeps that value (BOOT_DOTENV_PRIOR, undefined
+// when it was unset), which is what the new checkout boots with if its .env
+// no longer sets the key.
+const ENV_BEFORE_DOTENV = { ...process.env };
 export const BOOT_DOTENV_KEYS = Object.keys(dotenv.config({ override: true }).parsed || {});
+export const BOOT_DOTENV_PRIOR = Object.fromEntries(BOOT_DOTENV_KEYS.map(key => [key, ENV_BEFORE_DOTENV[key]]));
 if (PREFLIGHT_MODE === 'gate') {
   // dotenv silently skips a line it cannot parse, and so does startup, so this
   // only warns, naming the line number and never echoing content. It uses
@@ -895,7 +900,8 @@ function resolveJournalToken() {
       return fs.readFileSync(file, 'utf-8').trim();
     } catch (e) {
       if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: JOURNAL_TOKEN_FILE cannot be read');
-      console.warn(`[journal] Could not read JOURNAL_TOKEN_FILE ${file}: ${e.message}`);
+      // The gate's output is relayed, so it never carries the path or the error text.
+      else console.warn(`[journal] Could not read JOURNAL_TOKEN_FILE ${file}: ${e.message}`);
       return '';
     }
   }
@@ -11508,7 +11514,7 @@ function startCodeUpdateWatcher() {
     // Share the idle reaper's age cap for background work, while a running
     // turn always holds the update unless forcing is explicitly enabled.
     busySessions: () => sessionsHoldingRestart().holders.length,
-    preflight: () => defaultPreflight(__dirname, { bootDotenvKeys: BOOT_DOTENV_KEYS }),
+    preflight: () => defaultPreflight(__dirname, { bootDotenvKeys: BOOT_DOTENV_KEYS, bootDotenvPrior: BOOT_DOTENV_PRIOR }),
     // Optional hook; unset = no gate. Never consulted for a forced restart.
     // POST /restart and deploy.sh --when-quiet go through this watcher and
     // are held by the gate like an update; POST /restart with { "force": true }

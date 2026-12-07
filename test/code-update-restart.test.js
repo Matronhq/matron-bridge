@@ -13,6 +13,7 @@ import {
   resolveGitDir,
   readHeadReflog,
   defaultPreflight,
+  CONFIG_RETRY_MS,
   createCommandGate,
   gateEnv,
   createCodeUpdateWatcher,
@@ -193,6 +194,27 @@ describe('defaultPreflight', () => {
       expect(res.error).not.toContain('hunter2');
     });
 
+    it('restores a boot key to the service value, or removes it, and keeps the explicit mode over a boot one', async () => {
+      const { calls, exec } = recorder();
+      const env = { PATH: '/bin', FROM_SERVICE: 'dotenv-value', DOTENV_ONLY: 'dotenv-value', MATRON_BRIDGE_PREFLIGHT: 'boot-value' };
+      await defaultPreflight('/srv/bridge', {
+        exec, readFileSync: () => marker, env,
+        bootDotenvKeys: ['FROM_SERVICE', 'DOTENV_ONLY', 'MATRON_BRIDGE_PREFLIGHT'],
+        bootDotenvPrior: { FROM_SERVICE: 'service-value', DOTENV_ONLY: undefined, MATRON_BRIDGE_PREFLIGHT: undefined },
+      });
+      expect(calls[2].env.MATRON_BRIDGE_PREFLIGHT).toBe('gate');
+      expect(calls[2].env.FROM_SERVICE).toBe('service-value');
+      expect(calls[2].env).not.toHaveProperty('DOTENV_ONLY');
+      expect(calls[1].env.MATRON_BRIDGE_PREFLIGHT).toBe('module');
+    });
+
+    it('lists only known setting names, so a line injected through a value cannot carry one out', async () => {
+      const stderr = '[preflight] invalid ABCD1234\n[preflight] invalid SUMMARY_PROVIDERS\n';
+      const res = await defaultPreflight('/srv/bridge', { exec: failingGate(stderr), readFileSync: () => marker });
+      expect(res.error).toContain('invalid SUMMARY_PROVIDERS');
+      expect(res.error).not.toContain('ABCD1234');
+    });
+
     it('falls back to the fixed message when the gate says nothing it recognises', async () => {
       const stderr = '[preflight] invalid thing=hunter2\nError: boom hunter2\n    at file:///x.js:1\n';
       const res = await defaultPreflight('/srv/bridge', { exec: failingGate(stderr), readFileSync: () => marker });
@@ -317,6 +339,38 @@ describe('createCodeUpdateWatcher — a landed update', () => {
 });
 
 describe('createCodeUpdateWatcher — code that will not boot', () => {
+  it('checks a config refusal again after a delay, without HEAD moving, but never a syntax or import one', async () => {
+    let result = { ok: false, retry: true, error: 'gate preflight failed' };
+    const state = { now: T0, preflights: 0 };
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => 0,
+      preflight: async () => { state.preflights++; return result; },
+      restart: () => {}, now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    expect((await watcher.tick()).action).toBe('refused');
+    state.now += 60_000;
+    expect((await watcher.tick()).action).toBe('refused');
+    expect(state.preflights).toBe(1);
+    result = { ok: true };
+    state.now += CONFIG_RETRY_MS;
+    expect((await watcher.tick()).action).not.toBe('refused');
+    expect(state.preflights).toBe(2);
+
+    // A refusal without `retry` (syntax, import) stays cached for that HEAD.
+    result = { ok: false, error: 'index.js: SyntaxError' };
+    const other = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }), busySessions: () => 0,
+      preflight: async () => { state.preflights++; return result; },
+      restart: () => {}, now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    await other.tick();
+    const before = state.preflights;
+    state.now += 10 * CONFIG_RETRY_MS;
+    expect((await other.tick()).action).toBe('refused');
+    expect(state.preflights).toBe(before);
+  });
+
   it('never restarts onto a tree that fails its preflight, and warns once', async () => {
     const { state, watcher } = harness({ head: { sha: NEW, at: T0 - DEFAULT_SETTLE_MS }, preflightOk: false });
     const res = await watcher.tick();
