@@ -34,21 +34,22 @@ async function main() {
   if (!splitMcpToolName(toolName)) return null;
   const argv = process.argv.slice(2);
   const i = argv.indexOf('--policy');
-  let policy = null;
-  try { policy = i >= 0 && argv[i + 1] ? decodeGatePolicy(argv[i + 1]) : null; } catch { policy = null; }
+  const policy = (() => {
+    try { return i >= 0 && argv[i + 1] ? decodeGatePolicy(argv[i + 1]) : null; } catch { return null; }
+  })();
   if (!policy) return deny('The bridge connector policy could not be read, so this MCP call was not allowed.');
   const verdict = connectorGateDecision(toolName, policy);
   return verdict ? deny(verdict.reason) : null;
 }
 
-let output = null;
+let output;
 let failed = false;
 try {
   output = await main();
 } catch {
   failed = true;
-  output = deny('The bridge connector gate failed, so this MCP call was not allowed.');
 }
+if (failed) output = deny('The bridge connector gate failed, so this MCP call was not allowed.');
 if (output) process.stdout.write(JSON.stringify(output));
 if (failed) {
   process.stderr.write('The bridge connector gate failed, so this MCP call was not allowed.\n');
