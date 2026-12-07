@@ -300,7 +300,7 @@ describe('review follow-ups', () => {
       // POSIX never searches the cwd.
       mk(repo, 'claude');
       mk(onPath, 'claude');
-      expect(resolveClaudeOnPath(onPath, { platform: 'linux', delimiter: ':', cwd: repo })).toBe(path.join(onPath, 'claude'));
+      expect(resolveClaudeOnPath(onPath, { platform: 'linux', delimiter: path.delimiter, cwd: repo })).toBe(path.join(onPath, 'claude'));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
