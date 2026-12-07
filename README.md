@@ -507,11 +507,13 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   or `mcp-config.local.json`:
 
   ```json
-  "connectors": { "Notion": { "allow": ["notion-search", "notion-fetch"] } }
+  "connectors": { "Claude Docs": { "allow": ["guide", "read"] } }
   ```
 
   Names are as claude.ai shows them; tools are bare names, no `mcp__` prefix,
-  no wildcards. A connector, or a tool the provider adds later, that is not
+  no wildcards. Find a connector's real tool names in the `tools` array of a
+  session's stream-json `init` event (they appear as
+  `mcp__claude_ai_<Name>__<tool>`); a name that matches nothing allows nothing. A connector, or a tool the provider adds later, that is not
   listed stays off. Then `!start --connectors` turns it on for a session, or
   `BRIDGE_CLAUDEAI_CONNECTORS=1` for every session on this machine (the flag
   exists only while at least one tool is listed). Such a session drops
