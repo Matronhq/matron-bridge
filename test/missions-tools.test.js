@@ -655,6 +655,37 @@ describe('missions handlers', () => {
       expect(session.missionId).toBe('ms_9');
     });
 
+    it('join with role: normalises and sends it, refuses a bad one, flags a journal that ignored it', async () => {
+      const joined = { id: 'ms_9', num: 9, title: 'Next', state: 'open' };
+      const { h, client } = fixture({ join: vi.fn(async (_n, body) => ({ status: 200, data: { mission: joined, role: body.role || null } })) });
+      const r = await h.join({ roomId: '!r:s', num: 9, role: '  Track   D ' });
+      expect(r.status).toBe(200);
+      expect(client.join.mock.calls[0]).toEqual([9, { convo_id: 'c1', role: 'Track D' }]);
+      expect(r.body.role).toBe('Track D');
+      await h.join({ roomId: '!r:s', num: 9, role: '' });
+      expect(client.join.mock.calls[1]).toEqual([9, { convo_id: 'c1', role: '' }]);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: 'x'.repeat(31) })).status).toBe(400);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: 5 })).status).toBe(400);
+      // The journal's rule: control characters refused with a reason, format characters stripped.
+      const nul = await h.join({ roomId: '!r:s', num: 9, role: 'Track\u0000D' });
+      expect(nul.status).toBe(400);
+      expect(nul.body.error).toMatch(/control characters/);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: '\u001b[31mred' })).body.error).toMatch(/control characters/);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: 'x'.repeat(31) })).body.error).toMatch(/at most 30/);
+      const calls = client.join.mock.calls.length;
+      await h.join({ roomId: '!r:s', num: 9, role: 'Track\u202e E\u200b' });
+      expect(client.join.mock.calls[calls]).toEqual([9, { convo_id: 'c1', role: 'Track E' }]);
+      await h.join({ roomId: '!r:s', num: 9, role: '\u200b\u200b' });
+      expect(client.join.mock.calls[calls + 1]).toEqual([9, { convo_id: 'c1', role: '' }]);
+      expect(client.join).toHaveBeenCalledTimes(4);
+      const old = fixture({ join: vi.fn(async () => ({ status: 200, data: { mission: joined } })) });
+      const o = await old.h.join({ roomId: '!r:s', num: 9, role: 'hub' });
+      expect(o.status).toBe(200);
+      expect(o.body.role_ignored).toMatch(/does not store roles yet/);
+      const plain = await old.h.join({ roomId: '!r:s', num: 9 });
+      expect(plain.body.role_ignored).toBeUndefined();
+    });
+
     it('leave: validates num, posts convo_id, drops the cache and reports the new current mission', async () => {
       const next = { id: 'ms_3', num: 3, title: 'Other', current: true, active: true };
       const { h, client, session } = fixture({
