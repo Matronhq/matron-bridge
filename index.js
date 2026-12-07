@@ -288,7 +288,7 @@ import { CodexExecSession, contentBlocksToCodexPrompt, normalizeCodexSandbox, no
 import { CodexAppServerSession, codexInput } from './lib/codex-app-session.js';
 import { wireCodexAppSession } from './lib/codex-app-wiring.js';
 import { stripJournalCreds } from './lib/journal-cred-scope.js';
-import { buildClaudeSpawnEnv, buildCodexSpawnEnv } from './lib/spawn-env.js';
+import { buildClaudeSpawnEnv, buildCodexSpawnEnv, readClaudeVersion } from './lib/spawn-env.js';
 import { createJournalReadProxy } from './lib/journal-read-proxy.js';
 import { loopbackRefusal } from './lib/loopback-guard.js';
 import { bridgeRestartResponse } from './lib/bridge-restart.js';
@@ -609,11 +609,8 @@ const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
 let claudeVersionCache = null;
 function installedClaudeVersion() {
   if (claudeVersionCache === null) {
-    try {
-      claudeVersionCache = execFileSync('claude', ['--version'], { encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], env: stripJournalCreds(), windowsHide: true });
-    } catch {
-      claudeVersionCache = '';
-    }
+    // With the PATH a session gets (node's bin first), not the bridge's own.
+    claudeVersionCache = readClaudeVersion({ exec: execFileSync });
   }
   return claudeVersionCache;
 }

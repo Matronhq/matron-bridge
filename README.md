@@ -512,6 +512,10 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
 
   `mcp-config.local.example.json` carries this block under the inert name
   `_connectors_example`; rename it to `connectors` to turn the feature on.
+  A connector listed in `mcp-config.local.json` replaces the committed
+  `mcp-config.json` entry for that connector, whichever spelling either uses; the
+  local file can widen the list as well as narrow it, since it is the operator's
+  own. Entries for one connector within the same file are combined.
 
   Names are as claude.ai shows them; tools are bare names, no `mcp__` prefix,
   no wildcards. Find a connector's real tool names in the `tools` array of a
@@ -540,7 +544,10 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   carries `onFailure: "block"`, so a call is also denied when the hook times
   out (10 s limit), is killed, cannot load or read its policy, or is missing
   (without that field Claude Code lets a call through on a timeout or on any
-  exit code other than 2). What it does not cover: unlisted tools stay visible
+  exit code other than 2). What it does not cover: managed policy that only a
+  macOS configuration profile or the Windows registry carries is not read (the
+  bridge looks at the managed settings files only), so such a policy that turns
+  inline hooks off is not noticed and connectors would run without the gate; unlisted tools stay visible
   to the model by name and are refused when called; `deniedMcpServers` only
   covers servers found in `~/.claude.json` and `.mcp.json`, so the hook is the
   real fence; and a local server named `claude_ai_<Name>` that appears after

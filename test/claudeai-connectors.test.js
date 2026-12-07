@@ -21,7 +21,7 @@ import {
   withAlwaysLoad,
 } from '../lib/claudeai-connectors.js';
 import { buildPrintSessionSettings, connectorGateEntry } from '../lib/permission-prompt.js';
-import { buildClaudeSpawnEnv } from '../lib/spawn-env.js';
+import { buildClaudeSpawnEnv, readClaudeVersion } from '../lib/spawn-env.js';
 import { mergeMcpConfigs } from '../lib/mcp-config.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -181,7 +181,7 @@ describe('review follow-ups', () => {
     expect(connectorGateDecision('mcp__team_docs__read', f.gatePolicy)).toBeNull();
   });
 
-  it('lets an overlay narrow a connector whichever spelling either file uses', () => {
+  it('lets an overlay replace a connector (widen or narrow) whichever spelling either file uses', () => {
     const merged = mergeMcpConfigs(
       { connectors: { Notion: { allow: ['read', 'write'] }, Gmail: { allow: ['search'] }, _comment: 'x' } },
       { connectors: { 'claude.ai Notion': { allow: ['read'] } } },
@@ -190,6 +190,40 @@ describe('review follow-ups', () => {
     expect(parseConnectorPolicy(merged.connectors).servers.claude_ai_Notion).toEqual(['read']);
     const same = mergeMcpConfigs({ connectors: { Notion: { allow: ['a'] } } }, { connectors: { claude_ai_Notion: { allow: ['b'] } } });
     expect(parseConnectorPolicy(same.connectors).servers.claude_ai_Notion).toEqual(['b']);
+  });
+
+  it('unions overlay entries that name one connector in two spellings, replacing only base entries', () => {
+    const merged = mergeMcpConfigs(
+      { connectors: { Notion: { allow: ['read', 'write'] } } },
+      { connectors: { Notion: { allow: ['read'] }, 'claude.ai Notion': { allow: ['search'] } } },
+    );
+    expect(parseConnectorPolicy(merged.connectors).servers.claude_ai_Notion).toEqual(['read', 'search']);
+    const widened = mergeMcpConfigs({ connectors: { Notion: { allow: ['read'] } } }, { connectors: { Notion: { allow: ['read', 'write'] } } });
+    expect(parseConnectorPolicy(widened.connectors).servers.claude_ai_Notion).toEqual(['read', 'write']);
+  });
+
+  it('probes the version with the session PATH, not the bridge PATH', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ver-'));
+    try {
+      const mk = (dir, version) => {
+        fs.mkdirSync(dir, { recursive: true });
+        const f = path.join(dir, 'claude');
+        fs.writeFileSync(f, `#!/bin/sh\necho "${version} (Claude Code)"\n`, { mode: 0o755 });
+      };
+      mk(path.join(root, 'global'), '2.1.100');
+      mk(path.join(root, 'nodebin'), '2.1.326');
+      const out = readClaudeVersion({
+        baseEnv: { PATH: `${path.join(root, 'global')}:/usr/bin:/bin` },
+        execPath: path.join(root, 'nodebin', 'node'),
+        platform: 'linux',
+        exec: (cmd, args, opts) => { const r = spawnSync(path.join(opts.env.PATH.split(':')[0], cmd), args, opts); return r.stdout; },
+      });
+      expect(out.trim()).toBe('2.1.326 (Claude Code)');
+      expect(claudeVersionAtLeast(out)).toBe(true);
+      expect(readClaudeVersion({ baseEnv: {}, exec: () => { throw new Error('x'); } })).toBe('');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('reads the installed Claude Code version before dropping strict mode', () => {
