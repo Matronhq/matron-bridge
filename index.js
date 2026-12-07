@@ -101,7 +101,7 @@ import {
   parseDefaultExtras,
   resolveDefaultExtras,
 } from './lib/mcp-config.js';
-import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
+import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
 import { writeSavedMediaFile, makeIdentityAwareCleanup } from './lib/saved-media-file.js';
@@ -577,8 +577,10 @@ function mcpForSpawn(extras = [], { connectors = false } = {}) {
   const key = [active.join(','), ...skipped.map((s) => s.extra)].join('|') + (connectors ? '|connectors' : '');
   let p = mcpConfigPathCache.get(key);
   if (!p) {
-    const suffix = (active.length ? '.' + active.join('-') : '') + (connectors ? '.claudeai' : '');
-    p = path.join(__dirname, `.mcp-config-generated${suffix}.json`);
+    // Connector files start `.mcp-config-generated-connectors`; ordinary ones
+    // never have a `-` straight after `generated`, so no extras name collides.
+    const suffix = active.length ? '.' + active.join('-') : '';
+    p = path.join(__dirname, `.mcp-config-generated${connectors ? '-connectors' : ''}${suffix}.json`);
     fs.writeFileSync(p, JSON.stringify(connectors ? withAlwaysLoad(config, INFRA_ALWAYS_LOAD_SERVERS) : config, null, 2));
     mcpConfigPathCache.set(key, p);
   }
@@ -599,6 +601,18 @@ function postSkippedExtrasNotice(roomId, skipped) {
 
 // Servers kept fully loaded when tool search is forced on for connector sessions.
 const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
+
+// Whether this session really uses connectors: the extra is on AND the gate
+// that enforces the allow list can run (managed settings may stop the bridge's
+// inline hooks). When it cannot, the session stays strict and says why.
+function connectorsEnabledFor(roomId, extras) {
+  if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return false;
+  const reason = connectorsBlockedReason(managedHookPolicy());
+  if (!reason) return true;
+  console.warn(`[connectors] ${roomId}: ${reason}`);
+  Promise.resolve(sendToRoom(roomId, reason)).catch(() => {});
+  return false;
+}
 
 // What a connectors session adds to its inline --settings: local servers kept
 // from loading, plus the allow-list gate's policy (lib/claudeai-connectors.js).
@@ -3054,7 +3068,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
   if (bypassDowngradeWarning) console.warn(`[permissions] ${roomId}: ${bypassDowngradeWarning}`);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectorsOn = CONNECTORS_AVAILABLE && effectiveMcpExtras.includes(CONNECTORS_EXTRA);
+  const connectorsOn = connectorsEnabledFor(roomId, effectiveMcpExtras);
   const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
   const printMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
   const shareEnabled = effectiveMcpExtras.includes('share');
@@ -4002,7 +4016,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectorsOn = CONNECTORS_AVAILABLE && effectiveMcpExtras.includes(CONNECTORS_EXTRA);
+  const connectorsOn = connectorsEnabledFor(roomId, effectiveMcpExtras);
   const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
   const ivMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
   const shareEnabled = effectiveMcpExtras.includes('share');
@@ -8083,7 +8097,7 @@ async function handleCommand(roomId, text, sendReply) {
       }
       const startModelFlag = extractModelFlag(agentFlags.rest);
       const selectedAgent = resolveAgent({ option: agentFlags.agent, fallback: defaultAgentNow() });
-      if (selectedAgent === AGENT_CODEX && !CODEX_APP_SERVER && mcpExtras.length > 0) {
+      if (selectedAgent === AGENT_CODEX && !CODEX_APP_SERVER && mcpExtras.some((extra) => extra !== CONNECTORS_EXTRA)) {
         await sendReply('--browser is a Claude-only session extra. Start Codex without --browser; Codex uses MCP servers from its own config.');
         return;
       }

@@ -524,7 +524,9 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   claude.ai subscription login with the connectors permission. Codex sessions
   are not affected. The two built-in MCP resource tools are disallowed in these
   sessions, and `connectors` is reserved as a name (an `mcpExtras` group of
-  that name is ignored with a warning).
+  that name is ignored with a warning). If Claude Code's managed settings
+  stop the bridge's inline hooks (`disableAllHooks`, `allowManagedHooksOnly`),
+  the opt-in is refused: the session stays strict and says why.
 
   What the gate guarantees: a Claude Code hook denies, fail closed, every
   `mcp__` call that is not a bridge server's tool or a listed connector tool,

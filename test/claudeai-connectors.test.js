@@ -8,6 +8,7 @@ import {
   CONNECTORS_EXTRA,
   CONNECTOR_DISALLOWED_TOOLS,
   connectorGateDecision,
+  connectorsBlockedReason,
   connectorServerId,
   connectorSettingsFragment,
   decodeGatePolicy,
@@ -120,9 +121,28 @@ describe('connectorGateDecision', () => {
     expect(connectorGateDecision('mcp__ask-user__item_create', POLICY)).toBeNull();
   });
 
+  it('matches an own server by its full name when that name contains __', () => {
+    const policy = { own: ['ask-user', 'team__docs'], servers: {} };
+    expect(connectorGateDecision('mcp__team__docs__read', policy)).toBeNull();
+    expect(connectorGateDecision('mcp__team__docs__read__more', policy)).toMatchObject({ decision: 'deny' });
+    expect(connectorGateDecision('mcp__team__other__read', policy)).toMatchObject({ decision: 'deny' });
+    expect(connectorGateDecision('mcp__ask-user__x__run', policy)).toMatchObject({ decision: 'deny' });
+  });
+
   it('denies with an unreadable policy (fail closed)', () => {
     expect(connectorGateDecision('mcp__claude_ai_Notion__notion-search', {})).toMatchObject({ decision: 'deny' });
     expect(connectorGateDecision('mcp__claude_ai_Notion__notion-search', null)).toMatchObject({ decision: 'deny' });
+  });
+});
+
+describe('connectorsBlockedReason', () => {
+  it('is null while the bridge\'s inline hooks run', () => {
+    expect(connectorsBlockedReason({ bridgeHooksRun: true })).toBeNull();
+  });
+
+  it('explains the refusal when managed settings stop inline hooks', () => {
+    expect(connectorsBlockedReason({ bridgeHooksRun: false, allHooksOff: true })).toMatch(/managed settings stop the bridge's inline hooks/);
+    expect(connectorsBlockedReason(undefined)).toMatch(/connectors are off/);
   });
 });
 
@@ -272,8 +292,21 @@ describe('index.js wiring (source inspection)', () => {
       const src = body(fn);
       expect(src).toContain("...(connectorsOn ? ['--disallowed-tools', ...CONNECTOR_DISALLOWED_TOOLS] : ['--strict-mcp-config'])");
       expect(src).toContain('claudeaiConnectors: connectorsOn');
-      expect(src).toContain('const connectorsOn = CONNECTORS_AVAILABLE && effectiveMcpExtras.includes(CONNECTORS_EXTRA)');
+      expect(src).toContain('const connectorsOn = connectorsEnabledFor(roomId, effectiveMcpExtras)');
     }
+  });
+
+  it('keeps the legacy Codex start guard from rejecting --connectors', () => {
+    expect(indexSource).toContain('!CODEX_APP_SERVER && mcpExtras.some((extra) => extra !== CONNECTORS_EXTRA)');
+  });
+
+  it('gives connector configs their own filename prefix, so no extras name can collide', () => {
+    expect(indexSource).toContain("`.mcp-config-generated${connectors ? '-connectors' : ''}${suffix}.json`");
+  });
+
+  it('refuses the opt-in (stays strict, says why) when the managed settings stop inline hooks', () => {
+    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy())');
+    expect(indexSource).toMatch(/function connectorsEnabledFor[\s\S]*return false;/);
   });
 
   it('offers the --connectors flag only when a connector lists a tool', () => {
