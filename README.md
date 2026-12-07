@@ -522,7 +522,19 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   `show-file` fully loaded, and blocks every MCP call that is not a bridge
   server or a listed connector tool, in bypass mode too. The box needs a
   claude.ai subscription login with the connectors permission. Codex sessions
-  are not affected. Details and limits: `lib/claudeai-connectors.js`.
+  are not affected. The two built-in MCP resource tools are disallowed in these
+  sessions, and `connectors` is reserved as a name (an `mcpExtras` group of
+  that name is ignored with a warning).
+
+  What the gate guarantees: a Claude Code hook denies, fail closed, every
+  `mcp__` call that is not a bridge server's tool or a listed connector tool,
+  and a hook that cannot load or read its policy denies and exits 2. What it
+  does not: the hook has a 10 s limit and Claude Code lets a call through when
+  a hook times out or is killed; unlisted tools stay visible to the model by
+  name and are refused when called; `deniedMcpServers` only covers servers
+  found in `~/.claude.json` and `.mcp.json`, so the hook is the real fence; and
+  a local server named `claude_ai_<Name>` that appears after spawn would share
+  that connector's allow list. Details: `lib/claudeai-connectors.js`.
 - **Plugin MCP servers** (context7, serena, …) — disabled by default via an
   empty `CLAUDE_CODE_PLUGIN_CACHE_DIR`. Set `BRIDGE_PLUGIN_CACHE_DIR` to
   `~/.claude/plugins` (all plugins) or a curated dir to re-enable. Your

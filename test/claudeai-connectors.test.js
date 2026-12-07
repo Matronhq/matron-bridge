@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   CONNECTORS_EXTRA,
+  CONNECTOR_DISALLOWED_TOOLS,
   connectorGateDecision,
   connectorServerId,
   connectorSettingsFragment,
@@ -33,6 +35,13 @@ describe('connector names', () => {
     expect(connectorServerId('claude.ai Claude Docs')).toBe('claude_ai_Claude_Docs');
     expect(connectorServerId('claude_ai_Notion')).toBe('claude_ai_Notion');
     expect(connectorServerId('Google Drive')).toBe('claude_ai_Google_Drive');
+  });
+
+  it('collapses and trims underscores the way Claude Code does for claude.ai names', () => {
+    expect(connectorServerId('Foo (Bar)!')).toBe('claude_ai_Foo_Bar');
+    expect(connectorServerId('A  &  B')).toBe('claude_ai_A_B');
+    expect(connectorServerId('  Zed. ')).toBe('claude_ai_Zed');
+    expect(connectorServerId('Kebab-Case_Name')).toBe('claude_ai_Kebab-Case_Name');
   });
 
   it('splits mcp tool names at the first double underscore', () => {
@@ -103,6 +112,14 @@ describe('connectorGateDecision', () => {
     expect(connectorGateDecision('mcp__claude_ai_Notion__', POLICY)).toMatchObject({ decision: 'deny' });
   });
 
+  it('does not treat mcp__<own>__x__y as an own tool (server named <own>__x)', () => {
+    expect(connectorGateDecision('mcp__ask-user__x__run', POLICY)).toMatchObject({ decision: 'deny' });
+    expect(connectorGateDecision('mcp__ask-user__item__create', POLICY)).toMatchObject({ decision: 'deny' });
+    expect(connectorGateDecision('mcp__ask-user__', POLICY)).toMatchObject({ decision: 'deny' });
+    expect(connectorGateDecision('mcp__ask-user', POLICY)).toMatchObject({ decision: 'deny' });
+    expect(connectorGateDecision('mcp__ask-user__item_create', POLICY)).toBeNull();
+  });
+
   it('denies with an unreadable policy (fail closed)', () => {
     expect(connectorGateDecision('mcp__claude_ai_Notion__notion-search', {})).toMatchObject({ decision: 'deny' });
     expect(connectorGateDecision('mcp__claude_ai_Notion__notion-search', null)).toMatchObject({ decision: 'deny' });
@@ -111,12 +128,35 @@ describe('connectorGateDecision', () => {
 
 describe('discoverLocalMcpServerNames', () => {
   it('finds user-scope, project-scope and .mcp.json servers from the workdir up', () => {
+    const app = path.resolve('/w/app');
     const files = {
-      '/home/u/.claude.json': JSON.stringify({ mcpServers: { a: {} }, projects: { '/w/app': { mcpServers: { b: {} } }, '/other': { mcpServers: { nope: {} } } } }),
-      '/w/.mcp.json': JSON.stringify({ mcpServers: { c: {} } }),
+      [path.join('/home/u', '.claude.json')]: JSON.stringify({ mcpServers: { a: {} }, projects: { [app]: { mcpServers: { b: {} } }, [path.resolve('/other')]: { mcpServers: { nope: {} } } } }),
+      [path.join(path.resolve('/w'), '.mcp.json')]: JSON.stringify({ mcpServers: { c: {} } }),
     };
-    const names = discoverLocalMcpServerNames({ cwd: '/w/app', home: '/home/u', readFile: (p) => { if (p in files) return files[p]; throw new Error('ENOENT'); } });
+    const names = discoverLocalMcpServerNames({ cwd: app, home: '/home/u', readFile: (p) => { if (p in files) return files[p]; throw new Error('ENOENT'); }, realpath: (x) => x });
     expect(names).toEqual(['a', 'b', 'c']);
+  });
+
+  it.skipIf(process.platform === 'win32')('also looks under the real path of a symlinked workdir', () => {
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-real-'));
+    const link = `${real}-link`;
+    fs.symlinkSync(real, link);
+    try {
+      const files = { [path.join('/h', '.claude.json')]: JSON.stringify({ projects: { [fs.realpathSync(real)]: { mcpServers: { viaReal: {} } } } }) };
+      const read = (p) => { if (p in files) return files[p]; throw new Error('ENOENT'); };
+      expect(discoverLocalMcpServerNames({ cwd: link, home: '/h', readFile: read })).toEqual(['viaReal']);
+    } finally {
+      fs.unlinkSync(link);
+      fs.rmdirSync(real);
+    }
+  });
+
+  it('also looks under the forward-slash form of each directory (Windows keys)', () => {
+    const dir = path.resolve('/proj/app');
+    const slash = dir.replace(/\\/g, '/');
+    const files = { [path.join('/h', '.claude.json')]: JSON.stringify({ projects: { [slash]: { mcpServers: { viaSlash: {} } } } }) };
+    const read = (p) => { if (p in files) return files[p]; throw new Error('ENOENT'); };
+    expect(discoverLocalMcpServerNames({ cwd: dir, home: '/h', readFile: read, realpath: (x) => x })).toEqual(['viaSlash']);
   });
 
   it('survives missing and malformed files', () => {
@@ -125,10 +165,23 @@ describe('discoverLocalMcpServerNames', () => {
 });
 
 describe('connectorSettingsFragment', () => {
-  it('denies local servers by name but never the bridge\'s own or a connector', () => {
-    const f = connectorSettingsFragment({ own: ['ask-user'], policy: POLICY.servers, localNames: ['webflow', 'ask-user', 'claude_ai_Notion'] });
+  it('denies local servers by name but never the bridge\'s own', () => {
+    const f = connectorSettingsFragment({ own: ['ask-user'], policy: POLICY.servers, localNames: ['webflow', 'ask-user'] });
     expect(f.deniedMcpServers).toEqual([{ serverName: 'webflow' }]);
     expect(f.gatePolicy).toEqual({ own: ['ask-user'], servers: POLICY.servers });
+  });
+
+  it('denies a local server named like a connector, so it cannot borrow the allow list', () => {
+    const f = connectorSettingsFragment({ own: ['ask-user'], policy: POLICY.servers, localNames: ['claude_ai_Notion', 'webflow'] });
+    expect(f.deniedMcpServers).toEqual([{ serverName: 'claude_ai_Notion' }, { serverName: 'webflow' }]);
+    expect(f.warnings).toEqual([]);
+  });
+
+  it('warns about a local server named exactly like a connector display name', () => {
+    const f = connectorSettingsFragment({ own: [], policy: {}, localNames: ['claude.ai Notion'] });
+    expect(f.deniedMcpServers).toEqual([{ serverName: 'claude.ai Notion' }]);
+    expect(f.warnings).toHaveLength(1);
+    expect(f.warnings[0]).toMatch(/claude\.ai Notion.*blocks that connector/);
   });
 
   it('round-trips the policy through the hook argument', () => {
@@ -217,7 +270,7 @@ describe('index.js wiring (source inspection)', () => {
     expect(indexSource.match(/'--strict-mcp-config'/g)).toHaveLength(2);
     for (const fn of ['createSession', 'createInteractiveSessionForRoom']) {
       const src = body(fn);
-      expect(src).toContain("...(connectorsOn ? [] : ['--strict-mcp-config'])");
+      expect(src).toContain("...(connectorsOn ? ['--disallowed-tools', ...CONNECTOR_DISALLOWED_TOOLS] : ['--strict-mcp-config'])");
       expect(src).toContain('claudeaiConnectors: connectorsOn');
       expect(src).toContain('const connectorsOn = CONNECTORS_AVAILABLE && effectiveMcpExtras.includes(CONNECTORS_EXTRA)');
     }
@@ -234,6 +287,15 @@ describe('index.js wiring (source inspection)', () => {
 
   it('does not report the Claude-only connectors flag as an active extra of a Codex session', () => {
     expect(indexSource).toContain("(extra !== 'connectors' || !isCodex)");
+  });
+
+  it('disallows the MCP resource tools in connector sessions (they bypass the mcp__ gate)', () => {
+    expect(CONNECTOR_DISALLOWED_TOOLS).toEqual(['ListMcpResourcesTool', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool']);
+  });
+
+  it('reserves the name "connectors" against an mcpExtras group', () => {
+    expect(indexSource).toContain('Object.prototype.hasOwnProperty.call(RAW_MCP_CONFIG.mcpExtras || {}, CONNECTORS_EXTRA)');
+    expect(indexSource).toContain('delete RAW_MCP_CONFIG.mcpExtras[CONNECTORS_EXTRA]');
   });
 
   it('the spawned config marks the bridge servers alwaysLoad for connectors sessions', () => {
@@ -266,6 +328,24 @@ describe('hooks/connector-gate.mjs', () => {
     expect(run('mcp__claude_ai_Notion__notion-search', null, []).out.hookSpecificOutput.permissionDecision).toBe('deny');
     expect(run('mcp__claude_ai_Notion__notion-search', null, ['--policy', '!!notbase64json']).out.hookSpecificOutput.permissionDecision).toBe('deny');
     expect(run('Read', null, []).out).toBeNull();
+  });
+
+  it('fails closed, exit 2 with a deny, when it cannot load its own module', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-hook-'));
+    fs.mkdirSync(path.join(dir, 'hooks'));
+    fs.copyFileSync(HOOK, path.join(dir, 'hooks', 'connector-gate.mjs'));
+    try {
+      const r = spawnSync(process.execPath, [path.join(dir, 'hooks', 'connector-gate.mjs'), '--policy', encodeGatePolicy(POLICY)], { input: JSON.stringify({ tool_name: 'mcp__webflow__x' }), encoding: 'utf-8' });
+      expect(r.status).toBe(2);
+      expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+      expect(r.stderr).toMatch(/not allowed/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('denies an own-server lookalike through the real hook', () => {
+    expect(run('mcp__ask-user__x__run').out.hookSpecificOutput.permissionDecision).toBe('deny');
   });
 
   it('denies when its input is unreadable', () => {

@@ -101,7 +101,7 @@ import {
   parseDefaultExtras,
   resolveDefaultExtras,
 } from './lib/mcp-config.js';
-import { CONNECTORS_EXTRA, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
+import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
 import { writeSavedMediaFile, makeIdentityAwareCleanup } from './lib/saved-media-file.js';
@@ -537,6 +537,12 @@ const RAW_MCP_CONFIG = mergeMcpConfigs(
 // claude.ai connectors (lib/claudeai-connectors.js): off unless the config
 // lists connector tools. The `--connectors` flag exists only when it can do
 // something, and BRIDGE_CLAUDEAI_CONNECTORS=1 turns it on for every session.
+// `connectors` is the name of the flag, so an mcpExtras group of that name is
+// ignored rather than letting one flag mean two things.
+if (Object.prototype.hasOwnProperty.call(RAW_MCP_CONFIG.mcpExtras || {}, CONNECTORS_EXTRA)) {
+  console.warn(`[connectors] "${CONNECTORS_EXTRA}" is reserved for claude.ai connectors; ignoring the mcpExtras group of that name. Rename it to keep using it.`);
+  delete RAW_MCP_CONFIG.mcpExtras[CONNECTORS_EXTRA];
+}
 const CONNECTOR_POLICY = parseConnectorPolicy(RAW_MCP_CONFIG.connectors);
 for (const w of CONNECTOR_POLICY.warnings) console.warn(`[connectors] ${w}`);
 const CONNECTORS_AVAILABLE = hasEnabledConnectors(CONNECTOR_POLICY);
@@ -598,9 +604,10 @@ const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
 // from loading, plus the allow-list gate's policy (lib/claudeai-connectors.js).
 function connectorFenceFor(cwd, extras) {
   const own = Object.keys(buildMcpServers({ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname, secrets: MCP_SECRET_STORE }).config.mcpServers);
-  const { deniedMcpServers, gatePolicy } = connectorSettingsFragment({
+  const { deniedMcpServers, gatePolicy, warnings } = connectorSettingsFragment({
     own, policy: CONNECTOR_POLICY.servers, localNames: discoverLocalMcpServerNames({ cwd }),
   });
+  for (const w of warnings) console.warn(`[connectors] ${w}`);
   return { deniedMcpServers, gatePolicy };
 }
 
@@ -3083,7 +3090,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     // A connectors session drops strict mode so claude.ai connectors load; the
     // inline settings below fence everything but the bridge's servers and the
     // listed connector tools.
-    ...(connectorsOn ? [] : ['--strict-mcp-config']),
+    ...(connectorsOn ? ['--disallowed-tools', ...CONNECTOR_DISALLOWED_TOOLS] : ['--strict-mcp-config']),
     '--mcp-config', printMcp.path,
     // Additive inline settings: the bridge's hooks (and, when gated, the MCP
     // permission gate hook) merge with the on-disk settings, which all load.
@@ -4079,7 +4086,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // The Coordinator runs without file-editing tools (spec §2c). iv mode has
     // no other disallowed tool, so an ordinary session gets no flag at all.
     ...(ivCoord.disallowedTools.length ? ['--disallowed-tools', ...ivCoord.disallowedTools] : []),
-    ...(connectorsOn ? [] : ['--strict-mcp-config']),
+    ...(connectorsOn ? ['--disallowed-tools', ...CONNECTOR_DISALLOWED_TOOLS] : ['--strict-mcp-config']),
     '--mcp-config', ivMcp.path,
     '--settings', JSON.stringify(settings),
   );

@@ -3,43 +3,55 @@
 // use claude.ai connectors, on every `mcp__` call. Fail CLOSED: it denies
 // anything that is not one of the bridge's own servers or a connector tool
 // listed in the bridge's "connectors" config, and prints nothing for allowed
-// calls so the other gates still run. An unreadable policy denies every MCP
-// call that is not provably the bridge's own.
+// calls so the other gates still run.
+//
+// Everything that can fail, including loading the bridge's own modules, runs
+// inside one try: a hook that crashes at import time exits non-zero with no
+// decision, which Claude Code treats as a non-blocking error and lets the call
+// through. Any failure here prints the deny JSON and exits 2 (blocking).
 //
 // The policy is baked into the hook command at spawn (`--policy <base64url>`),
 // never read from the environment or a file the session can edit.
-import { connectorGateDecision, decodeGatePolicy, splitMcpToolName } from '../lib/claudeai-connectors.js';
-import { readStdinText } from './hook-util.mjs';
-
-function policyFromArgv(argv) {
-  const i = argv.indexOf('--policy');
-  if (i < 0 || !argv[i + 1]) return null;
-  try { return decodeGatePolicy(argv[i + 1]); } catch { return null; }
-}
 
 function deny(reason) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
 }
 
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function main() {
+  const { connectorGateDecision, decodeGatePolicy, splitMcpToolName } = await import('../lib/claudeai-connectors.js');
   let toolName;
   try {
-    toolName = JSON.parse(await readStdinText())?.tool_name;
+    toolName = JSON.parse(await readStdin())?.tool_name;
   } catch {
     return deny('The bridge could not read this tool call, so it was not allowed.');
   }
   if (!splitMcpToolName(toolName)) return null;
-  const policy = policyFromArgv(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const i = argv.indexOf('--policy');
+  let policy = null;
+  try { policy = i >= 0 && argv[i + 1] ? decodeGatePolicy(argv[i + 1]) : null; } catch { policy = null; }
   if (!policy) return deny('The bridge connector policy could not be read, so this MCP call was not allowed.');
   const verdict = connectorGateDecision(toolName, policy);
   return verdict ? deny(verdict.reason) : null;
 }
 
-let output;
+let output = null;
+let failed = false;
 try {
   output = await main();
 } catch {
+  failed = true;
   output = deny('The bridge connector gate failed, so this MCP call was not allowed.');
 }
 if (output) process.stdout.write(JSON.stringify(output));
+if (failed) {
+  process.stderr.write('The bridge connector gate failed, so this MCP call was not allowed.\n');
+  process.exit(2);
+}
 process.exit(0);
