@@ -610,7 +610,7 @@ let claudeVersionCache = null;
 function installedClaudeVersion() {
   if (claudeVersionCache === null) {
     try {
-      claudeVersionCache = execFileSync('claude', ['--version'], { encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+      claudeVersionCache = execFileSync('claude', ['--version'], { encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], env: stripJournalCreds(), windowsHide: true });
     } catch {
       claudeVersionCache = '';
     }
