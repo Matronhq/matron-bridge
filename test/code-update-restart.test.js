@@ -179,12 +179,23 @@ describe('defaultPreflight', () => {
       expect(calls).toHaveLength(2);
     });
 
-    it("fails with a fixed message that carries nothing from the gate's stderr", async () => {
-      const exec = (bin, args, opts, cb) => {
-        const gate = opts.env?.MATRON_BRIDGE_PREFLIGHT === 'gate';
-        cb(gate ? new Error('exit 1') : null, '', gate ? 'SECRET_VALUE=hunter2' : '');
-      };
-      const res = await defaultPreflight('/srv/bridge', { exec, readFileSync: () => marker });
+    const failingGate = stderr => (bin, args, opts, cb) => {
+      const gate = opts.env?.MATRON_BRIDGE_PREFLIGHT === 'gate';
+      cb(gate ? new Error('exit 1') : null, '', gate ? stderr : '');
+    };
+
+    it("carries the gate's key-name reason and nothing else from its stderr", async () => {
+      const stderr = '[preflight] warning: MATRON_DEFAULT_MODEL is invalid\nSECRET_VALUE=hunter2\n[preflight] invalid MATRON_BRIDGE_API_PORT\n';
+      const res = await defaultPreflight('/srv/bridge', { exec: failingGate(stderr), readFileSync: () => marker });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/gate preflight failed/);
+      expect(res.error).toContain('invalid MATRON_BRIDGE_API_PORT');
+      expect(res.error).not.toContain('hunter2');
+    });
+
+    it('falls back to the fixed message when the gate says nothing it recognises', async () => {
+      const stderr = '[preflight] invalid thing=hunter2\nError: boom hunter2\n    at file:///x.js:1\n';
+      const res = await defaultPreflight('/srv/bridge', { exec: failingGate(stderr), readFileSync: () => marker });
       expect(res.ok).toBe(false);
       expect(res.error).toMatch(/gate preflight failed/);
       expect(res.error).not.toContain('hunter2');

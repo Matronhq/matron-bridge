@@ -23,11 +23,15 @@ if (PREFLIGHT_MODE === 'module') process.exit(0);
 // environment and let the new checkout's own .env decide.
 export const BOOT_DOTENV_KEYS = Object.keys(dotenv.config({ override: true }).parsed || {});
 if (PREFLIGHT_MODE === 'gate') {
+  // dotenv silently skips a line it cannot parse, and so does startup, so this
+  // only warns, naming the line number and never echoing content. It uses
+  // dotenv's own line pattern, so a value it loads (leading spaces, spaces
+  // around '=', quoted multiline values) is not reported.
+  let text = null;
   try {
-    // dotenv's own line pattern, so a value it loads (leading spaces, spaces
-    // around '=', quoted multiline values) passes; a line no assignment covers
-    // is one dotenv would silently skip.
-    const text = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8').replace(/\r\n?/g, '\n');
+    text = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8').replace(/\r\n?/g, '\n');
+  } catch { /* no readable .env: startup carries on without one too */ }
+  if (text !== null) {
     const assignment = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/mg;
     const covered = [];
     for (let match; (match = assignment.exec(text));) {
@@ -41,13 +45,9 @@ if (PREFLIGHT_MODE === 'gate') {
       if (!line.trim() || line.trimStart().startsWith('#')) continue;
       const start = offset + line.length - line.trimStart().length;
       if (!covered.some(([from, to]) => start >= from && start < to)) {
-        throw new Error(`malformed .env line ${i + 1}`);
+        console.error(`[preflight] warning: .env line ${i + 1} is not a valid assignment and is skipped at startup`);
       }
     }
-  } catch (error) {
-    // Never echo .env content: only the line number or a fixed message.
-    console.error(`[preflight] ${error.code ? 'cannot read .env' : error.message}`);
-    process.exit(1);
   }
 }
 import { spawn, execFileSync, execFile } from 'child_process';
@@ -359,29 +359,27 @@ const FALLBACK_CODEX_BRIDGE_PROMPT = 'You are running through Matron chat. Work 
 
 // --- Config ---
 
-// Gate mode rejects values that normal startup would warn about and replace.
+// Gate mode refuses only what startup itself fails on. A value startup warns
+// about and replaces is reported on stderr (key name only, never the value) and
+// still passes.
 if (PREFLIGHT_MODE === 'gate') {
   try {
     const env = process.env;
-    const valid = (name, check) => {
-      if (env[name] !== undefined && !check(env[name])) throw new Error(`invalid ${name}`);
+    const warnInvalid = (name, check) => {
+      if (env[name] !== undefined && !check(env[name])) console.error(`[preflight] warning: ${name} is invalid and is replaced at startup`);
     };
     const port = parseInt(env.MATRON_BRIDGE_API_PORT || '9802', 10);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('invalid MATRON_BRIDGE_API_PORT');
-    valid('MATRON_DEFAULT_AGENT', value => !value || !!normalizeAgent(value));
-    valid('MATRON_DEFAULT_MODEL', value => !value.trim() || isValidModelArg(value));
-    valid('MATRON_DEFAULT_EFFORT', value => !value.trim() || isSpawnEffortArg(value));
-    valid('MATRON_PERMISSION_MODE', value => !value || ['bypass', 'auto'].includes(value));
-    valid('CODEX_SANDBOX_MODE', value => !value || ['read-only', 'workspace-write', 'danger-full-access'].includes(value.trim().toLowerCase()));
-    valid('CODEX_NETWORK_ACCESS', value => !value || normalizeCodexNetworkAccess(value) !== null);
-    parseSummaryProviders(env.SUMMARY_PROVIDERS || undefined);
-    valid('SHOW_FILE_UPLOAD_TIMEOUT_MS', value => Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 300000);
-    for (const name of ['MATRON_CODE_UPDATE_POLL_MS', 'MATRON_CODE_UPDATE_SETTLE_MS', 'MATRON_CODE_UPDATE_WARN_EVERY_MS', 'MATRON_CODE_UPDATE_FORCE_AFTER_MS']) {
-      valid(name, value => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= (name === 'MATRON_CODE_UPDATE_FORCE_AFTER_MS' ? 0 : 1));
-    }
-    for (const name of ['MATRON_CODE_UPDATE_RESTART', 'MATRON_CODE_UPDATE_AUTO', 'MATRON_CODE_UPDATE_AUTO_CARRY_ON']) {
-      valid(name, value => /^(0|1|false|true|off|on|no|yes)$/i.test(value.trim()));
-    }
+    warnInvalid('MATRON_DEFAULT_AGENT', value => !value || !!normalizeAgent(value));
+    warnInvalid('MATRON_DEFAULT_MODEL', value => !value.trim() || isValidModelArg(value));
+    warnInvalid('MATRON_DEFAULT_EFFORT', value => !value.trim() || isSpawnEffortArg(value));
+    warnInvalid('MATRON_PERMISSION_MODE', value => !value || ['bypass', 'auto'].includes(value));
+    warnInvalid('CODEX_SANDBOX_MODE', value => !value.trim() || ['read-only', 'workspace-write', 'danger-full-access'].includes(value.trim().toLowerCase()));
+    // CODEX_NETWORK_ACCESS and the MATRON_CODE_UPDATE_* values fall back
+    // silently at startup, so there is nothing to refuse or report.
+    // Startup throws on this one.
+    try { parseSummaryProviders(env.SUMMARY_PROVIDERS || undefined); } catch { throw new Error('invalid SUMMARY_PROVIDERS'); }
+    warnInvalid('SHOW_FILE_UPLOAD_TIMEOUT_MS', value => Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 300000);
   } catch (error) {
     console.error(`[preflight] ${error.message}`);
     process.exit(1);
@@ -597,7 +595,7 @@ function loadLocalMcpOverlay() {
   try {
     return JSON.parse(fs.readFileSync(p, 'utf-8'));
   } catch (e) {
-    if (PREFLIGHT_MODE === 'gate') throw new Error('invalid mcp-config.local.json', { cause: e });
+    if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: mcp-config.local.json is malformed and is ignored at startup');
     console.warn(`[mcp-config] Ignoring malformed mcp-config.local.json: ${e.message}`);
     return null;
   }
@@ -729,7 +727,7 @@ const MCP_SERVER_SIGNATURES = mcpServerSignatures(
 // here keeps /start and /restart from advertising an extra that never loads.
 const DEFAULT_MCP_EXTRAS = DEFAULT_MCP_EXTRAS_RAW.filter((ex) => {
   if (KNOWN_MCP_EXTRAS.includes(ex)) return true;
-  if (PREFLIGHT_MODE === 'gate') throw new Error('invalid MCP_DEFAULT_EXTRAS');
+  if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: MCP_DEFAULT_EXTRAS names an unknown extra, ignored at startup');
   console.warn(`[mcp-config] MCP_DEFAULT_EXTRAS lists "${ex}" but no mcpExtras["${ex}"] block exists (in mcp-config.json or mcp-config.local.json); it will be ignored.`);
   return false;
 });
@@ -896,7 +894,7 @@ function resolveJournalToken() {
     try {
       return fs.readFileSync(file, 'utf-8').trim();
     } catch (e) {
-      if (PREFLIGHT_MODE === 'gate') throw new Error('cannot read JOURNAL_TOKEN_FILE', { cause: e });
+      if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: JOURNAL_TOKEN_FILE cannot be read');
       console.warn(`[journal] Could not read JOURNAL_TOKEN_FILE ${file}: ${e.message}`);
       return '';
     }
