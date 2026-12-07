@@ -735,9 +735,9 @@ describe('index.js wiring', () => {
     const body = src.slice(start, src.indexOf('\nfunction ', start + 1));
     // Evaluate the actual status argument without starting the bridge.
     const expression = body.match(/^ {4}extras: (.+),$/m)[1];
-    const extrasFor = new Function('session', 'isCodex', 'CODEX_APP_SERVER', 'effectiveExtras', 'DEFAULT_MCP_EXTRAS', `return ${expression};`);
+    const extrasFor = new Function('session', 'isCodex', 'CODEX_APP_SERVER', 'effectiveExtras', 'DEFAULT_MCP_EXTRAS', 'CONNECTORS_EXTRA', `return ${expression};`);
     const statusFor = (session, defaults = []) => buildSessionStatus({
-      extras: extrasFor(session, isCodex, appServer, effectiveExtras, defaults),
+      extras: extrasFor(session, isCodex, appServer, effectiveExtras, defaults, 'connectors'),
     });
     const legacyExec = isCodex && !appServer;
     // Pin-roots failure leaves no token, even though share was requested.
@@ -747,6 +747,9 @@ describe('index.js wiring', () => {
     expect(statusFor({ mcpExtras: ['browser'] }, ['share']).extras).toEqual(legacyExec ? [] : ['browser']);
     expect(statusFor({ ...session, showFileToken: 'share-token' }).extras).toEqual(legacyExec ? [] : ['browser', 'share']);
     expect(session.mcpExtras).toEqual(['browser', 'share']);
+    // A connectors opt-in the bridge refused is recorded as skipped and not reported.
+    expect(statusFor({ mcpExtras: ['browser', 'connectors'], skippedMcpExtras: ['connectors'] }).extras).toEqual(legacyExec ? [] : ['browser']);
+    expect(statusFor({ mcpExtras: ['browser', 'connectors'] }).extras).toEqual(legacyExec ? [] : isCodex ? ['browser'] : ['browser', 'connectors']);
   });
 
   it('journalStatus uses provider-specific model and effort options', () => {
