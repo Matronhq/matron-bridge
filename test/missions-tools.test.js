@@ -677,7 +677,9 @@ describe('missions handlers', () => {
       expect(client.join.mock.calls[calls]).toEqual([9, { convo_id: 'c1', role: 'Track E' }]);
       await h.join({ roomId: '!r:s', num: 9, role: '\u200b\u200b' });
       expect(client.join.mock.calls[calls + 1]).toEqual([9, { convo_id: 'c1', role: '' }]);
-      expect(client.join).toHaveBeenCalledTimes(4);
+      await h.join({ roomId: '!r:s', num: 9, role: '\u200dTrack D\u200c ' });
+      expect(client.join.mock.calls[calls + 2]).toEqual([9, { convo_id: 'c1', role: 'Track D' }]);
+      expect(client.join).toHaveBeenCalledTimes(5);
       const old = fixture({ join: vi.fn(async () => ({ status: 200, data: { mission: joined } })) });
       const o = await old.h.join({ roomId: '!r:s', num: 9, role: 'hub' });
       expect(o.status).toBe(200);
