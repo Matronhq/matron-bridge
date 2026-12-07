@@ -1,10 +1,12 @@
 {
-  "_comment": "Per-machine, gitignored overlay. Copy to mcp-config.local.json. Adds machine-specific opt-in MCP servers as `mcpExtras` (enable a `--<name>` flag) and/or always-on `mcpServers`. Keep secrets out of literals. Edits take effect on the next bridge restart.",
+  "_comment": "Per-machine, gitignored overlay. Copy to mcp-config.local.json. Adds machine-specific opt-in MCP servers as `mcpExtras` (enable a `--<name>` flag) and/or always-on `mcpServers`. Keep secrets out of literals: name them as a secret ref (see README) and enter the value through the secure form. Edits take effect on the next bridge restart.",
   "mcpExtras": {
     "circleci": {
+      "_meta": { "description": "CircleCI pipelines and jobs", "ram": 80, "needsSecret": true },
       "circleci": {
         "command": "node",
-        "args": ["/absolute/path/to/circleci-mcp/server.js"]
+        "args": ["/absolute/path/to/circleci-mcp/server.js"],
+        "env": { "CIRCLECI_TOKEN": { "secret": "circleci-token" } }
       }
     }
   }

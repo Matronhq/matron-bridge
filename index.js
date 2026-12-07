@@ -295,7 +295,8 @@ import { createApiAuth, viewerApiKey, apiAuthRefusal, namedSessionRoom, operator
 import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
 import { trimChatHistory } from './lib/chat-history-cap.js';
-import { codexMcpConfig } from './lib/codex-mcp.js';
+import { codexMcpPlan } from './lib/codex-mcp.js';
+import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
@@ -541,20 +542,41 @@ const DEFAULT_MCP_EXTRAS_RAW = effectiveExtras(
 );
 const mcpConfigPathCache = new Map(); // sorted-extras-key -> generated file path
 
-function mcpConfigPathFor(extras = []) {
-  const { config, extras: sorted } = buildMcpServers({
+// Secrets for extras (lib/mcp-secrets.js): one 0600 file per name, outside the
+// repo. The generated config below holds file paths and variable names only.
+const MCP_SECRET_STORE = createMcpSecretStore({ dir: path.join(os.homedir(), '.secrets', 'mcp-extras') });
+for (const problem of validateMcpExtras(RAW_MCP_CONFIG)) console.warn(`[mcp-config] ${problem}`);
+
+// The generated config for one session's extras and the extras left out because a secret they name
+// has not been stored yet.
+function mcpForSpawn(extras = []) {
+  const { config, extras: active, skipped } = buildMcpServers({
     baseConfig: RAW_MCP_CONFIG,
     extras,
     askUserBaseDir: __dirname,
+    secrets: MCP_SECRET_STORE,
   });
-  const key = sorted.join(',');
-  const cached = mcpConfigPathCache.get(key);
-  if (cached) return cached;
-  const suffix = sorted.length ? '.' + sorted.join('-') : '';
-  const p = path.join(__dirname, `.mcp-config-generated${suffix}.json`);
-  fs.writeFileSync(p, JSON.stringify(config, null, 2));
-  mcpConfigPathCache.set(key, p);
-  return p;
+  const key = [active.join(','), ...skipped.map((s) => s.extra)].join('|');
+  let p = mcpConfigPathCache.get(key);
+  if (!p) {
+    const suffix = active.length ? '.' + active.join('-') : '';
+    p = path.join(__dirname, `.mcp-config-generated${suffix}.json`);
+    fs.writeFileSync(p, JSON.stringify(config, null, 2));
+    mcpConfigPathCache.set(key, p);
+  }
+  return { path: p, skipped };
+}
+
+function mcpConfigPathFor(extras = []) {
+  return mcpForSpawn(extras).path;
+}
+
+// Said in chat once the session exists (sendToRoom journals only for a
+// registered session), for each extra that was left out.
+function postSkippedExtrasNotice(roomId, skipped) {
+  for (const entry of skipped || []) {
+    Promise.resolve(sendToRoom(roomId, skippedExtraNotice(entry))).catch(() => {});
+  }
 }
 
 // Eagerly materialise the default (no-extras) config so the file exists on
@@ -567,7 +589,9 @@ mcpConfigPathFor([]);
 // to tell claude's own MCP servers from work in flight (lib/work-hold.js).
 const MCP_SERVER_SIGNATURES = mcpServerSignatures(
   [[], ...KNOWN_MCP_EXTRAS.map((ex) => [ex])].flatMap((extras) =>
-    Object.values(buildMcpServers({ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname }).config.mcpServers)),
+    Object.values(buildMcpServers({ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname,
+      // Whether or not a secret is stored yet, so a later one is still recognised.
+      secrets: { has: () => true, fileFor: (n) => MCP_SECRET_STORE.fileFor(n) } }).config.mcpServers)),
 );
 // Drop (and warn about) any machine default that names an extra no config block
 // defines. buildMcpServers would silently ignore it at spawn time, so filtering
@@ -2583,7 +2607,7 @@ function journalStatus(session) {
     // array, so "off" reaches clients as []. Legacy Codex exec spawns with an
     // empty MCP config and so has none. Share's token is only minted after
     // pinning roots succeeds, so a failed setup must not report it as on.
-    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], DEFAULT_MCP_EXTRAS).filter(extra => extra !== 'share' || session.showFileToken),
+    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], DEFAULT_MCP_EXTRAS).filter(extra => (extra !== 'share' || session.showFileToken) && !session.skippedMcpExtras?.includes(extra)),
   });
   // The shared account email cache is Claude-specific — strip it from Codex
   // frames. Codex supplies its own limits; host vitals stay on both.
@@ -2998,6 +3022,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
   if (bypassDowngradeWarning) console.warn(`[permissions] ${roomId}: ${bypassDowngradeWarning}`);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
+  const printMcp = mcpForSpawn(effectiveMcpExtras);
   const shareEnabled = effectiveMcpExtras.includes('share');
   const { pageLinkPinnedRoots, showFilePinnedRoots, showFileToken } = pinSessionRoots({
     cwd, shareEnabled, artifactRoots: SHOW_FILE_ARTIFACT_ROOTS, roomId,
@@ -3029,7 +3054,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     '--disallowed-tools', ...printCoord.disallowedTools,
     '--include-partial-messages',
     '--strict-mcp-config',
-    '--mcp-config', mcpConfigPathFor(effectiveMcpExtras),
+    '--mcp-config', printMcp.path,
     // Additive inline settings: the bridge's hooks (and, when gated, the MCP
     // permission gate hook) merge with the on-disk settings, which all load.
     '--settings', JSON.stringify(buildPrintSessionSettings({ bypass: bypassMode, hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) })),
@@ -3114,6 +3139,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     pageLinkPinnedRoots,
     _showFileInFlight: 0,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    skippedMcpExtras: printMcp.skipped.map((s) => s.extra),
     bypassMode: requestedBypassMode,
     permAllowedTools: new Set(),
     // Spawn-time MCP permission snapshot ({mcpAllow,mcpDeny,mcpAsk} from the
@@ -3409,6 +3437,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // sessions.get(roomId), which is empty until the sessions.set above, so a
   // fresh !start / RPC start / recreateSession spawn would drop it.
   if (bypassDowngradeWarning) postBypassDowngradeWarning(roomId, bypassDowngradeWarning);
+  postSkippedExtrasNotice(roomId, printMcp.skipped);
   if (interactiveSpawnError) reportInteractiveFallback(session, interactiveSpawnError, persistedMode);
   return session;
 }
@@ -3462,6 +3491,11 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
   const codexJournalConvoId = options.journalConvoId || persisted?.journalConvoId || resumeSessionId || newSessionConvoId();
   const Adapter = CODEX_APP_SERVER ? CodexAppServerSession : CodexExecSession;
+  const codexMcp = CODEX_APP_SERVER
+    ? codexMcpPlan({ baseConfig: RAW_MCP_CONFIG, extras, secrets: MCP_SECRET_STORE,
+      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId),
+      toolRole: toolRoleFor({ coordinator: options.coordinator === true, roleKnown: options.roleKnown === true }) })
+    : { config: {}, skipped: [] };
   const codex = new Adapter({
     cwd,
     threadId: resumeSessionId || null,
@@ -3491,9 +3525,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
       journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE,
       apiHeaderFile: apiHeaderFileFor(roomId),
     }), ...deepseekKeyEnv(process.env) },
-    config: CODEX_APP_SERVER ? codexMcpConfig({ baseConfig: RAW_MCP_CONFIG, extras,
-      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId),
-      toolRole: toolRoleFor({ coordinator: options.coordinator === true, roleKnown: options.roleKnown === true }) }) : {},
+    config: codexMcp.config,
   });
   codex.planMode = CODEX_APP_SERVER && persisted?.codexPlanMode === true;
 
@@ -3510,6 +3542,9 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     // The bridge-made worktree this spawn runs in, or null (lib/worktree-service.js).
     worktree: worktreeInfo,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    skippedMcpExtras: codexMcp.skipped.map((s) => s.extra),
     ...(showFileToken ? { showFileToken } : {}),
     showFilePinnedRoots,
     pageLinkPinnedRoots,
@@ -3647,6 +3682,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   if (!resumeSessionId && !options.journalConvoId && !persisted?.journalConvoId) {
     persistSession(roomId, session.claudeSessionId, cwd, null);
   }
+  postSkippedExtrasNotice(roomId, codexMcp.skipped);
   return session;
 }
 
@@ -3928,6 +3964,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
+  const ivMcp = mcpForSpawn(effectiveMcpExtras);
   const shareEnabled = effectiveMcpExtras.includes('share');
   const { pageLinkPinnedRoots, showFilePinnedRoots, showFileToken } = pinSessionRoots({
     cwd, shareEnabled, artifactRoots: SHOW_FILE_ARTIFACT_ROOTS, roomId,
@@ -4008,7 +4045,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // no other disallowed tool, so an ordinary session gets no flag at all.
     ...(ivCoord.disallowedTools.length ? ['--disallowed-tools', ...ivCoord.disallowedTools] : []),
     '--strict-mcp-config',
-    '--mcp-config', mcpConfigPathFor(effectiveMcpExtras),
+    '--mcp-config', ivMcp.path,
     '--settings', JSON.stringify(settings),
   );
   if (model) {
@@ -4077,6 +4114,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     pageLinkPinnedRoots,
     _showFileInFlight: 0,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    skippedMcpExtras: ivMcp.skipped.map((s) => s.extra),
     responseBuffer: '',
     sendCallback: null,
     pendingPlan: null,
@@ -4419,6 +4459,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   setupSubagentWatcher(session, cwd, sessionId);
   // After sessions.set for the same reason as in createSession.
   if (ivBypassWarning) postBypassDowngradeWarning(roomId, ivBypassWarning);
+  postSkippedExtrasNotice(roomId, ivMcp.skipped);
   return session;
 }
 
@@ -8094,7 +8135,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Confirm in the origin room/convo. No link to the new conversation:
       // it appears in Matron on its own.
       // Show what the session actually got: machine defaults plus its own flags.
-      const shownStartExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
+      const shownStartExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS).filter((e) => !session.skippedMcpExtras?.includes(e));
       const extrasNote = shownStartExtras.length > 0 ? ` (extras: ${shownStartExtras.join(', ')})` : '';
       const permNote = permissionNote(session);
       const startModelNote = startModel ? ` on ${aliasLabel(startModel)}` : '';
@@ -8230,7 +8271,7 @@ async function handleCommand(roomId, text, sendReply) {
         persistSession(roomId, restarted.claudeSessionId, restarted.workdir, restarted.originRoomId,
           { model: restartModelFlag.model, ...explicitModelFlag(restartModelFlag.model) });
       }
-      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, DEFAULT_MCP_EXTRAS);
+      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, DEFAULT_MCP_EXTRAS).filter((e) => !restarted.skippedMcpExtras?.includes(e));
       const extrasLine = shownRestartExtras.length > 0
         ? `\nExtras: ${shownRestartExtras.join(', ')}`
         : '';
@@ -13087,6 +13128,9 @@ const secretRequests = createSecretRequests({
     return filePath;
   },
   removeSecretFile: (filePath) => { fs.unlink(filePath, () => {}); },
+  // store_as: kept for an MCP extra in the bridge's own store, never given to the agent.
+  storeSecret: (name, value) => { MCP_SECRET_STORE.write(name, value); },
+  hasStoredSecret: (name) => MCP_SECRET_STORE.has(name),
   // The file's hour starts when its turn is delivered; restamping mtime lets
   // the startup sweep count from the same moment after a restart.
   touchSecretFile: (filePath, mtimeMs) => {
@@ -14125,6 +14169,7 @@ const apiServer = createServer(async (req, res) => {
           getSession: (roomId) => sessions.get(roomId),
           convoIdFor: journalConvoIdFor,
           requests: secretRequests,
+          knownStoreNames: () => referencedSecretNames(RAW_MCP_CONFIG),
         });
         // Invalid context/origin or per-room cap: nothing was minted, filed or
         // announced, so the caller can correct the request and retry.

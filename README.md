@@ -476,6 +476,28 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   per-machine; e.g. `circleci`). Enable per session with `!start --<name>`
   (e.g. `!start --browser --circleci`). Sessions run with `--strict-mcp-config`,
   so servers from your personal `~/.claude.json` do NOT leak in.
+- **Secrets for extras** — a stdio extra can name a secret instead of holding
+  a literal: `"env": {"CIRCLECI_TOKEN": {"secret": "circleci-token"}}` (names
+  are lower-case words joined by dashes). The value is entered through the
+  secure form: the agent calls `request_secret` with `store_as` set to the
+  name, and the bridge keeps the submission in a 0600 file under
+  `~/.secrets/mcp-extras/` instead of handing it to the agent. The server is
+  started through `bin/mcp-secret-exec.js`, which reads the file at server
+  start and puts the value in that server's environment only, so it is kept
+  out of chat, config, argv and the agent's environment. It is not protected
+  from a same-user agent's file tools: agents run as the same user as the
+  bridge and could read the file or the server's process environment. Real
+  isolation needs a separate system user or a proxy, which is a follow-up. A
+  session
+  that starts with an extra whose secret is not stored yet leaves that extra
+  out and says so in chat; start a new session once the secret is saved. Secret
+  refs are supported only for stdio servers inside `mcpExtras`: a ref on an
+  HTTP server (`bearerToken`) or in `mcpServers` drops that server, with a
+  warning at boot.
+- **Extra metadata** — an extra may carry an optional `_meta` entry (not a
+  server): `{"description": "...", "ram": <rough MB per session>, "needsSecret":
+  true|false}`, validated at boot and exposed by `mcpExtrasCatalogue()` in
+  `lib/mcp-config.js` for a client that lists extras.
 - **Per-machine default** — `MCP_DEFAULT_EXTRAS=circleci` turns an extra on for
   every session on this machine. Explicit `--flags` stack on top (no per-session
   opt-out; change the env and restart to go lean).
