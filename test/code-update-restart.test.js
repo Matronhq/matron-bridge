@@ -14,6 +14,7 @@ import {
   readHeadReflog,
   defaultPreflight,
   CONFIG_RETRY_MS,
+  serviceOverrides,
   createCommandGate,
   gateEnv,
   createCodeUpdateWatcher,
@@ -338,7 +339,41 @@ describe('createCodeUpdateWatcher — a landed update', () => {
   });
 });
 
+describe('serviceOverrides', () => {
+  it('keeps only service values that differ from the boot .env, since an equal one came from the file', () => {
+    expect(serviceOverrides(
+      { FILE_ONLY: 'a', SAME: 'b', OVERRIDDEN: 'c', UNSET: 'd' },
+      { FILE_ONLY: 'a', SAME: 'b', OVERRIDDEN: 'service' },
+    )).toEqual({ OVERRIDDEN: 'service' });
+  });
+});
+
 describe('createCodeUpdateWatcher — code that will not boot', () => {
+  it('runs the preflight again before restarting when an earlier pass was cached while sessions held the update', async () => {
+    let ok = true;
+    const state = { now: T0, preflights: 0, busy: 1, restarts: [] };
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => state.busy,
+      preflight: async () => { state.preflights++; return ok ? { ok: true } : { ok: false, retry: true, error: 'gate preflight failed' }; },
+      restart: (info) => state.restarts.push(info), now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    expect((await watcher.tick()).action).toBe('waiting');
+    expect(state.preflights).toBe(1);
+    // .env is edited while the bridge waits, then the holds clear.
+    ok = false;
+    state.busy = 0;
+    state.now += 60_000;
+    expect((await watcher.tick()).action).toBe('refused');
+    expect(state.preflights).toBe(2);
+    expect(state.restarts).toEqual([]);
+    // Repaired: after the retry delay it checks again and restarts.
+    ok = true;
+    state.now += CONFIG_RETRY_MS;
+    expect((await watcher.tick()).action).toBe('restart');
+    expect(state.restarts).toHaveLength(1);
+  });
+
   it('checks a config refusal again after a delay, without HEAD moving, but never a syntax or import one', async () => {
     let result = { ok: false, retry: true, error: 'gate preflight failed' };
     const state = { now: T0, preflights: 0 };

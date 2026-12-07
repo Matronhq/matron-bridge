@@ -21,12 +21,12 @@ if (PREFLIGHT_MODE !== undefined && !['gate', 'module'].includes(PREFLIGHT_MODE)
 if (PREFLIGHT_MODE === 'module') process.exit(0);
 // The keys .env set at boot, so a restart check can take them out of the
 // child's environment and let the new checkout's own .env decide. A key the
-// service environment also set keeps that value (BOOT_DOTENV_PRIOR, undefined
-// when it was unset), which is what the new checkout boots with if its .env
+// service environment set to a different value keeps that value
+// (BOOT_DOTENV_PRIOR), which is what the new checkout boots with if its .env
 // no longer sets the key.
 const BOOT_DOTENV = dotenv.config({ processEnv: {}, override: true }).parsed || {};
 export const BOOT_DOTENV_KEYS = Object.keys(BOOT_DOTENV);
-export const BOOT_DOTENV_PRIOR = Object.fromEntries(BOOT_DOTENV_KEYS.map(key => [key, process.env[key]]));
+export const BOOT_DOTENV_PRIOR = serviceOverrides(BOOT_DOTENV, process.env);
 Object.assign(process.env, BOOT_DOTENV);
 if (PREFLIGHT_MODE === 'gate') {
   // dotenv silently skips a line it cannot parse, and so does startup, so this
@@ -203,7 +203,7 @@ import { processTableCommand } from './lib/process-table.js';
 import { installShutdownToken, decideShutdown } from './lib/shutdown-endpoint.js';
 import { createWakeHandler, wakeTokenOk, WAKE_TOKEN_HEADER, wakeTargetsFromEnv, wakeRouteName } from './lib/wake-route.js';
 import {
-  createCodeUpdateWatcher, createCommandGate, resolveGitDir, readHeadReflog, defaultPreflight,
+  createCodeUpdateWatcher, createCommandGate, resolveGitDir, readHeadReflog, defaultPreflight, serviceOverrides,
   restartEnabled as codeUpdateRestartEnabled, parseMs as parseCodeUpdateMs,
   autoCarryOnEnabled as codeUpdateAutoCarryOnEnabled, writeSelfRestartStamp, takeSelfRestartStamp, selectAutoCarryOn,
   AUTO_CARRY_ON_TEXT as CODE_UPDATE_AUTO_CARRY_ON_TEXT, AUTO_CARRY_ON_DELAY_MS as CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS,
