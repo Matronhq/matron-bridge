@@ -522,13 +522,16 @@ describe('createAgentChatHandlers', () => {
       expect(fit).toBe(`D:ab ↔️ E:cd — ${'a'.repeat(19)}👩‍💻…`);
     });
 
-    it('a long person name keeps the name and cuts only the topic', async () => {
-      const { handlers, calls } = makeFixture();
-      await handlers.chatStart({ ...good, topic: 'x'.repeat(100) });
-      const title = calls[0].opts.title;
-      expect([...title].length).toBeLessThanOrEqual(48);
-      expect(title).toMatch(/…$/);
-      expect(title.startsWith('M:ab ↔️ box-2 — ')).toBe(true);
+    it('a talk request to a 20-character person keeps the whole name and cuts the topic to what is left', async () => {
+      // startTalk → roomTitleFor end to end: no target_convo_id, a person only.
+      const person = 'p'.repeat(20);
+      const { handlers, calls } = makeFixture({ inviteOutcome: { kind: 'pending_quiet' } });
+      const res = await handlers.chatStart({ roomId: '!sess', person, topic: 'x'.repeat(100), justification: 'j', message: 'hello' });
+      expect(res.status).toBe(200);
+      const title = calls.find((c) => c.call === 'upsertConvo').opts.title;
+      // 'M:ab ↔️ 👤 ' + 20-char name = 30 code points, so 48 - 30 - 3 = 15 are left for the topic.
+      expect(title).toBe(`M:ab ↔️ 👤 ${person} — ${'x'.repeat(14)}…`);
+      expect([...title]).toHaveLength(48);
     });
 
     it('400s a non-string topic before any side effect', async () => {
