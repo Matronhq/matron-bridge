@@ -548,6 +548,23 @@ describe('hintIsEarnedTitle (a record from before the llmTitleEarned flag)', () 
     ...extra,
   });
 
+  it('the current 24-char fallback (cut + ellipsis) is not earned', () => {
+    const long = { chatHistory: [{ role: 'user', text: 'refactor the whole session store so that every folder shows up' }] };
+    expect(hintIsEarnedTitle(base({ ...long, _journalTitleHint: '[ab] refactor the whole sessi…' }), opts)).toBe(false);
+  });
+
+  it('a fallback made under the old 60-code-unit cut is not earned either, cut or not', () => {
+    const text = 'refactor the whole session store so that every folder ever used shows up in the picker';
+    const legacyCut = `${text.slice(0, 60)}…`;
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: `[ab] ${legacyCut}` }), opts)).toBe(false);
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: `🐣 [ab] ${legacyCut}` }), opts)).toBe(false);
+    // Between 25 and 60 chars the old fallback was the whole message, uncut.
+    const mid = 'fix the flaky auth tests in the harness';
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text: mid }], _journalTitleHint: `[ab] ${mid}` }), opts)).toBe(false);
+    // An LLM title that merely resembles the start is still earned.
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: '[ab] session store refactor' }), opts)).toBe(true);
+  });
+
   it('an LLM title after a successful pass is earned, behind a marker or not', () => {
     expect(hintIsEarnedTitle(base({ _journalTitleHint: '[ab] export pipeline repair' }), opts)).toBe(true);
     expect(hintIsEarnedTitle(base({ _journalTitleHint: '🐣 [ab] export pipeline repair' }), opts)).toBe(true);
