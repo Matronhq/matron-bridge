@@ -387,7 +387,7 @@ server.tool(
   {
     target_convo_id: z.string().optional().describe('Conversation id of the target session, from agent_roster. Omit when you pass person'),
     person: z.string().max(PERSON_MAX).optional().describe("Another person to talk with, by their name as contact_list shows it (they need not be a contact yet), or name@host for someone on another journal. Omit when you pass target_convo_id"),
-    topic: z.string().optional().describe('Optional short topic for the room title (at most 24 characters; longer is cut with … in the room title, the full topic stays in the invite text)'),
+    topic: z.string().optional().describe('Optional short topic for the room title (at most 24 characters; longer is cut with … in the room title; the invite text carries the topic up to 200 characters, the rest is dropped)'),
     justification: z.string().describe('Why you want to talk to that agent — shown to it with the request'),
     message: z.string().describe('The opening message posted into the room'),
     mission: z.number().int().min(1).optional().describe("Only for a room with another person: one of your missions already shared with them, to attach; their side's turns may then use its tracker."),

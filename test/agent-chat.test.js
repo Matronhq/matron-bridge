@@ -5,7 +5,7 @@ import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
 import { readApiHeaderFile, explainUnauthorized } from '../lib/api-header-file.js';
-import { createAgentChatHandlers, probeJoinedRoom } from '../lib/agent-chat.js';
+import { createAgentChatHandlers, probeJoinedRoom, roomTitleFor } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { formatMuteAnnouncement, parseMuteAnnouncement, PEER_MUTED_SEND_NOTE } from '../lib/room-delivery.js';
 
@@ -492,6 +492,43 @@ describe('createAgentChatHandlers', () => {
       await handlers.chatStart({ ...good, topic: 'x'.repeat(300) });
       expect(calls[0].opts.title.startsWith('M:ab ↔️ box-2 — xxx')).toBe(true);
       expect(calls[0].opts.title.length).toBeLessThanOrEqual(48);
+    });
+
+    it('roomTitleFor: participants survive, the topic gets what is left and always shows an ellipsis when shortened', () => {
+      expect(roomTitleFor('D:ab ↔️ E:cd', 'ci triage')).toBe('D:ab ↔️ E:cd — ci triage');
+      // A 30-char head leaves 15 for the topic (48 - 30 - 3).
+      const head = `D:ab ↔️ 👤 ${'p'.repeat(20)}`;
+      expect([...head]).toHaveLength(30);
+      const t = roomTitleFor(head, 'x'.repeat(20));
+      expect(t).toBe(`${head} — ${'x'.repeat(14)}…`);
+      expect([...t]).toHaveLength(48);
+      // A topic shortened only by the 48 budget (under 24 chars) still shows the ellipsis.
+      expect(roomTitleFor(head, 'y'.repeat(16))).toMatch(/…$/);
+      // No room for a topic: participants alone.
+      const wide = `D:ab ↔️ 👤 ${'p'.repeat(34)}`;
+      expect(roomTitleFor(wide, 'topic')).toBe(wide);
+      // Participants alone over the cap: cut as before.
+      const huge = `D:ab ↔️ 👤 ${'p'.repeat(64)}`;
+      expect([...roomTitleFor(huge, 'topic')]).toHaveLength(48);
+      expect(roomTitleFor(head, '')).toBe(head);
+    });
+
+    it('roomTitleFor cuts a topic on a grapheme boundary, never inside a ZWJ emoji', () => {
+      const topic = `${'a'.repeat(22)}👩‍💻 and more`;
+      const t = roomTitleFor('D:ab ↔️ E:cd', topic);
+      expect(t).toBe(`D:ab ↔️ E:cd — ${'a'.repeat(22)}…`);
+      expect(t).not.toContain('👩');
+      const fit = roomTitleFor('D:ab ↔️ E:cd', `${'a'.repeat(19)}👩‍💻 tail`);
+      expect(fit).toBe(`D:ab ↔️ E:cd — ${'a'.repeat(19)}👩‍💻…`);
+    });
+
+    it('a long person name keeps the name and cuts only the topic', async () => {
+      const { handlers, calls } = makeFixture();
+      await handlers.chatStart({ ...good, topic: 'x'.repeat(100) });
+      const title = calls[0].opts.title;
+      expect([...title].length).toBeLessThanOrEqual(48);
+      expect(title).toMatch(/…$/);
+      expect(title.startsWith('M:ab ↔️ box-2 — ')).toBe(true);
     });
 
     it('400s a non-string topic before any side effect', async () => {

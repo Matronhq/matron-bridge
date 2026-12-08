@@ -215,6 +215,21 @@ describe('applyFallbackTitle (no-Gemini first-user-message naming)', () => {
     expect(title.length).toBe(30); // '[f0] ' + 24 chars + ellipsis
   });
 
+  it('cuts the fallback title on a character boundary, never inside an emoji', () => {
+    const run = (text) => {
+      const session = { roomId: '!abc', claudeSessionId: 'f0aa', chatHistory: [{ role: 'user', text }] };
+      const d = deps();
+      applyFallbackTitle(session, d);
+      return d.updateRoomName.mock.calls[0][1];
+    };
+    // 23 ASCII then an astral emoji: the old UTF-16 slice(0, 24) kept half of it.
+    const astral = run(`${'a'.repeat(23)}😀 and more words`);
+    expect(astral).toBe(`[f0] ${'a'.repeat(23)}😀…`);
+    expect(astral).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    // A ZWJ sequence that straddles the cut is dropped whole.
+    expect(run(`${'a'.repeat(22)}👩‍💻 and more words`)).toBe(`[f0] ${'a'.repeat(22)}…`);
+  });
+
   it('survives a missing history and applies once one arrives, shorting the room id when the session id is unknown', () => {
     const session = { roomId: '7c0ffee0-aaaa-bbbb-cccc-000000000000', chatHistory: undefined };
     const d = deps();
