@@ -47,6 +47,19 @@ describe('title generated once (maybeUpdatePinnedSummary)', () => {
     expect(calls.persisted).toContainEqual({ llmTitleEarned: true });
   });
 
+  it('an overlong TITLE is cut to the 20 characters the prompt asks for, "…" included', async () => {
+    const { calls, pass } = harness({ answer: 'TITLE: Nightly export pipeline repair and cleanup\nNEW: Fixed.\nROSTER: Fixing.' });
+    await pass(session());
+    expect(calls.renames).toEqual(['[ab] Nightly export pipe…']);
+    expect([...calls.renames[0].replace(/^\[ab\] /, '')].length).toBe(20);
+  });
+
+  it('a cut TITLE never splits an emoji', async () => {
+    const { calls, pass } = harness({ answer: 'TITLE: Release notes for 🚀🚀🚀🚀\nNEW: Fixed.\nROSTER: Fixing.' });
+    await pass(session());
+    expect(calls.renames).toEqual(['[ab] Release notes for 🚀…']);
+  });
+
   it('later passes leave TITLE out of the prompt and ignore one the model writes anyway; roster and summary still update', async () => {
     const { calls, pass } = harness({ answer: 'TITLE: something else\nNEW: Shipped it.\nROSTER: Shipping the export.' });
     const s = session({ _llmTitleEarned: true, pinnedSummaryText: '• Fixed.' });
