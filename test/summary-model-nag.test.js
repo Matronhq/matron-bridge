@@ -302,4 +302,39 @@ describe('summary-model-nag: wiring in the title/summary pass', () => {
     }
     expect(noted).toEqual([{ convoId: 'convo', failures: [{ provider: 'journal', reason: 'HTTP 503' }] }, 'success']);
   });
+
+  it('counts an answered compaction as a success, even when the main pass then fails', async () => {
+    const { createTitleSummary } = await import('../lib/title-summary.js');
+    const noted = [];
+    const failures = [{ provider: 'journal', reason: 'HTTP 503' }];
+    const context = createTitleSummary({
+      applyFallbackTitle: () => {}, SERVER_LABEL: 'bridge', updateRoomName: () => {},
+      summaryModel: {
+        model: 'm',
+        generate: async () => '• compacted',
+        generateWithModel: async () => { throw Object.assign(new Error('journal HTTP 503'), { summaryFailures: failures }); },
+      },
+      summaryModelNag: {
+        maybeFile: () => {},
+        noteFailure: (convoId, f) => noted.push({ convoId, failures: f }),
+        noteSuccess: () => noted.push('success'),
+      },
+      journalConvoIdFor: () => 'convo', debug: () => {},
+      getPersistedSession: () => ({ llmTitleEarned: true }),
+      journalUpsertConvo: () => {}, persistSession: () => {}, journalPublish: () => {},
+    });
+    const session = {
+      roomId: 'room',
+      pinnedSummaryText: Array.from({ length: 16 }, (_, n) => `• point ${n}`).join('\n'),
+      chatHistory: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'yo' }],
+      lastSummaryMsgCount: 0,
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await context.maybeUpdatePinnedSummary(session);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(noted).toEqual(['success', { convoId: 'convo', failures }]);
+  });
 });
