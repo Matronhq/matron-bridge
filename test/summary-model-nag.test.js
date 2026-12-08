@@ -166,7 +166,7 @@ describe('summary-model-nag: every provider failing', () => {
     expect(body.body).toContain('`journal` (HTTP 503)');
     expect(body.body).toContain('MATRON_SUMMARY_ANTHROPIC_KEY');
     expect(body.convo_id).toBe('convo-2');
-    expect(opts.idemKey).toBe('summary-providers-failing');
+    expect(opts.idemKey).toBe('summary-providers-failing:1970-01-01');
   });
 
   it('starts over after a success', async () => {
@@ -206,6 +206,28 @@ describe('summary-model-nag: every provider failing', () => {
     expect(client.create).toHaveBeenCalledTimes(1);
   });
 
+  // The key is per process and per outage: a later outage, after a success,
+  // must file again rather than replay the first notice's key forever.
+  it('files again for a later outage, under the date that outage began', async () => {
+    const client = fakeClient();
+    const c = clock(Date.UTC(2026, 11, 7, 12));
+    const nag = createSummaryModelNag({ client, box: 'gale', now: c.now });
+
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(HOUR);
+    await nag.noteFailure('convo-1', journal503);
+    nag.noteSuccess();
+    c.advance(24 * HOUR);
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(HOUR);
+    await nag.noteFailure('convo-1', journal503);
+
+    expect(client.calls.map((call) => call.opts.idemKey)).toEqual([
+      'summary-providers-failing:2026-12-07',
+      'summary-providers-failing:2026-12-08',
+    ]);
+  });
+
   // The journal answers "backing off" between real attempts; that says
   // nothing the user can act on, so the last real reason is what they see.
   it('names the last real failure, not the back-off', async () => {
@@ -239,7 +261,7 @@ describe('summary-model-nag: every provider failing', () => {
     c.advance(HOUR);
     await nag.noteFailure('convo-1', journal503);
 
-    expect(client.calls.map((call) => call.opts.idemKey)).toEqual(['no-summary-model', 'summary-providers-failing']);
+    expect(client.calls.map((call) => call.opts.idemKey)).toEqual(['no-summary-model', 'summary-providers-failing:1970-01-01']);
   });
 });
 
