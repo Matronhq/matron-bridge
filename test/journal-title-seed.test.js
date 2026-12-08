@@ -204,15 +204,15 @@ describe('applyFallbackTitle (no-Gemini first-user-message naming)', () => {
     expect(d.updateRoomName).toHaveBeenCalledTimes(1);
   });
 
-  it('strips tags, collapses whitespace, and truncates to 60 chars with an ellipsis', () => {
+  it('strips tags, collapses whitespace, and truncates to 24 chars with an ellipsis', () => {
     const long = 'refactor <ide-opened-file></ide-opened-file> the whole\n\n  session   store so that every folder ever used shows up in the picker';
     const session = { roomId: '!abc', claudeSessionId: 'f0aa', chatHistory: [{ role: 'user', text: long }] };
     const d = deps();
     expect(applyFallbackTitle(session, d)).toBe(true);
     const title = d.updateRoomName.mock.calls[0][1];
-    expect(title.startsWith('[f0] refactor the whole session store')).toBe(true);
+    expect(title.startsWith('[f0] refactor the whole sess')).toBe(true);
     expect(title.endsWith('…')).toBe(true);
-    expect(title.length).toBe(66); // '[f0] ' + 60 chars + ellipsis
+    expect(title.length).toBe(30); // '[f0] ' + 24 chars + ellipsis
   });
 
   it('survives a missing history and applies once one arrives, shorting the room id when the session id is unknown', () => {
@@ -363,7 +363,7 @@ describe('spawned-session titles (🐣 marker + task-derived fallback)', () => {
     };
     const d = deps();
     expect(applyFallbackTitle(session, d)).toBe(true);
-    expect(d.updateRoomName).toHaveBeenCalledWith('!abc', '🐣 [f0] port the flaky auth tests to the new harness');
+    expect(d.updateRoomName).toHaveBeenCalledWith('!abc', '🐣 [f0] port the flaky auth test…');
   });
 
   it('cleans and truncates the task exactly like a first-message title', () => {

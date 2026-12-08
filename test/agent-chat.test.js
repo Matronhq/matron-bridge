@@ -474,11 +474,24 @@ describe('createAgentChatHandlers', () => {
       expect(calls).toEqual([]);
     });
 
-    it('caps the title at 120 chars', async () => {
+    it('cuts a long topic to 24 characters with an ellipsis in the title, and keeps the full topic for the invite', async () => {
+      const { handlers, calls, invites } = makeFixture();
+      await handlers.chatStart({ ...good, topic: 'New-look web build live on main vps' });
+      expect(calls[0].opts.title).toBe('M:ab ↔️ box-2 — New-look web build live…');
+      expect(invites.invite.mock.calls[0][0].topic).toBe('New-look web build live on main vps');
+    });
+
+    it('leaves a topic of 24 characters or fewer alone', async () => {
+      const { handlers, calls } = makeFixture();
+      await handlers.chatStart({ ...good, topic: 'x'.repeat(24) });
+      expect(calls[0].opts.title).toBe(`M:ab ↔️ box-2 — ${'x'.repeat(24)}`);
+    });
+
+    it('caps the whole title at 48 chars', async () => {
       const { handlers, calls } = makeFixture();
       await handlers.chatStart({ ...good, topic: 'x'.repeat(300) });
       expect(calls[0].opts.title.startsWith('M:ab ↔️ box-2 — xxx')).toBe(true);
-      expect(calls[0].opts.title).toHaveLength(120);
+      expect(calls[0].opts.title.length).toBeLessThanOrEqual(48);
     });
 
     it('400s a non-string topic before any side effect', async () => {
