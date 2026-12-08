@@ -511,7 +511,7 @@ describe('title-pass wiring in index.js and lib/title-summary.js (source inspect
     // rename can never reach — and it is what made two boxes both read
     // "DEV" in the chat list. The 2-char session short is the part that
     // tells two sessions on the SAME box apart, so it stays.
-    expect(passSrc).toMatch(/const name = withSessionShort\(session\.claudeSessionId \|\| session\.roomId, parsed\.title\.slice\(0, 60\), titleMarkerFor\(session\)\);/);
+    expect(passSrc).toMatch(/const name = withSessionShort\(session\.claudeSessionId \|\| session\.roomId, cutAutoTitle\(parsed\.title\), titleMarkerFor\(session\)\);/);
   });
 
   it('names a resumed session with the session short but no SERVER_LABEL prefix, inferring the 🐣 marker from the persisted title', () => {
