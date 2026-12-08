@@ -16,7 +16,7 @@ function harness({ persisted = {}, answer = 'TITLE: export fix\nNEW: Fixed the e
       generate: async (prompt) => { calls.prompts.push(prompt); return answer; },
       generateWithModel: async (prompt) => { calls.prompts.push(prompt); return { text: answer, model: 'test-model' }; },
     },
-    summaryModelNag: { maybeFile: () => {} },
+    summaryModelNag: { maybeFile: () => {}, noteFailure: () => {}, noteSuccess: () => {} },
     journalConvoIdFor: () => 'convo', debug: () => {},
     getPersistedSession: (roomId) => persisted[roomId] || null,
     journalUpsertConvo: (_s, opts) => calls.upserts.push(JSON.parse(JSON.stringify(opts))),
