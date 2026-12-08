@@ -685,14 +685,15 @@ const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
 // inline hooks). When it cannot, the session stays strict and says why.
 // `claude --version` for the binary a session would launch, read on every
 // connectors launch (no cache: a later install or PATH change must be seen).
-// With the PATH a session gets (node's bin first), not the bridge's own.
-function installedClaudeVersion() {
-  return readClaudeVersion({ exec: execFileSync });
+// With the PATH a session gets (node's bin first), not the bridge's own, and
+// the session's workdir, which Windows searches before PATH.
+function installedClaudeVersion(cwd) {
+  return readClaudeVersion({ cwd, exec: execFileSync });
 }
 
-function connectorsEnabledFor(extras) {
+function connectorsEnabledFor(extras, cwd) {
   if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return { on: false, refusal: null };
-  const refusal = connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion());
+  const refusal = connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion(cwd));
   if (refusal) console.warn(`[connectors] ${refusal}`);
   return { on: !refusal, refusal };
 }
@@ -3186,7 +3187,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
   if (bypassDowngradeWarning) console.warn(`[permissions] ${roomId}: ${bypassDowngradeWarning}`);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectors = connectorsEnabledFor(effectiveMcpExtras);
+  const connectors = connectorsEnabledFor(effectiveMcpExtras, cwd);
   const connectorsOn = connectors.on;
   const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
   const printMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
@@ -4137,7 +4138,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectors = connectorsEnabledFor(effectiveMcpExtras);
+  const connectors = connectorsEnabledFor(effectiveMcpExtras, cwd);
   const connectorsOn = connectors.on;
   const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
   const ivMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
