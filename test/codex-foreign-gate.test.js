@@ -9,11 +9,12 @@ const listed = (over = {}) => ({
   key: GATE_HOOK_KEY, eventName: 'preToolUse', handlerType: 'command', enabled: true, trustStatus: 'trusted', currentHash: gate.hash, isManaged: false, ...over,
 });
 // A fake app-server: what hooks/list, configRequirements/read and initialize say.
-function rig({ userAgent = 'matron_bridge/0.175.0 (Linux)', hook = listed(), requirements = null, fail = {} } = {}) {
+function rig({ userAgent = 'matron_bridge/0.175.0 (Linux)', hook = listed(), requirements = null, profile = null, fail = {} } = {}) {
   const calls = [];
   const rpc = async (method, params) => {
     calls.push([method, params]);
     if (fail[method]) throw new Error(fail[method]);
+    if (method === 'config/read') return { config: { profile } };
     if (method === 'configRequirements/read') return { requirements };
     if (method === 'hooks/list') return { data: [{ cwd: '/w', errors: [], warnings: [], hooks: hook ? [hook] : [] }] };
     throw new Error(`unexpected ${method}`);
@@ -85,6 +86,22 @@ describe('the guest thread config', () => {
     expect(cfg.skills.include_instructions).toBe(false);
     expect(cfg.tools.experimental_request_user_input).toEqual({ enabled: false });
     expect(cfg.tools.update_plan).toEqual({ enabled: false });
+    expect(cfg.tools.web_search).toBe(false);
+  });
+  it('turns off the shell and unified exec tools as well, so the hook is not the only barrier', () => {
+    for (const f of ['shell_tool', 'unified_exec', 'collab', 'apply_patch_freeform']) expect(cfg[`features.${f}`]).toBe(false);
+  });
+  it('drops dotted keys and profiles of the user that collide with the guest tables', () => {
+    const c = guestThreadConfig({
+      config: { ...config, 'tools.web_search': { context_size: 'high' }, 'features.code_mode': true, 'features.shell_tool': true, 'hooks.state': {}, 'memories.use_memories': true,
+        'skills.include_instructions': true, 'web_search': 'live', profile: 'x', profiles: { x: { web_search: 'live', features: { code_mode: true } } }, 'profiles.x.web_search': 'live', 'unrelated.key': 1 },
+      defaults, gate,
+    });
+    for (const k of ['tools.web_search', 'hooks.state', 'memories.use_memories', 'skills.include_instructions', 'profile', 'profiles', 'profiles.x.web_search']) expect(c).not.toHaveProperty([k]);
+    expect(c['features.code_mode']).toBe(false);
+    expect(c['features.shell_tool']).toBe(false);
+    expect(c.web_search).toBe('disabled');
+    expect(c['unrelated.key']).toBe(1);
   });
   it('the guest values win over whatever the user config passed in says', () => {
     const hostile = guestThreadConfig({
@@ -99,7 +116,7 @@ describe('the guest thread config', () => {
     expect(hostile['features.web_search_request']).toBe(false);
     expect(hostile['features.hooks']).toBe(true);
     expect(hostile.tools.experimental_request_user_input).toEqual({ enabled: false });
-    expect(hostile.tools.web_search).toBeUndefined();
+    expect(hostile.tools.web_search).toBe(false);
     expect(hostile.memories.use_memories).toBe(false);
     expect(hostile.skills.include_instructions).toBe(false);
     expect(hostile.hooks).toBe(gate.hooks);
@@ -122,6 +139,11 @@ describe('verifying the gate before the turn', () => {
   it('refuses a disabled hook', async () => {
     expect(await rig({ hook: listed({ enabled: false }) }).verify()).toMatch(/disabled/);
   });
+  it('refuses when a Codex profile is active, or the config cannot be read', async () => {
+    expect(await rig({ profile: 'x' }).verify()).toMatch(/profile "x" is active/);
+    expect(await rig({ fail: { 'config/read': 'boom' } }).verify()).toMatch(/config could not be read/);
+    expect(await rig({ profile: null }).verify()).toBe(null);
+  });
   it('refuses an untrusted hook', async () => {
     expect(await rig({ hook: listed({ trustStatus: 'untrusted' }) }).verify()).toMatch(/does not trust.*untrusted/);
     expect(await rig({ hook: listed({ trustStatus: 'modified' }) }).verify()).toMatch(/does not trust/);
@@ -135,7 +157,7 @@ describe('verifying the gate before the turn', () => {
       const r = rig();
       const base = r.verify;
       const withExtra = verifyGuestGate({
-        rpc: async (m, p) => (m === 'hooks/list' ? { data: [{ hooks: [listed(), extra] }] } : { requirements: null, ...(p ? {} : {}) }),
+        rpc: async (m) => (m === 'hooks/list' ? { data: [{ hooks: [listed(), extra] }] } : { requirements: null, config: {} }),
         initResult: { userAgent: 'matron_bridge/0.175.0 (Linux)' }, threadId: 't', gate, platform: 'linux',
       });
       expect(await withExtra).toMatch(/1 other hook\(s\).*only the bridge gate hook may run/);

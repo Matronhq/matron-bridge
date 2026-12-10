@@ -11,6 +11,6 @@ describe.skipIf(process.env.MATRON_CODEX_LIVE_TEST !== '1')('the gate hook again
   }, 180_000);
 
   it('a gate hook that fails blocks the call (onFailure: block)', async () => {
-    expect(failingHookFailures(await runTurn({ hooks: failingGate() }))).toEqual([]);
+    expect(failingHookFailures(await runTurn({ gate: failingGate() }))).toEqual([]);
   }, 180_000);
 });
