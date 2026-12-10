@@ -52,6 +52,11 @@ describe('stream limits', () => {
     const resetOnly = mergeStreamLimits(before, parse(event({ seven_day: { resetsAt: 1797066017 } })));
     const merged = mergeUsageReading({ lines: resetOnly, streamAt: 100, streamFieldAt: { 'week_all:resets_at': 100 } }, read, 90);
     expect(merged).toMatchObject([{ id: 'session', percent: 30 }, { id: 'week_all', percent: 20, resets_at: reset }]);
+    // Only reset-only patches so far (streamAt still 0): a read rounded to the
+    // minute keeps the exact stream reset.
+    const rounded = parseUsageLimits('Current week (all models): 20% used').lines.map(l => ({ ...l, resets_at: new Date(1797066000000).toISOString() }));
+    const early = mergeUsageReading({ lines: resetOnly, streamAt: 0, streamFieldAt: { 'week_all:resets_at': 50 } }, rounded, 90);
+    expect(early).toMatchObject([{ id: 'week_all', percent: 20, resets_at: reset }]);
   });
 
   it('lets only a measured percentage renew the reading time', () => {
