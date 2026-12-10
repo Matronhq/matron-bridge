@@ -2482,7 +2482,7 @@ const LIMITS_REFRESH_MS = parseInt(process.env.LIMITS_REFRESH_MS || '300000', 10
 // identityKey: accountKey() of the Claude login the held lines were read
 // under (undefined until a read lands); reconcileLimitsIdentity drops the
 // lines when the current login differs.
-const usageLimitsCache = { streamAt: 0, lines: null, fetchedAt: 0, attemptedAt: 0, okAt: 0, inflight: null, identityKey: undefined };
+const usageLimitsCache = { streamAt: 0, streamFieldAt: {}, lines: null, fetchedAt: 0, attemptedAt: 0, okAt: 0, inflight: null, identityKey: undefined };
 // When a session was last live on this box (heartbeat-sampled, or a
 // session's own lastActivityAt): the pre-reset read runs only within an
 // hour of it (lib/box-status.js claudeLimitsHeartbeatDue).
@@ -2522,7 +2522,7 @@ function refreshCodexLimits() {
   // Same gate as refreshUsageLimits: nothing consumes it without the journal.
   if (!JOURNAL_ENABLED) return null;
   if (codexLimits.cache.account && codexStreamFresh(codexLimits.cache) &&
-      [...sessions.values()].some(s => s.alive && !s._autoStopped && s.agent === AGENT_CODEX)) return null;
+      [...sessions.values()].some(s => s.alive && !s._autoStopped && s.agent === AGENT_CODEX && sessionHasFreshCodexLimits(s))) return null;
   return codexLimits.refresh();
 }
 const codexTelemetryReader = new CodexTelemetryReader();
@@ -2545,7 +2545,13 @@ function receiveClaudeLimits(event) {
   if (!lines.length) return;
   usageLimitsCache.lines = lines;
   usageLimitsCache.identityKey = accountKey(getAccountIdentity());
-  usageLimitsCache.streamAt = usageLimitsCache.fetchedAt = Date.now();
+  const now = Date.now();
+  // Per field, so a /usage read racing this patch keeps its own values for
+  // the fields the stream did not touch (mergeUsageReading).
+  for (const p of patches) {
+    for (const field of ['percent', 'resets_at']) if (field in p) usageLimitsCache.streamFieldAt[`${p.id}:${field}`] = now;
+  }
+  usageLimitsCache.streamAt = usageLimitsCache.fetchedAt = now;
   streamLimitsStatus.changed();
 }
 

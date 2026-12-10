@@ -37,6 +37,21 @@ describe('stream limits', () => {
     expect(mergeUsageReading({ lines, streamAt: 100 }, usage, 90)).toEqual(lines);
   });
 
+  it('keeps a racing read\'s values for fields the stream did not touch', () => {
+    const parse = createRateLimitParser();
+    const reset = new Date(1797066017000).toISOString();
+    const before = parseUsageLimits('Current session: 10% used\nCurrent week (all models): 10% used').lines;
+    // During the read, the stream updates only week_all's percent.
+    const lines = mergeStreamLimits(before, parse(event({ seven_day: { utilization: .25 } })));
+    const cache = { lines, streamAt: 100, streamFieldAt: { 'week_all:percent': 100 } };
+    const read = parseUsageLimits('Current session: 30% used\nCurrent week (all models): 20% used').lines;
+    expect(mergeUsageReading(cache, read, 90)).toMatchObject([{ id: 'session', percent: 30 }, { id: 'week_all', percent: 25 }]);
+    // A reset-only patch keeps its exact reset but not an old percentage.
+    const resetOnly = mergeStreamLimits(before, parse(event({ seven_day: { resetsAt: 1797066017 } })));
+    const merged = mergeUsageReading({ lines: resetOnly, streamAt: 100, streamFieldAt: { 'week_all:resets_at': 100 } }, read, 90);
+    expect(merged).toMatchObject([{ id: 'session', percent: 30 }, { id: 'week_all', percent: 20, resets_at: reset }]);
+  });
+
   it('converts token_count limits using the app-server line builder and actual event time', () => {
     const timestamp = '2026-12-06T10:00:00Z';
     const record = { timestamp, type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: {
