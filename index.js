@@ -2844,6 +2844,10 @@ function journalStatus(session) {
   const vitals = hostVitals();
   const isCodex = session.agent === AGENT_CODEX;
   const codexOptions = isCodex ? codexSessionOptions(session) : null;
+  // A fresh stream reading on this session's account beats the metadata read.
+  const codexStatusLimits = isCodex
+    ? (sessionHasFreshCodexLimits(session) ? codexLimits.cache.lines : session._codexMetadata?.limits) || []
+    : null;
   const status = buildSessionStatus({
     model: isCodex ? codexOptions.model : session.currentModel || session.initData?.model,
     contextTokens: session._lastContextTokens,
@@ -2852,9 +2856,7 @@ function journalStatus(session) {
     // gauge (lib/session-status.js sessionContextWindow).
     contextWindow: isCodex ? session._codexContextWindow || null
       : sessionContextWindow({ model: session.currentModel || session.initData?.model, alias: session._modelAlias, contextTokens: session._lastContextTokens }),
-    limits: isCodex ? (session._codexMetadata?.account && codexLimits.cache.account &&
-      accountKey(session._codexMetadata.account) === accountKey(codexLimits.cache.account) && codexStreamFresh(codexLimits.cache)
-      ? codexLimits.cache.lines : session._codexMetadata?.limits || []) : (usageLimitsCache.lines || []),
+    limits: isCodex ? codexStatusLimits : (usageLimitsCache.lines || []),
     stall: session._stall || undefined,
     modelOptions: isCodex ? codexOptions.modelOptions : modelOptions(),
     effortLevels: isCodex ? codexOptions.effortLevels : effortOptions(),
@@ -2877,7 +2879,7 @@ function journalStatus(session) {
   if (isCodex) {
     delete status.email;
     // Explicitly clear a prior provider's limits, including on fetch failure.
-    status.limits = session._codexMetadata?.limits || [];
+    status.limits = codexStatusLimits;
   }
   if (Object.keys(status).length === 0) return;
   // Stamp only when the frame actually left the bridge — a publish dropped
