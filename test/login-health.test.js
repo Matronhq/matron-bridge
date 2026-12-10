@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { classifyClaudeAuthText, classifyCodexAuthError, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from '../lib/login-health.js';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { classifyClaudeAuthText, claudeLoginConfirmed, classifyCodexAuthError, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from '../lib/login-health.js';
 
 describe('login health', () => {
   it.each(['Failed to authenticate: OAuth session expired and could not be refreshed', 'OAuth token has expired', 'Invalid API key · Please run /login'])('classifies Claude %s', text => {
@@ -47,9 +49,7 @@ describe('login health', () => {
 });
 
 describe('Claude login commands', async () => {
-  const { readFileSync } = await import('node:fs');
   const { EventEmitter } = await import('node:events');
-  const { runInNewContext } = await import('node:vm');
   const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   const start = source.indexOf('function runClaudeLoginCommand(');
   const command = source.slice(start, source.indexOf('\n}\n', start) + 2);
@@ -88,5 +88,88 @@ describe('Claude login commands', async () => {
     second.proc.stderr.emit('data', 'noise\n  OAuth token has expired  \n');
     second.proc.emit('close', 1);
     expect(await probe).toEqual({ code: 1, kind: 'expired' });
+  });
+});
+
+describe('Claude assistant login confirmation', () => {
+  const event = { type: 'assistant', message: { model: 'claude-haiku', usage: { input_tokens: 1 } } };
+  it('accepts real parent usage without requiring a result event', () => {
+    expect(claudeLoginConfirmed(event)).toBe(true);
+    expect(claudeLoginConfirmed({ ...event, message: { usage: { cache_read_input_tokens: 12 } } })).toBe(true);
+  });
+  it.each([
+    { ...event, isSidechain: true },
+    { ...event, parent_tool_use_id: 'tool-a' },
+    { ...event, isApiErrorMessage: true },
+    { ...event, message: { ...event.message, model: '<synthetic>' } },
+    { ...event, message: { usage: { input_tokens: 0, output_tokens: 0 } } },
+    { ...event, message: { usage: { input_tokens: '1' } } },
+    { ...event, message: {} },
+    { ...event, type: 'user' },
+  ])('rejects non-confirming record %#', record => {
+    expect(claudeLoginConfirmed(record)).toBe(false);
+  });
+});
+
+describe('Claude refresh login races', () => {
+  function deferred() {
+    let resolve;
+    const promise = new Promise(r => { resolve = r; });
+    return { promise, resolve };
+  }
+  function harness() {
+    const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const start = source.indexOf('function refreshUsageLimits(');
+    const auth = deferred();
+    const usage = deferred();
+    const probe = deferred();
+    const started = deferred();
+    const tracker = createLoginTracker({ now: () => 1 });
+    tracker.ok();
+    const refresh = runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 2) + '\nrefreshUsageLimits', {
+      JOURNAL_ENABLED: true, refreshCodexLimits() {}, syncClaudeIdentity() {},
+      usageLimitsCache: {}, LIMITS_REFRESH_MS: 1, accountKey: x => x, getAccountIdentity: () => 'account',
+      claudeLogin: tracker, readClaudeLogin: () => auth.promise, fetchUsageLimitsText: () => usage.promise,
+      parseUsageLimits: raw => ({ ok: raw === 'ok', lines: [] }), isClaudeSubscriptionBanner,
+      shuttingDown: false, lastClaudeLoginProbe: -Infinity, USAGE_PROBE_ARGS: [],
+      runClaudeLoginCommand: () => { started.resolve(); return probe.promise; },
+      usageMissLog: { ok() {}, miss() {} }, publishBoxStatus() {}, debug() {},
+    });
+    return { tracker, auth, usage, probe, started, done: refresh('/repo', { force: true }) };
+  }
+  it('ignores logout from before a newer same-state turn confirmation', async () => {
+    const h = harness();
+    h.tracker.ok();
+    h.auth.resolve({ loggedIn: false });
+    h.usage.resolve('miss');
+    await h.done;
+    expect(h.tracker.snapshot().state).toBe('ok');
+  });
+  it('does not let stale usage success overwrite a newer failure', async () => {
+    const h = harness();
+    h.auth.resolve({ loggedIn: true });
+    h.tracker.fail('expired');
+    h.usage.resolve('ok');
+    expect(await h.done).toBe(true);
+    expect(h.tracker.snapshot().state).toBe('expired');
+  });
+  it.each([{ code: 0 }, { code: 1, kind: 'logged_out' }])('ignores stale probe %j', async result => {
+    const h = harness();
+    h.auth.resolve({ loggedIn: true, authMethod: 'claude.ai' });
+    h.usage.resolve('miss');
+    await h.started.promise;
+    h.tracker.fail('expired');
+    h.probe.resolve(result);
+    await h.done;
+    expect(h.tracker.snapshot().state).toBe('expired');
+  });
+  it('applies fresh probe results', async () => {
+    const h = harness();
+    h.auth.resolve({ loggedIn: true, authMethod: 'claude.ai' });
+    h.usage.resolve('miss');
+    await h.started.promise;
+    h.probe.resolve({ code: 0 });
+    await h.done;
+    expect(h.tracker.snapshot().state).toBe('ok');
   });
 });

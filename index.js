@@ -222,7 +222,7 @@ import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
 import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
-import { classifyClaudeAuthText, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from './lib/login-health.js';
+import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from './lib/login-health.js';
 import { parseUsageLimits, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
@@ -2581,22 +2581,26 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   // reading that straddles a re-login cannot be told apart, so it is dropped.
   const identityBefore = accountKey(getAccountIdentity({ fresh: true }));
   usageLimitsCache.inflight = (async () => {
+    const loginRevision = claudeLogin.revision();
     const [auth, raw] = await Promise.all([
       readClaudeLogin(cwd).then(auth => {
-        if (auth?.loggedIn === false) claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
+        if (auth?.loggedIn === false && claudeLogin.revision() === loginRevision) {
+          claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
+        }
         return auth;
       }),
       fetchUsageLimitsText(cwd).catch(e => ({ error: e })),
     ]);
     if (raw?.error) throw raw.error;
     const parsed = parseUsageLimits(raw);
-    if (auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+    if (claudeLogin.revision() === loginRevision && auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
       claudeLogin.ok(auth ? { expires_at: auth.expires_at } : {});
-    } else if (!shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
+    } else if (claudeLogin.revision() === loginRevision && !shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
         !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= 3600_000) {
       lastClaudeLoginProbe = Date.now();
+      const probeRevision = claudeLogin.revision();
       const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', ...USAGE_PROBE_ARGS.slice(2)], 90_000);
-      if (accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+      if (claudeLogin.revision() === probeRevision && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
         if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
         else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
       }
@@ -5642,6 +5646,7 @@ function handleClaudeEvent(session, event) {
 
   switch (event.type) {
     case 'assistant': {
+      if (claudeLoginConfirmed(event)) claudeLogin.ok();
       // Track the context gauge from each parent assistant event's usage —
       // the last one standing when the turn ends is the final request's
       // footprint, which is what the header should show. The result event's
