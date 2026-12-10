@@ -90,6 +90,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     sendTextToSession: vi.fn(() => true),
     extractTextContent: (event) => event.result || '',
     isLoginExpiredText: () => false,
+    claudeLogin: { ok: vi.fn(), fail: vi.fn() },
     isSidechainEvent: () => false,
     sessionHasBackgroundWork: () => false,
     loadPersistedSessions: () => ({}),

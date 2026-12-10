@@ -222,6 +222,7 @@ import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
 import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
+import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_LOGIN_PROBE_MIN_MS } from './lib/login-health.js';
 import { parseUsageLimits, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
@@ -1572,9 +1573,12 @@ function publishBoxStatus(reason) {
   // Count and (cached) size of the worktrees this box made; omitted when none.
   let worktreeSummary = null;
   try { worktreeSummary = worktreeCleanup.summary(); } catch { /* best-effort */ }
-  if (!activity && !limits && !disk && !accountEmail && !vitals && !defaults) return false;
+  if (!detectCodexBinary()) codexLogin.clear();
+  const logins = buildLogins({ claude: claudeLogin, codex: codexLogin });
+  if (!activity && !limits && !disk && !accountEmail && !vitals && !defaults && !logins) return false;
   const sent = journalPublisher.sendRoomOp({
     op: 'box_status',
+    ...(logins ? { logins } : {}),
     ...(activity ? { activity } : {}),
     ...(limits ? { limits } : {}),
     ...(disk ? { disk } : {}),
@@ -2489,6 +2493,15 @@ const usageFetchProcs = new Set();
 // A refresh that yields no limits is logged once per streak, not only under
 // DEBUG: a box whose /usage never prints them otherwise just shows no limits.
 const usageMissLog = createUsageMissLogger((m) => console.warn(m));
+const claudeLogin = createLoginTracker();
+const codexLogin = createLoginTracker();
+for (const [provider, tracker] of [['claude', claudeLogin], ['codex', codexLogin]]) {
+  tracker.onChange(state => {
+    console.log(`Login health: ${provider} ${state}`);
+    publishBoxStatus('login health');
+  });
+}
+let lastClaudeLoginProbe = -Infinity;
 const codexAccountReader = createCodexAccountReader();
 // Codex quota lines for box_status: the account-scoped `account/rateLimits/read`
 // query via the shared reader, on the Claude cache's LIMITS_REFRESH_MS throttle,
@@ -2499,6 +2512,11 @@ const codexLimits = createCodexLimitsRefresher({
   available: () => detectCodexBinary(),
   refreshMs: LIMITS_REFRESH_MS,
   onFresh: () => publishBoxStatus('codex limits refresh'),
+  onReading: value => {
+    if (!value || value.nonSubscription || !detectCodexBinary()) codexLogin.clear();
+    else if (value.limitsAuth) codexLogin.fail(value.limitsAuth);
+    else if (!value.limitsError && Array.isArray(value.limits)) codexLogin.ok();
+  },
 });
 function refreshCodexLimits() {
   // Same gate as refreshUsageLimits: nothing consumes it without the journal.
@@ -2562,9 +2580,39 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   // The login the reading belongs to, taken before and after the read: a
   // reading that straddles a re-login cannot be told apart, so it is dropped.
   const identityBefore = accountKey(getAccountIdentity({ fresh: true }));
-  usageLimitsCache.inflight = fetchUsageLimitsText(cwd)
-    .then((raw) => {
-      const parsed = parseUsageLimits(raw);
+  usageLimitsCache.inflight = (async () => {
+    const loginRevision = claudeLogin.revision();
+    const [auth, raw] = await Promise.all([
+      readClaudeLogin(cwd).then(auth => {
+        // A logout seen across a re-login belongs to the old account.
+        if (auth?.loggedIn === false && claudeLogin.revision() === loginRevision &&
+            accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+          claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
+        }
+        return auth;
+      }),
+      fetchUsageLimitsText(cwd).catch(e => ({ error: e })),
+    ]);
+    if (raw?.error) throw raw.error;
+    const parsed = parseUsageLimits(raw);
+    // A newer observation wins, except that a fresh ok may still refresh the
+    // expiry of a login that is ok now (busy boxes confirm ok on every reply).
+    const loginFresh = claudeLogin.revision() === loginRevision || claudeLogin.snapshot()?.state === 'ok';
+    if (loginFresh && auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+      claudeLogin.ok(auth ? { expires_at: auth.expires_at } : {});
+    } else if (claudeLogin.revision() === loginRevision && !shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
+        !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= CLAUDE_LOGIN_PROBE_MIN_MS) {
+      lastClaudeLoginProbe = Date.now();
+      const probeRevision = claudeLogin.revision();
+      const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', ...USAGE_PROBE_ARGS.slice(2)], 90_000);
+      if (claudeLogin.revision() === probeRevision && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+        if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
+        else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
+      }
+    }
+    return { parsed, raw };
+  })()
+    .then(({ parsed, raw }) => {
       usageLimitsCache.attemptedAt = Date.now();
       const identityAfter = accountKey(getAccountIdentity({ fresh: true }));
       if (parsed.ok && identityAfter !== identityBefore) {
@@ -5603,6 +5651,7 @@ function handleClaudeEvent(session, event) {
 
   switch (event.type) {
     case 'assistant': {
+      if (claudeLoginConfirmed(event)) claudeLogin.ok();
       // Track the context gauge from each parent assistant event's usage —
       // the last one standing when the turn ends is the final request's
       // footprint, which is what the header should show. The result event's
@@ -5710,6 +5759,7 @@ function handleClaudeEvent(session, event) {
       let textParts = content.filter(b => b.type === 'text' && b.text).map(b => b.text);
       // An expired login: say what to do instead of posting the raw error.
       if (loginExpiredFromAssistantEvent(event)) {
+        claudeLogin.fail(classifyClaudeAuthText(textParts[0]));
         const line = noteLoginExpired(session, messageId ?? Symbol('login-card'));
         textParts = line ? [line] : [];
       }
@@ -5983,6 +6033,7 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'result': {
+      if (!event.is_error) claudeLogin.ok();
       // The turn is over however it ended (success, error, interrupt): no
       // tool call is in flight, so no slow-tool notice may survive it.
       session.slowToolNotices?.reset();
@@ -6112,7 +6163,10 @@ function handleClaudeEvent(session, event) {
         // Print mode's result repeats the error record's text (already
         // swapped in the assistant case); a login error that only arrives
         // here is swapped the same way.
-        if (isLoginExpiredText(text)) text = noteLoginExpired(session);
+        if (isLoginExpiredText(text)) {
+          claudeLogin.fail(classifyClaudeAuthText(text));
+          text = noteLoginExpired(session);
+        }
         if (text) {
           session.responseBuffer = text;
         }
@@ -8131,6 +8185,57 @@ function buildSavedMediaBlocks(session, { buffer, mime, dims, isImage, ivFilenam
 }
 
 // --- Command Handler ---
+
+// Auth status and the rare subscription probe are bounded one-shots. Only
+// allowlisted status fields or a classified error escape their output buffers.
+function runClaudeLoginCommand(cwd, args, timeoutMs) {
+  return new Promise(resolve => {
+    let proc;
+    try {
+      proc = spawn('claude', args, {
+        cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+        env: stripJournalCreds({ ...process.env, CLAUDECODE: '' }),
+      });
+    } catch { resolve(null); return; }
+    usageFetchProcs.add(proc);
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      usageFetchProcs.delete(proc);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      void killProcessTree(proc.pid, 'SIGKILL', { kill: sig => { try { proc.kill(sig); } catch { /* gone */ } } });
+      finish(null);
+    }, timeoutMs);
+    proc.stdout.on('data', d => { stdout += d; });
+    proc.stderr.on('data', d => { stderr += d; });
+    proc.on('error', () => finish(null));
+    proc.on('close', code => {
+      if (code === null) { finish(null); return; }
+      if (args[0] !== 'auth') {
+        finish({ code, kind: classifyClaudeAuthText(stdout + '\n' + stderr) });
+        return;
+      }
+      if (code !== 0 && code !== 1) { finish(null); return; }
+      try {
+        const { loggedIn, authMethod, loginExpiresAt } = JSON.parse(stdout);
+        if (typeof loggedIn !== 'boolean') { finish(null); return; }
+        const expiry = typeof loginExpiresAt === 'string' ? Date.parse(loginExpiresAt) : NaN;
+        finish({ loggedIn, authMethod: typeof authMethod === 'string' ? authMethod : undefined,
+          expires_at: Number.isFinite(expiry) ? expiry : undefined });
+      } catch { finish(null); }
+    });
+  });
+}
+
+function readClaudeLogin(cwd) {
+  return runClaudeLoginCommand(cwd, ['auth', 'status', '--json'], 20_000);
+}
 
 // Run `claude -p "/usage"` as a one-shot (USAGE_PROBE_ARGS: no MCP servers)
 // and return its stdout. stdin is
