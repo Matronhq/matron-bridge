@@ -222,7 +222,7 @@ import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
 import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
-import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from './lib/login-health.js';
+import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_LOGIN_PROBE_MIN_MS } from './lib/login-health.js';
 import { parseUsageLimits, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
@@ -2601,7 +2601,7 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
     if (loginFresh && auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
       claudeLogin.ok(auth ? { expires_at: auth.expires_at } : {});
     } else if (claudeLogin.revision() === loginRevision && !shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
-        !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= 3600_000) {
+        !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= CLAUDE_LOGIN_PROBE_MIN_MS) {
       lastClaudeLoginProbe = Date.now();
       const probeRevision = claudeLogin.revision();
       const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', ...USAGE_PROBE_ARGS.slice(2)], 90_000);
