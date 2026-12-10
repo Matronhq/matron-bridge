@@ -2584,7 +2584,9 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
     const loginRevision = claudeLogin.revision();
     const [auth, raw] = await Promise.all([
       readClaudeLogin(cwd).then(auth => {
-        if (auth?.loggedIn === false && claudeLogin.revision() === loginRevision) {
+        // A logout seen across a re-login belongs to the old account.
+        if (auth?.loggedIn === false && claudeLogin.revision() === loginRevision &&
+            accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
           claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
         }
         return auth;

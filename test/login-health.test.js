@@ -118,6 +118,7 @@ describe('Claude refresh login races', () => {
     return { promise, resolve };
   }
   function harness() {
+    const identity = { current: 'account' };
     const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
     const start = source.indexOf('function refreshUsageLimits(');
     const auth = deferred();
@@ -128,18 +129,33 @@ describe('Claude refresh login races', () => {
     tracker.ok();
     const refresh = runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 2) + '\nrefreshUsageLimits', {
       JOURNAL_ENABLED: true, refreshCodexLimits() {}, syncClaudeIdentity() {},
-      usageLimitsCache: {}, LIMITS_REFRESH_MS: 1, accountKey: x => x, getAccountIdentity: () => 'account',
+      usageLimitsCache: {}, LIMITS_REFRESH_MS: 1, accountKey: x => x, getAccountIdentity: () => identity.current,
       claudeLogin: tracker, readClaudeLogin: () => auth.promise, fetchUsageLimitsText: () => usage.promise,
       parseUsageLimits: raw => ({ ok: raw === 'ok', lines: [] }), isClaudeSubscriptionBanner,
       shuttingDown: false, lastClaudeLoginProbe: -Infinity, USAGE_PROBE_ARGS: [],
       runClaudeLoginCommand: () => { started.resolve(); return probe.promise; },
       usageMissLog: { ok() {}, miss() {} }, publishBoxStatus() {}, debug() {},
     });
-    return { tracker, auth, usage, probe, started, done: refresh('/repo', { force: true }) };
+    return { tracker, identity, auth, usage, probe, started, done: refresh('/repo', { force: true }) };
   }
   it('ignores logout from before a newer same-state turn confirmation', async () => {
     const h = harness();
     h.tracker.ok();
+    h.auth.resolve({ loggedIn: false });
+    h.usage.resolve('miss');
+    await h.done;
+    expect(h.tracker.snapshot().state).toBe('ok');
+  });
+  it('applies a logout seen under the same account', async () => {
+    const h = harness();
+    h.auth.resolve({ loggedIn: false });
+    h.usage.resolve('miss');
+    await h.done;
+    expect(h.tracker.snapshot().state).toBe('logged_out');
+  });
+  it('ignores a logout seen across an account change', async () => {
+    const h = harness();
+    h.identity.current = 'other-account';
     h.auth.resolve({ loggedIn: false });
     h.usage.resolve('miss');
     await h.done;
