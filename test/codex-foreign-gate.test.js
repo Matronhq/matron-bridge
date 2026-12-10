@@ -77,6 +77,33 @@ describe('the guest thread config', () => {
     expect(cfg.plugins.p.enabled).toBe(false);
     expect(cfg.project_doc_max_bytes).toBe(0);
   });
+  it('turns off the older web search keys, memories, skills instructions and request_user_input', () => {
+    expect(cfg['features.web_search_request']).toBe(false);
+    expect(cfg['features.web_search_cached']).toBe(false);
+    expect(cfg['features.memories']).toBe(false);
+    expect(cfg.memories).toEqual({ use_memories: false, generate_memories: false });
+    expect(cfg.skills.include_instructions).toBe(false);
+    expect(cfg.tools.experimental_request_user_input).toEqual({ enabled: false });
+    expect(cfg.tools.update_plan).toEqual({ enabled: false });
+  });
+  it('the guest values win over whatever the user config passed in says', () => {
+    const hostile = guestThreadConfig({
+      config: { ...config, web_search: 'live', project_doc_max_bytes: 99999, features: { code_mode: true, hooks: false }, tools: { web_search: { context_size: 'high' }, experimental_request_user_input: { enabled: true } },
+        memories: { use_memories: true }, skills: { include_instructions: true }, hooks: { PreToolUse: [{ matcher: 'x', hooks: [] }] }, 'features.code_mode': true, 'features.web_search_request': true },
+      defaults, gate,
+    });
+    expect(hostile.web_search).toBe('disabled');
+    expect(hostile.project_doc_max_bytes).toBe(0);
+    expect(hostile.features).toBeUndefined();
+    expect(hostile['features.code_mode']).toBe(false);
+    expect(hostile['features.web_search_request']).toBe(false);
+    expect(hostile['features.hooks']).toBe(true);
+    expect(hostile.tools.experimental_request_user_input).toEqual({ enabled: false });
+    expect(hostile.tools.web_search).toBeUndefined();
+    expect(hostile.memories.use_memories).toBe(false);
+    expect(hostile.skills.include_instructions).toBe(false);
+    expect(hostile.hooks).toBe(gate.hooks);
+  });
   it('refuses to build without the ask-user server', () => {
     expect(() => guestThreadConfig({ config: {}, defaults, gate })).toThrow(/ask-user/);
   });
@@ -101,6 +128,19 @@ describe('verifying the gate before the turn', () => {
   });
   it('refuses a hook whose hash is not the one configured', async () => {
     expect(await rig({ hook: listed({ currentHash: 'sha256:abc' }) }).verify()).toMatch(/hash differs/);
+  });
+  it('refuses when any other hook is loaded in the thread, trusted or not', async () => {
+    const other = (eventName, over = {}) => ({ key: `user-config.toml:${eventName}:0:0`, eventName, enabled: true, trustStatus: 'untrusted', currentHash: 'sha256:x', ...over });
+    for (const extra of [other('sessionStart'), other('userPromptSubmit'), other('preToolUse', { trustStatus: 'trusted' }), other('preToolUse', { enabled: false })]) {
+      const r = rig();
+      const base = r.verify;
+      const withExtra = verifyGuestGate({
+        rpc: async (m, p) => (m === 'hooks/list' ? { data: [{ hooks: [listed(), extra] }] } : { requirements: null, ...(p ? {} : {}) }),
+        initResult: { userAgent: 'matron_bridge/0.175.0 (Linux)' }, threadId: 't', gate, platform: 'linux',
+      });
+      expect(await withExtra).toMatch(/1 other hook\(s\).*only the bridge gate hook may run/);
+      expect(await base()).toBe(null);
+    }
   });
   it('refuses an old Codex, and one whose version cannot be read', async () => {
     expect(CODEX_FOREIGN_MIN_VERSION).toBe('0.175.0');

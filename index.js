@@ -3889,6 +3889,8 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   codex.on('spawn', ({ child, args }) => {
     session.proc = child;
     session._codexTurnFinished = false;
+    // A refusal belongs to the turn it was raised for (guest-refused, below).
+    session._codexGuestRefusal = null;
     session._codexLastError = null;
     session._codexCompletedUsage = null;
     session._codexHadAssistantMessage = false;
@@ -6931,7 +6933,13 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     session._codexBuildValue = null;
     // A turn another person started (foreign, with the gate armed by
     // foreignSessions) runs in a thread of its own behind the gate hook.
-    const guest = CODEX_FOREIGN_TURNS && foreign && session.foreignTurn ? codexGuestFor(session) : null;
+    const guest = CODEX_FOREIGN_TURNS && foreign && session.foreignTurn && session.codex?.transport === 'app-server' ? codexGuestFor(session) : null;
+    // Never on the user's own thread: a foreign turn with no guest thread to
+    // run in is refused, whatever the reason there is none.
+    if (foreign && !guest) {
+      return reportSessionSendFailure(session, 'A turn another person started cannot run on this Codex thread, so it was not started.',
+        { restoreJournalState: true, beganTurn });
+    }
     const sent = (nativeCompact ? session.codex.compact() : session.codex?.send(contentBlocks, guest ? { guest } : undefined)) === true;
     if (sent) {
       commitDispatchedUserTurn(session, historyText, preparedHandoff.pending);

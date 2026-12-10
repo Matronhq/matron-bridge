@@ -350,6 +350,9 @@ describe('Codex sessions with the Codex gate on', () => {
     expect(r.fs.onItemReply(s, { item_id: 'it_1', action: 'commented', comment: { action: ALLOW_LABEL } })).toBe(true);
     expect(r.sent.at(-1)).toMatch(/allowed ONE call/);
     expect(s.foreignTurn).not.toBe(null);
+    // The ask was filed under the name the gate decides on, so the allowance
+    // it granted matches the call the hook later reports (no mission: it would be denied otherwise).
+    expect((await r.fs.check(s, { tool_name: 'mcp__ask-user__item_get', tool_input: { id: 'it_1' } })).decision).toBe('allow');
   });
   it('drains a parked turn into the session, unless the gate says no', () => {
     const r = rigWith(true);
