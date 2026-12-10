@@ -152,6 +152,7 @@ The Codex-specific `.env` settings are:
 | `MATRON_CODEX_TRANSPORT` | `app-server`, or `exec` for legacy rollback without native interactive features | `app-server` |
 | `CODEX_NETWORK_ACCESS` | Command network access in workspace-write mode: `true` or `false`; empty inherits Codex configuration | unset |
 | `BRIDGE_CODEX_MD_PATH` | Developer-instructions file supplied to bridge-spawned Codex turns | repository `BRIDGE_CODEX.md` |
+| `MATRON_CODEX_FOREIGN_TURNS` | `1` lets a Codex session take turns another person starts (see below). Anything else: such turns are refused, as before | unset (off) |
 | `DEEPINFRA_API_KEY` | DeepInfra API key that enables the DeepSeek models (see below). Unset hides them | unset |
 | `DEEPINFRA_API_KEY_FILE` | Path to a file holding the DeepInfra key, used when `DEEPINFRA_API_KEY` is not set | unset |
 
@@ -173,6 +174,26 @@ Codex still loads its normal configuration for the bridge user's account. Put mo
 DeepSeek runs through the Codex agent pointed at [DeepInfra](https://deepinfra.com)'s OpenAI-compatible endpoint, which hosts the DeepSeek models. There is no separate agent: a session whose model is a DeepSeek id runs on DeepSeek with the same sandboxing, tools and tracker as any Codex session.
 
 To enable it on a box, give the bridge a DeepInfra key — either `DEEPINFRA_API_KEY=<key>` in the bridge `.env`, or `DEEPINFRA_API_KEY_FILE=/path/to/keyfile` pointing at a file that holds only the key. Restart the bridge. The DeepSeek models then appear in the Codex model picker (`/model` and the apps), and a session that selects one authenticates to DeepInfra with that key. With no key configured the models are hidden, so the option only shows where it would work. `lib/deepseek-provider.js` holds the model list, the provider config and the key resolution; Codex reaches DeepInfra over the Responses API.
+
+## Turns started by another person
+
+By default a Codex session refuses every turn another person starts: a message in a room with another person's agent, their comment on a shared tracker item, and the follow-up turns that belong to those (an "Allow once" continuation, the review of a notice). Set `MATRON_CODEX_FOREIGN_TURNS=1` in the `.env` file and reload the service to allow them. With the setting off nothing changes.
+
+Claude sessions run such a turn behind a PreToolUse hook that lets only the Matron room, tracker and `foreign_*` tools through. Codex has the same hook, but Codex skips a hook that is untrusted or disabled without saying so, so the service does not take the hook's presence on trust. **Before every such turn** it checks, and refuses the turn (with a notice to the user that names the reason) unless all of these hold:
+
+- Codex is 0.175.0 or newer;
+- `configRequirements/read` does not keep session hooks from running (`allowManagedHooksOnly`, hooks switched off by feature requirements) and does not force an off-limits feature on or forbid disabling web search;
+- `hooks/list` for the turn's own thread shows the gate hook present, enabled, trusted, and with exactly the hash computed from the hook that was configured (the hash covers the command and `onFailure`). A Codex that hashes differently shows a different value, so the turn is refused rather than run.
+
+The turn then runs in a thread of its own: a fresh, ephemeral thread (the user's thread is not resumed, and none of the user's chats, memories or project instructions are in it), read-only sandbox, `web_search = "disabled"`, code mode, image generation, `view_image`, multi-agent tools, apps and plugins off, every MCP server other than the bridge's `ask-user` one off, and the gate hook added with `onFailure = "block"` so a hook that crashes or times out blocks the call. The user's own thread comes back, on a fresh connection, for the next ordinary turn. Each such turn gets a new thread; it reads the room it needs with `agent_chat_read`.
+
+The hook (`hooks/codex-foreign-gate.mjs`) denies by tool name first, using the same list the Claude gate can allow (`agent_chat_*`, `foreign_notice`, `foreign_action_request`, the tracker tools of the mission attached to the room, and the notice-review tools). `Bash`, `apply_patch`, `spawn_agent`, image and MCP resource tools, `mcp__codex_apps__*`, other MCP servers and any tool name it does not know are denied. For an allowed name it asks the bridge, which applies the same scoping as for Claude. A bridge that cannot be reached means deny. Because the allowlist cannot be widened, an "Allow once" tap can only widen the arguments of an allowed tool; asking to allow `Bash` or another tool is refused when the agent files the request.
+
+Limits: Linux and macOS only (the hook is a `node` command run by a POSIX shell); app-server transport only. Codex does not route `write_stdin`, code-mode `wait`, `tool_search` or hosted web search through hooks, which is why code mode and web search are switched off in the thread config rather than only denied.
+
+### Optional: a guest OS user with no file access
+
+The checks above gate the tools. An install that wants a second boundary can run Codex for these turns as an operating-system user that owns nothing: a dedicated account with an empty home directory, no group that reaches your projects, and no credentials. This is not built in and is off unless you set it up. The bridge starts one Codex process per conversation under its own user, so a guest user means pointing the `codex` binary the bridge launches at a small wrapper that drops to that account (for example with `sudo -u`), and giving that account its own Codex login. Treat it as defence in depth, not a replacement for the gate checks, and test that Codex still starts and authenticates through the wrapper.
 
 ## Sandbox and approvals
 
