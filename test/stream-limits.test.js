@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { createRateLimitParser, mergeStreamLimits, mergeUsageReading, parseUsageLimits } from '../lib/usage-limits.js';
 import { createStreamStatusDebouncer, codexStreamFresh } from '../lib/box-status.js';
 import { parseCodexTelemetry } from '../lib/codex-telemetry.js';
@@ -50,6 +52,25 @@ describe('stream limits', () => {
     const resetOnly = mergeStreamLimits(before, parse(event({ seven_day: { resetsAt: 1797066017 } })));
     const merged = mergeUsageReading({ lines: resetOnly, streamAt: 100, streamFieldAt: { 'week_all:resets_at': 100 } }, read, 90);
     expect(merged).toMatchObject([{ id: 'session', percent: 30 }, { id: 'week_all', percent: 20, resets_at: reset }]);
+  });
+
+  it('lets only a measured percentage renew the reading time', () => {
+    const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const start = source.indexOf('function receiveClaudeLimits(');
+    const cache = { streamAt: 5, fetchedAt: 5, streamFieldAt: {}, lines: parseUsageLimits('Current session: 10% used').lines };
+    const changed = vi.fn();
+    const receive = runInNewContext(`(${source.slice(start, source.indexOf('\n}\n', start) + 2)})`, {
+      JOURNAL_ENABLED: true, parseRateLimitEvent: createRateLimitParser(), syncClaudeIdentity() {}, mergeStreamLimits,
+      usageLimitsCache: cache, accountKey: x => x, getAccountIdentity: () => 'account', streamLimitsStatus: { changed }, Date,
+    });
+    receive(event({ five_hour: { resetsAt: 1797066017 } }));
+    expect(cache.lines).toMatchObject([{ id: 'session', percent: 10, resets_at: new Date(1797066017000).toISOString() }]);
+    expect(cache).toMatchObject({ streamAt: 5, fetchedAt: 5 });
+    expect(cache.streamFieldAt['session:resets_at']).toBeGreaterThan(5);
+    expect(cache.streamFieldAt['session:percent']).toBeUndefined();
+    receive(event({ five_hour: { utilization: .4 } }));
+    expect(cache.streamAt).toBeGreaterThan(5);
+    expect(cache.fetchedAt).toBe(cache.streamAt);
   });
 
   it('converts token_count limits using the app-server line builder and actual event time', () => {

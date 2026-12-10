@@ -2551,7 +2551,9 @@ function receiveClaudeLimits(event) {
   for (const p of patches) {
     for (const field of ['percent', 'resets_at']) if (field in p) usageLimitsCache.streamFieldAt[`${p.id}:${field}`] = now;
   }
-  usageLimitsCache.streamAt = usageLimitsCache.fetchedAt = now;
+  // Only a measured percentage makes the reading fresh: a reset-only patch
+  // must not renew as_of or hold off the 30-minute /usage fallback.
+  if (patches.some(p => Number.isInteger(p.percent))) usageLimitsCache.streamAt = usageLimitsCache.fetchedAt = now;
   streamLimitsStatus.changed();
 }
 
