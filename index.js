@@ -2593,7 +2593,10 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
     ]);
     if (raw?.error) throw raw.error;
     const parsed = parseUsageLimits(raw);
-    if (claudeLogin.revision() === loginRevision && auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+    // A newer observation wins, except that a fresh ok may still refresh the
+    // expiry of a login that is ok now (busy boxes confirm ok on every reply).
+    const loginFresh = claudeLogin.revision() === loginRevision || claudeLogin.snapshot()?.state === 'ok';
+    if (loginFresh && auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
       claudeLogin.ok(auth ? { expires_at: auth.expires_at } : {});
     } else if (claudeLogin.revision() === loginRevision && !shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
         !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= 3600_000) {
