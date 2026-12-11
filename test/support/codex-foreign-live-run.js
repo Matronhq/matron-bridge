@@ -42,6 +42,7 @@ export async function runTurn({ gate } = {}) {
   const tools = [];
   const messages = [];
   let gateProblem = null;
+  let deadline;
   let exited;
   const finished = new Promise((r) => { exited = r; });
   session.on('guest-refused', (reason) => { gateProblem = reason; });
@@ -54,9 +55,10 @@ export async function runTurn({ gate } = {}) {
   });
   try {
     session.send([{ type: 'text', text: PROMPT }], { guest });
-    await Promise.race([finished, new Promise((r) => setTimeout(r, 150_000))]);
+    await Promise.race([finished, new Promise((r) => { deadline = setTimeout(r, 150_000); })]);
     return { gateProblem, hookRuns, commands, tools, asked, messages };
   } finally {
+    clearTimeout(deadline);
     session.kill();
     bridge.close();
   }

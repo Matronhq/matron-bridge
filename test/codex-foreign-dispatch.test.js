@@ -61,7 +61,7 @@ function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
   const codex = new CodexAppServerSession({ cwd: '/w', threadId: 'user-thread', model: 'm',
     config: { mcp_servers: { 'ask-user': { command: 'node', enabled: true } } },
     clientFactory: () => { const c = new FakeClient(state); clients.push(c); return c; } });
-  const session = { agent: 'codex', codex, alive: true, busy: false, roomId: 'sess-a', foreignTurn: null, queuedMessages: null, toolCalls: [], responseBuffer: '', turnCount: 0 };
+  const session = { agent: 'codex', codex, alive: true, busy: false, roomId: 'sess-a', foreignTurn: null, queuedMessages: null, toolCalls: [], responseBuffer: '', turnCount: 0, totalUsage: { input_tokens: 0, output_tokens: 0, cache_read: 0 } };
   const notices = [];
   const sent = [];
   const sessions = new Map([[session.roomId, session]]);
@@ -76,7 +76,7 @@ function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
     journalConvoIdFor: () => 'convo',
     journalPublishNotice: vi.fn((c, t) => notices.push(t)),
     contextFullToNative: () => null,
-    applyPendingAgentHandoff: (s, blocks) => ({ blocks, pending: null }),
+    applyPendingAgentHandoff: vi.fn((s, blocks) => ({ blocks: [{ type: 'text', text: `HANDOFF-OF-USER-CHAT\n${blocks[0].text}` }], pending: { toIndex: 3 } })),
     inflightTurnOrigin: (s) => ({ foreignPerson: s.foreignTurn?.person ?? null }),
     sendCallback: null,
     sendTextToSession: (s, text, opts) => context.sendToSession(s, [{ type: 'text', text }], opts),
@@ -93,10 +93,10 @@ function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
     codexForeign: () => context.CODEX_FOREIGN_TURNS,
     gateBlocked: () => null,
   });
-  const lifted = ['sendToSession', 'reportSessionSendFailure', 'codexGuestFor', 'finishCodexTurn', 'injectForeignRoomTurn'].map(sourceOf).join('\n')
+  const lifted = ['sendToSession', 'reportSessionSendFailure', 'codexGuestFor', 'finishCodexTurn', 'injectForeignRoomTurn', 'handleCodexEvent'].map(sourceOf).join('\n')
     + `\n${noticeLine}\n${handlers}`;
   for (const [, name] of lifted.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
-    if (KEYWORDS.has(name) || name in context || ['sendToSession', 'reportSessionSendFailure', 'codexGuestFor', 'finishCodexTurn', 'injectForeignRoomTurn'].includes(name)) continue;
+    if (KEYWORDS.has(name) || name in context || ['sendToSession', 'reportSessionSendFailure', 'codexGuestFor', 'finishCodexTurn', 'injectForeignRoomTurn', 'handleCodexEvent'].includes(name)) continue;
     context[name] = vi.fn();
   }
   for (const [name] of lifted.matchAll(/(?<![.\w$])[A-Z][A-Z0-9_]{2,}(?![\w$])/g)) if (!(name in context)) context[name] = null;
@@ -130,6 +130,10 @@ describe('a turn another person started, through the dispatch path', () => {
     expect(names.indexOf('hooks/list')).toBeLessThan(names.indexOf('turn/start'));
     expect(h.session.foreignTurn).not.toBe(null);
     expect(h.codex.guestActive).toBe(true);
+    // The user's pending conversation handoff is not in the guest's input, and is not consumed.
+    expect(h.context.applyPendingAgentHandoff).not.toHaveBeenCalled();
+    expect(JSON.stringify(calls(client, 'turn/start')[0].input)).not.toContain('HANDOFF-OF-USER-CHAT');
+    expect(h.context.commitDispatchedUserTurn).toHaveBeenCalledWith(h.session, expect.any(String), null);
     h.codex.kill();
   });
 
@@ -158,6 +162,8 @@ describe('a turn another person started, through the dispatch path', () => {
     const [resume] = calls(h.clients[0], 'thread/resume');
     expect(resume).toMatchObject({ threadId: 'user-thread' });
     expect(resume.ephemeral).toBeUndefined();
+    // The user's own turn still carries the handoff.
+    expect(JSON.stringify(calls(h.clients[0], 'turn/start')[0].input)).toContain('HANDOFF-OF-USER-CHAT');
     h.codex.kill();
   });
 
@@ -189,6 +195,24 @@ describe('a turn another person started, through the dispatch path', () => {
     expect(h.notices[0]).toMatch(/Not delivered: a turn started by another person \(tim\).*not supported on Windows/);
     expect(h.session.foreignTurn).toBe(null);
     expect(h.codex.threadId).toBe('user-thread');
+    h.codex.kill();
+  });
+
+  it('the result of an MCP call in a turn another person started reaches the Allow once error report', async () => {
+    const h = setup();
+    const spy = vi.spyOn(h.context.foreignSessions, 'onToolResult').mockResolvedValue(false);
+    h.session.foreignTurn = turn;
+    const done = (item) => h.context.handleCodexEvent(h.session, { type: 'item.completed', item: { type: 'mcp_tool_call', id: 'exec-1', ...item } });
+    done({ status: 'failed', error: { message: 'boom' } });
+    expect(spy).toHaveBeenLastCalledWith(h.session, { tool_use_id: 'exec-1', is_error: true, content: 'boom' });
+    done({ status: 'completed', result: { isError: true, content: [{ type: 'text', text: 'Error: nope' }] } });
+    expect(spy).toHaveBeenLastCalledWith(h.session, { tool_use_id: 'exec-1', is_error: true, content: 'Error: nope' });
+    done({ status: 'completed', result: { content: [{ type: 'text', text: 'Sent.' }] } });
+    expect(spy).toHaveBeenLastCalledWith(h.session, { tool_use_id: 'exec-1', is_error: false, content: 'Sent.' });
+    spy.mockClear();
+    h.session.foreignTurn = null;
+    done({ status: 'failed', error: { message: 'boom' } });
+    expect(spy).not.toHaveBeenCalled();
     h.codex.kill();
   });
 });

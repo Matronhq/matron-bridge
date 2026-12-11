@@ -90,6 +90,20 @@ describe('a guest turn', () => {
     h.session.kill();
   });
 
+  it('an interrupt that arrives while the gate is being checked stops the turn before it starts', async () => {
+    const h = setup();
+    let release;
+    const slow = { ...h.guest, verify: (ctx) => new Promise((resolve) => { release = () => resolve(h.guest.verify(ctx)); }) };
+    h.session.send(h.text, { guest: slow }); await settle();
+    expect(h.session.interrupt()).toBe(true);
+    release(); await settle(); await settle();
+    expect(calls(h.clients[0], 'turn/start')).toEqual([]);
+    expect(h.session.busy).toBe(false);
+    expect(h.exits).toHaveLength(1);
+    expect(h.session.threadId).toBe('user-thread');
+    h.session.kill();
+  });
+
   it('is refused on an old Codex', async () => {
     const h = setup();
     const factory = h.session.clientFactory;

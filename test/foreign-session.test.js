@@ -327,19 +327,20 @@ describe('Codex sessions with the Codex gate on', () => {
     const notices = [];
     const closed = [];
     let created = 0;
+    const occupied = { v: false };
     const fs = createForeignSessions({
       sharing: { personRoom: async () => ({ status: 404, data: {} }) },
       items: { get: async () => ({ status: 404, data: {} }), create: async () => ({ status: 201, data: { item: { id: `it_${++created}`, num: created } } }), close: async (id, b) => { closed.push([id, b]); return { status: 200, data: {} }; } },
       journalConvoIdFor: (s) => `convo-${s.roomId}`,
       sendText: (s, t) => { sent.push(t); return true; },
       publishNotice: (c, t) => notices.push(t),
-      isOccupied: () => false,
+      isOccupied: () => occupied.v,
       flag: { set() {}, clear() {} },
       store: { load: () => ({}), save() {} },
       codexForeign: () => codexForeign,
       gateBlocked: (s) => (s.blockMe ? 'no hooks' : null),
     });
-    return { fs, sent, notices, closed };
+    return { fs, sent, notices, closed, occupied };
   }
   it('takes the Allow once continuation, as a turn behind the gate', async () => {
     const r = rigWith(true);
@@ -354,13 +355,25 @@ describe('Codex sessions with the Codex gate on', () => {
     // it granted matches the call the hook later reports (no mission: it would be denied otherwise).
     expect((await r.fs.check(s, { tool_name: 'mcp__ask-user__item_get', tool_input: { id: 'it_1' } })).decision).toBe('allow');
   });
-  it('drains a parked turn into the session, unless the gate says no', () => {
+  it('a parked continuation is dropped, with a notice, when the gate cannot run by the time it drains', async () => {
     const r = rigWith(true);
     const s = codexSession();
     r.fs.begin(s, { roomId: 'room-1', person: 'tim', role: 'owner', mission: null });
+    await r.fs.requestAction(s, { tool_name: 'mcp__ask_user__item_get', tool_input: { id: 'it_1' }, why: 'w' });
     r.fs.end(s);
-    const blocked = { ...s, blockMe: true };
-    expect(r.fs.drainParked(blocked)).toBe(false);
+    // Tapped while the session is busy: parked, not started.
+    r.occupied.v = true;
+    expect(r.fs.onItemReply(s, { item_id: 'it_1', action: 'commented', comment: { action: ALLOW_LABEL } })).toBe(true);
+    expect(r.fs.hasParked(s)).toBe(true);
+    expect(r.sent).toEqual([]);
+    // Free again, but the gate cannot run now.
+    r.occupied.v = false;
+    s.blockMe = true;
+    expect(r.fs.drainParked(s)).toBe(false);
+    expect(r.sent).toEqual([]);
+    expect(r.fs.hasParked(s)).toBe(false);
+    expect(s.foreignTurn).toBe(null);
+    expect(r.notices.at(-1)).toMatch(/Not run: a turn another person started needs the bridge's safety gate.*no hooks/);
   });
   it('refuses to file an Allow once ask for a tool the Codex gate can never let through', async () => {
     const r = rigWith(true);

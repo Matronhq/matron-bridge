@@ -58,6 +58,9 @@ describe('the bridge decision', () => {
     expect(isDeny(await decide({ input: call('mcp__ask_user__agent_chat_send'), argv, fetchImpl: bridge({ something: 1 }) }))).toBe(true);
     expect(isDeny(await decide({ input: 'nope', argv, fetchImpl: bridge({}) }))).toBe(true);
   });
+  it('an empty array is not an allow: only {} is', async () => {
+    expect(isDeny(await decide({ input: call('mcp__ask_user__agent_chat_send'), argv, fetchImpl: bridge([]) }))).toBe(true);
+  });
   it('denies without a port or room', async () => {
     const fetchImpl = bridge({});
     expect(isDeny(await decide({ input: call('mcp__ask_user__agent_chat_send'), argv: [], fetchImpl }))).toBe(true);

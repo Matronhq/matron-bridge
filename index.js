@@ -4052,6 +4052,14 @@ function handleCodexEvent(session, event) {
 
     case 'item.completed': {
       const item = event.item || {};
+      // The result of an MCP call in a turn another person started: when it
+      // is the one call an "Allow once" permitted and it failed, the user is
+      // told on that item (the hook's tool_use_id is the item id).
+      if (item.type === 'mcp_tool_call' && session.foreignTurn) {
+        const failed = item.status === 'failed' || !!item.error || item.result?.isError === true;
+        const text = item.error?.message ?? (Array.isArray(item.result?.content) ? item.result.content.filter((c) => c?.type === 'text').map((c) => c.text).join(' ') : '');
+        foreignSessions.onToolResult(session, { tool_use_id: item.id, is_error: failed, content: text }).catch(() => {});
+      }
       if (item.type === 'agent_message' && typeof item.text === 'string' && item.text.trim()) {
         session._codexHadAssistantMessage = true;
         session.responseBuffer += (session.responseBuffer ? '\n\n' : '') + item.text;
@@ -6925,7 +6933,11 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     }
   }
 
-  const preparedHandoff = nativeCompact ? { blocks: contentBlocks, pending: null } : applyPendingAgentHandoff(session, contentBlocks);
+  // A turn another person started on Codex runs in a thread of its own: the
+  // user's conversation handoff (their private transcript) is not part of it,
+  // and stays pending, with its history cursor, for the user's next turn.
+  const preparedHandoff = nativeCompact || (foreign && session.agent === AGENT_CODEX)
+    ? { blocks: contentBlocks, pending: null } : applyPendingAgentHandoff(session, contentBlocks);
   contentBlocks = preparedHandoff.blocks;
 
   if (session.agent === AGENT_CODEX) {

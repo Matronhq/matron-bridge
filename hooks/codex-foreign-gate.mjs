@@ -63,7 +63,7 @@ export async function decide({ input, argv = [], fetchImpl = fetch, allowed = fo
       return DENY_UNCONFIRMED;
     }
     const data = await res.json();
-    if (data && typeof data === 'object' && Object.keys(data).length === 0) return null;
+    if (data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length === 0) return null;
     return data?.hookSpecificOutput?.permissionDecision === 'deny' ? data : DENY_UNCONFIRMED;
   } catch {
     return DENY_UNCONFIRMED;
