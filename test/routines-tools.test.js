@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createRoutineHandlers, describeSchedule, describeTrigger, formatRoutineList, formatRoutineLine, formatRoutineUpdateAck, formatRoutineRunAck, formatRoutineCreateAck, formatRoutineDeleteAck, formatJournalRoutinesError, validateUpdateFields, validateCreateFields } from '../lib/routines-tools.js';
 import { createRoutinesClient } from '../lib/routines-client.js';
+import { readFileSync } from 'node:fs';
 
 const NOW = Date.parse('2026-10-01T10:00:00Z'); // 11:00 BST
 const sweep = { id: 'rt_01', name: 'daily-sweep', title: 'Daily sweep', schedule: '5 7 * * *', tz: 'Europe/London', prompt: 'Routine daily-sweep: follow the Daily sweep section of your playbook.', enabled: true, origin: 'seed', next_at: Date.parse('2026-10-02T06:05:00Z'), last_fired_at: NOW - 4 * 3_600_000, last_outcome: 'applied now' };
@@ -386,5 +387,17 @@ describe('allowance_expiring trigger', () => {
       expect(validateCreateFields({ ...base, trigger }).ok).toBe(false);
     }
     expect(describeTrigger({ kind: 'allowance_expiring', tiers })).toBe('when a weekly limit has 50% unused with 12 h left or 25% unused with 2 h left');
+  });
+});
+
+describe('routine tool schemas', () => {
+  it('declare the context_over levels, so schema parsing keeps them for routine_create and routine_update', () => {
+    const src = readFileSync(new URL('../ask-user.js', import.meta.url), 'utf8');
+    for (const tool of ['routine_update', 'routine_create']) {
+      const start = src.indexOf(`'${tool}'`);
+      const block = src.slice(start, src.indexOf('server.tool(', start));
+      expect(block).toMatch(/compact_pct: z\.number\(\)\.int\(\)\.min\(2\)\.max\(99\)\.optional\(\)/);
+      expect(block).toMatch(/allowance_pct: z\.number\(\)\.int\(\)\.min\(1\)\.max\(99\)\.optional\(\)/);
+    }
   });
 });
