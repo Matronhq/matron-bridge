@@ -26,7 +26,8 @@ class FakeClient extends EventEmitter {
   }
 }
 function setup() {
-  const guest = createGuest({ hooksDir: '/b/hooks', apiPort: 9802, roomId: 'room-1', apiHeaderFile: '/t', execPath: '/n' });
+  // The Linux path, whatever the host: Windows is refused by design (below).
+  const guest = createGuest({ hooksDir: '/b/hooks', apiPort: 9802, roomId: 'room-1', apiHeaderFile: '/t', execPath: '/n', platform: 'linux' });
   const hookOk = { v: true, hash: guest.gate.hash };
   const clients = [];
   const session = new CodexAppServerSession({ cwd: '/w', threadId: 'user-thread', model: 'm', developerInstructions: 'USER MEMORIES',
@@ -107,6 +108,24 @@ describe('a guest turn', () => {
     expect(resume.ephemeral).toBeUndefined();
     expect(resume.config.web_search).toBeUndefined();
     expect(h.refused).toEqual([]);
+    h.session.kill();
+  });
+
+  it('is refused on Windows, where the gate hook is not supported, with no turn started', async () => {
+    const h = setup();
+    const win = createGuest({ hooksDir: '/b/hooks', apiPort: 9802, roomId: 'room-1', apiHeaderFile: '/t', execPath: '/n', platform: 'win32' });
+    h.session.send(h.text, { guest: win }); await settle();
+    expect(h.refused).toHaveLength(1);
+    expect(h.refused[0]).toMatch(/not supported on Windows/);
+    expect(calls(h.clients[0], 'turn/start')).toEqual([]);
+    h.session.kill();
+  });
+
+  it.runIf(process.platform === 'win32')('on a Windows host the default guest is refused', async () => {
+    const h = setup();
+    const def = createGuest({ hooksDir: '/b/hooks', apiPort: 9802, roomId: 'room-1', apiHeaderFile: '/t', execPath: '/n' });
+    h.session.send(h.text, { guest: def }); await settle();
+    expect(h.refused[0]).toMatch(/Windows/);
     h.session.kill();
   });
 });

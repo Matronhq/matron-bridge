@@ -48,6 +48,10 @@ export async function decide({ input, argv = [], fetchImpl = fetch, allowed = fo
   const portNum = Number(port);
   if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535 || !room) return DENY_UNCONFIRMED;
   try {
+    // The token file's header goes only to the bridge on this machine: the
+    // host is the literal 127.0.0.1 and the port is the validated number the
+    // bridge baked into this command (--port). Nothing in the hook input
+    // (stdin: tool_name, tool_input) can change either.
     const res = await fetchImpl(`http://127.0.0.1:${portNum}/foreign-check?room=${encodeURIComponent(room)}&strict=1`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...readApiHeaderFile(auth) },

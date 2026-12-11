@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
   CODEX_FOREIGN_MIN_VERSION, GATE_HOOK_KEY, FEATURES_OFF, codexForeignEnabled, codexForeignStaticBlock, codexVersionOf, codexHookHash,
@@ -53,7 +54,9 @@ describe('the gate hook', () => {
   });
   it('bakes quoted port, room and token file into the command', () => {
     const odd = gateHookFor({ hooksDir: '/opt/my bridge/hooks', apiPort: 9802, roomId: "r'1", apiHeaderFile: '/tmp/t', execPath: '/usr/bin/node' });
-    expect(odd.command).toBe("'/usr/bin/node' '/opt/my bridge/hooks/codex-foreign-gate.mjs' --port '9802' --room 'r'\\''1' --auth '/tmp/t'");
+    // The script path is joined the way the host joins it.
+    const script = path.join('/opt/my bridge/hooks', 'codex-foreign-gate.mjs');
+    expect(odd.command).toBe(`'/usr/bin/node' '${script}' --port '9802' --room 'r'\\''1' --auth '/tmp/t'`);
   });
 });
 

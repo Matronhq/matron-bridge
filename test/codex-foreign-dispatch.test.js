@@ -53,7 +53,9 @@ class FakeClient extends EventEmitter {
   }
 }
 
-function setup({ flag = true, gateLoaded = true } = {}) {
+// `platform`: the host the gate runs on. 'linux' is the supported path, whatever
+// machine the tests run on; Windows is refused by design.
+function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
   const state = { gateLoaded, hash: null };
   const clients = [];
   const codex = new CodexAppServerSession({ cwd: '/w', threadId: 'user-thread', model: 'm',
@@ -67,7 +69,7 @@ function setup({ flag = true, gateLoaded = true } = {}) {
     console, Date, JSON, Map, Set, Promise, Math, Number, String, Object, Array, Error, setTimeout, clearTimeout,
     setInterval: () => ({ unref() {} }), clearInterval: () => {},
     cwd: '/w', codex, session, sessions, path, __dirname: '/b', API_PORT: 9802, apiHeaderFileFor: () => '/t',
-    createGuest, codexInput, isCompactCommand, beginOrJoinTurn,
+    createGuest: (opts) => createGuest({ ...opts, platform }), codexInput, isCompactCommand, beginOrJoinTurn,
     AGENT_CODEX: 'codex', CODEX_APP_SERVER: true, CODEX_FOREIGN_TURNS: flag, CLAUDE_STEER_ENABLED: false, shuttingDown: false,
     accountLock: { isLocked: () => false },
     inflightMarker: { touch: vi.fn(), noteTurnStart: vi.fn(), noteTurnEnd: vi.fn() },
@@ -175,6 +177,18 @@ describe('a turn another person started, through the dispatch path', () => {
     expect(h.clients).toHaveLength(0);
     expect(h.session.busy).toBe(false);
     expect(h.session.foreignTurn).toBe(null);
+    h.codex.kill();
+  });
+
+  it('on Windows the gate is refused with a notice, and no turn starts', async () => {
+    const h = setup({ platform: 'win32' });
+    h.context.foreignSessions.inject(h.session, '[room "room-1"] tim: hi', turn);
+    await settle();
+    expect(calls(h.clients[0], 'turn/start')).toEqual([]);
+    expect(h.notices).toHaveLength(1);
+    expect(h.notices[0]).toMatch(/Not delivered: a turn started by another person \(tim\).*not supported on Windows/);
+    expect(h.session.foreignTurn).toBe(null);
+    expect(h.codex.threadId).toBe('user-thread');
     h.codex.kill();
   });
 });
