@@ -15,6 +15,7 @@ import { createGuest } from '../lib/codex-foreign-gate.js';
 import { createForeignSessions } from '../lib/foreign-session.js';
 import { isCompactCommand } from '../lib/compact-priority.js';
 import { beginOrJoinTurn } from '../lib/turn-cause.js';
+import { buildAgentHandoffPrompt, getPersistedAgentState, normalizeHistoryCursor, otherAgent, snapshotAgentState } from '../lib/agent-handoff.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 const sourceOf = (name) => {
@@ -69,6 +70,8 @@ function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
     console, Date, JSON, Map, Set, Promise, Math, Number, String, Object, Array, Error, setTimeout, clearTimeout,
     setInterval: () => ({ unref() {} }), clearInterval: () => {},
     cwd: '/w', codex, session, sessions, path, __dirname: '/b', API_PORT: 9802, apiHeaderFileFor: () => '/t',
+    buildAgentHandoffPrompt, getPersistedAgentState, normalizeHistoryCursor, otherAgent, AGENT_CLAUDE: 'claude',
+    trimChatHistory: () => 0, persistSession: vi.fn(), debug: () => {},
     createGuest: (opts) => createGuest({ ...opts, platform }), codexInput, isCompactCommand, beginOrJoinTurn,
     AGENT_CODEX: 'codex', CODEX_APP_SERVER: true, CODEX_FOREIGN_TURNS: flag, CLAUDE_STEER_ENABLED: false, shuttingDown: false,
     accountLock: { isLocked: () => false },
@@ -93,10 +96,10 @@ function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
     codexForeign: () => context.CODEX_FOREIGN_TURNS,
     gateBlocked: () => null,
   });
-  const lifted = ['sendToSession', 'reportSessionSendFailure', 'codexGuestFor', 'finishCodexTurn', 'injectForeignRoomTurn', 'handleCodexEvent'].map(sourceOf).join('\n')
+  const lifted = ['sendToSession', 'reportSessionSendFailure', 'codexGuestFor', 'finishCodexTurn', 'injectForeignRoomTurn', 'handleCodexEvent', 'recordConversationMessage', 'commitDispatchedUserTurn', 'hydrateAgentState'].map(sourceOf).join('\n')
     + `\n${noticeLine}\n${handlers}`;
   for (const [, name] of lifted.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
-    if (KEYWORDS.has(name) || name in context || ['sendToSession', 'reportSessionSendFailure', 'codexGuestFor', 'finishCodexTurn', 'injectForeignRoomTurn', 'handleCodexEvent'].includes(name)) continue;
+    if (KEYWORDS.has(name) || name in context || ['sendToSession', 'reportSessionSendFailure', 'codexGuestFor', 'finishCodexTurn', 'injectForeignRoomTurn', 'handleCodexEvent', 'recordConversationMessage', 'commitDispatchedUserTurn', 'hydrateAgentState'].includes(name)) continue;
     context[name] = vi.fn();
   }
   for (const [name] of lifted.matchAll(/(?<![.\w$])[A-Z][A-Z0-9_]{2,}(?![\w$])/g)) if (!(name in context)) context[name] = null;
@@ -133,7 +136,6 @@ describe('a turn another person started, through the dispatch path', () => {
     // The user's pending conversation handoff is not in the guest's input, and is not consumed.
     expect(h.context.applyPendingAgentHandoff).not.toHaveBeenCalled();
     expect(JSON.stringify(calls(client, 'turn/start')[0].input)).not.toContain('HANDOFF-OF-USER-CHAT');
-    expect(h.context.commitDispatchedUserTurn).toHaveBeenCalledWith(h.session, expect.any(String), null);
     h.codex.kill();
   });
 
@@ -213,6 +215,41 @@ describe('a turn another person started, through the dispatch path', () => {
     h.session.foreignTurn = null;
     done({ status: 'failed', error: { message: 'boom' } });
     expect(spy).not.toHaveBeenCalled();
+    h.codex.kill();
+  });
+
+  it('a guest turn\'s input and output never move the history cursor, and the pending handoff survives a restart', async () => {
+    const h = setup();
+    const { session, context } = h;
+    // The user switched from Claude: three messages the Codex thread has not seen.
+    session.chatHistory = [{ role: 'user', text: 'one' }, { role: 'assistant', text: 'two', agent: 'claude' }, { role: 'user', text: 'three' }];
+    session._agentHistoryCursor = 0;
+    const handoff = buildAgentHandoffPrompt({ fromAgent: 'claude', toAgent: 'codex', history: session.chatHistory, startIndex: 0, summary: '', workdir: '/w' });
+    session._pendingAgentHandoff = handoff;
+    const before = context.persistSession.mock.calls.length;
+
+    // The guest turn: its input goes through the real dispatch (which commits it) ...
+    context.foreignSessions.inject(session, '[room "room-1"] tim: hi', turn);
+    await settle();
+    // ... and its output is recorded the way flushResponse records it.
+    context.recordConversationMessage(session, 'assistant', 'guest reply');
+    expect(session.chatHistory).toHaveLength(3);
+    expect(session._agentHistoryCursor).toBe(0);
+    expect(session._pendingAgentHandoff).toBe(handoff);
+    expect(context.persistSession.mock.calls.length).toBe(before);
+
+    // The bridge stops mid-turn: what is saved is read back.
+    const persisted = { chatHistory: session.chatHistory, agentSessions: { codex: snapshotAgentState(session, session._agentHistoryCursor) } };
+    const reloaded = { agent: 'codex', chatHistory: persisted.chatHistory, codex: {}, totalUsage: {}, workdir: '/w' };
+    context.hydrateAgentState(reloaded, persisted);
+    expect(reloaded._agentHistoryCursor).toBe(0);
+    expect(reloaded._pendingAgentHandoff).not.toBe(null);
+
+    // The turn ends; the user's own next message is the first thing recorded.
+    context.foreignSessions.end(session);
+    context.recordConversationMessage(session, 'user', 'my own message');
+    expect(session.chatHistory).toHaveLength(4);
+    expect(session._agentHistoryCursor).toBe(4);
     h.codex.kill();
   });
 });

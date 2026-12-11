@@ -6671,6 +6671,11 @@ function extractTextContent(event) {
 function recordConversationMessage(session, role, text) {
   const normalized = typeof text === 'string' ? text.trim() : '';
   if (!normalized || (role !== 'user' && role !== 'assistant')) return;
+  // A turn another person started on Codex runs in a thread of its own: its
+  // input and output are not part of the user's conversation, so they do not
+  // enter the shared history, move the history cursor, or change what a
+  // pending handoff or a later provider switch carries.
+  if (session.agent === AGENT_CODEX && session.foreignTurn) return;
   if (!session.chatHistory) session.chatHistory = [];
   session.chatHistory.push({
     role,
