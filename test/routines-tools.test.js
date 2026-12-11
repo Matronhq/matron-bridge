@@ -326,7 +326,8 @@ describe('formatting', () => {
     expect(validateUpdateFields({ trigger: { kind: 'context_over', pct: 30, allowance_pct: 80.5 } }).ok).toBe(false);
     expect(validateUpdateFields({ trigger: { kind: 'disk_under', pct: 20, compact_pct: 50 } }).ok).toBe(false);
     expect(validateUpdateFields({ trigger: { kind: 'stalled', allowance_pct: 80 } }).ok).toBe(false);
-    expect(describeTrigger({ kind: 'context_over', pct: 30, compact_pct: 50, allowance_pct: 80 })).toBe('when a session passes 30% of its context window, again at 50%, or when its login passes 80%');
+    expect(describeTrigger({ kind: 'context_over', pct: 30, compact_pct: 50, allowance_pct: 80 })).toBe('when a session passes 30% of its context window, again at 50%, or when its login passes 80% of its weekly allowance');
+    expect(describeTrigger({ kind: 'context_over', pct: 30, allowance_pct: 80 })).toBe('when a session passes 30% of its context window, or when its login passes 80% of its weekly allowance');
     expect(describeTrigger({ kind: 'context_over', pct: 30, compact_pct: 50 })).toBe('when a session passes 30% of its context window, again at 50%');
     expect(describeTrigger({ kind: 'stalled', reset_minutes: 120 })).toBe('when a session stalls on a usage limit with no reset within 2 h');
     expect(describeTrigger({ kind: 'disk_under', pct: 20 })).toBe('when a box drops under 20% free disk');
