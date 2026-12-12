@@ -18,7 +18,7 @@ describe('detectClaudeBinary', () => {
   it('is false with no claude on PATH or an empty PATH', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'claude-paths-'));
     try {
-      expect(detectClaudeBinary({ env: { PATH: dir }, platform: 'linux' })).toBe(false);
+      expect(detectClaudeBinary({ env: { PATH: dir }, platform: process.platform })).toBe(false);
       expect(detectClaudeBinary({ env: {}, platform: 'linux' })).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
