@@ -85,12 +85,16 @@ describe('native Codex approval and question cards', () => {
   });
   it('does not accept a bridge-named server the thread was not configured with (show-file without sharing)', async () => {
     const plan = codexMcpPlan({ baseConfig: { mcpServers: { 'ask-user': { command: 'node', args: ['./ask-user.js'] } }, mcpExtras: { share: { 'show-file': { command: 'node', args: ['./show-file-mcp.js'] } } } },
-      extras: [], bridgeDir: '/b', roomId: 'r', apiPort: 1, showFileToken: null });
+      extras: ['share'], bridgeDir: '/b', roomId: 'r', apiPort: 1, showFileToken: null });
     expect(approvedBridgeServers(plan.config)).toEqual(['ask-user']);
     const h = setup(() => approvedBridgeServers(plan.config));
     h.queue.add(empty(1, 'ask-user')); h.queue.add(empty(2, 'show-file'));
     expect(h.respond).toHaveBeenCalledWith(1, { action: 'accept', content: {} });
     expect(h.respond).toHaveBeenCalledWith(2, { action: 'cancel', content: null });
+    // The refused form gets the same notice as any other server's, and no prompt card.
+    expect(h.notice).toHaveBeenCalledTimes(1);
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.respond).toHaveBeenCalledTimes(2);
   });
   it('treats a bridge-named entry without the approve key as not configured, and accepts nothing by default', () => {
     expect(approvedBridgeServers({ mcp_servers: { 'ask-user': { url: 'https://x' }, 'show-file': { default_tools_approval_mode: 'approve' }, other: { default_tools_approval_mode: 'approve' } } })).toEqual(['show-file']);
