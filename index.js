@@ -4188,8 +4188,6 @@ function dispatchDeferredCommand(session) {
   return true;
 }
 
-const CODEX_ACTIVE_WRITER_RE = /\bthread \S+ already has an active writer\b/;
-
 function finishCodexTurn(session, {
   error = null,
   usage = null,
@@ -4245,7 +4243,7 @@ function finishCodexTurn(session, {
     const message = `⚠️ ${error}`;
     // Codex's "thread <id> already has an active writer" is a concurrency
     // refusal rather than a failed turn: tag it so a client shows a notice row.
-    const taggedWriterNotice = CODEX_ACTIVE_WRITER_RE.test(String(error)) && sendKindNotice(session, 'error', message);
+    const taggedWriterNotice = /\bthread \S+ already has an active writer\b/.test(String(error)) && sendKindNotice(session, 'error', message);
     if (!taggedWriterNotice && session.sendCallback) session.sendCallback(message);
   }
 
