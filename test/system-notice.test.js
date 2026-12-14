@@ -87,3 +87,12 @@ describe('restart and slow-tool kinds', () => {
     expect(noticeMeta('slow_tool', 'no emoji here').icon).toBe('⏳');
   });
 });
+
+describe('Coordinator switch and active-writer notices', () => {
+  it('lifts the icon and keeps a one-line summary', () => {
+    expect(noticeMeta('control', '🧭 This chat is now the Coordinator — applying it now (history preserved).'))
+      .toEqual({ kind: 'control', icon: '🧭', summary: 'This chat is now the Coordinator — applying it now (history preserved).' });
+    expect(noticeMeta('error', '⚠️ thread 0199-abcd already has an active writer'))
+      .toEqual({ kind: 'error', icon: '⚠️', summary: 'thread 0199-abcd already has an active writer' });
+  });
+});
