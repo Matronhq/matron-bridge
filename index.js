@@ -13653,7 +13653,8 @@ const API_PORT = parseInt(process.env.MATRON_BRIDGE_API_PORT || '9802', 10);
 // configured text, the way a timer firing does — resuming a reaped session.
 // Off unless both env vars are set; the request can choose neither.
 // POST /wake/<name> does the same for each named target in
-// MATRON_WAKE_TARGETS, each with its own coalescing.
+// MATRON_WAKE_TARGETS, each with its own coalescing. Templates with numeric
+// references use /wake-references or /wake-references/<name>.
 function makeWakeHandler(convoId, text) {
   return createWakeHandler({
     convoId,

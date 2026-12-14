@@ -468,8 +468,8 @@ that POST instead of restarting at once.
 | `SUMMARY_MODEL` | Model override for the OpenAI and Gemini summarisers | — |
 
 A wake text may contain `{{ids}}`. Such a target requires a single `ids` query
-parameter on its POST to `/wake/<name>/references`, for example
-`/wake/tasks/references?ids=12,34`. Older bridges do not recognise this path
+parameter on its POST to `/wake-references` or `/wake-references/<name>`,
+for example `/wake-references/tasks?ids=12,34`. Older bridges do not recognise this path
 and refuse it instead of acknowledging an unsubstituted template. It accepts one to
 100 positive decimal references (at most 15 digits each), substitutes them
 into the configured text, and refuses all other values. No caller-supplied

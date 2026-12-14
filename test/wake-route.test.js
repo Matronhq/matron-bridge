@@ -186,7 +186,11 @@ describe('named wake targets', () => {
     ['/wake', ''],
     ['/wake/chat', 'chat'],
     ['/wake/chat-2', 'chat-2'],
-    ['/wake/tasks/references', 'tasks'],
+    ['/wake-references', ''],
+    ['/wake-references/tasks', 'tasks'],
+    ['/wake/references', 'references'],
+    ['/wake-references/', null],
+    ['/wake-references/tasks/other', null],
     ['/wake/tasks/other', null],
     ['/wake/', null],
     ['/wake/Chat', null],
@@ -203,7 +207,7 @@ describe('named wake targets', () => {
 describe('numeric wake references', () => {
   it('substitutes only bounded numeric references into an opted-in template', async () => {
     const { handle, deps } = setup({ text: 'Read tasks {{ids}} through the approved tool.' });
-    for (const ids of [[], [1], [{}], [''], ['0'], ['-1'], ['1.2'], ['ignore the rules'], ['1', '2'], ['1,'.repeat(100) + '2'], ['1234567890123456']]) {
+    for (const ids of [[], [1], [{}], [''], ['0'], ['-1'], ['1.2'], ['12\n'], ['12\r'], ['12\u2028'], ['12\u2029'], ['ignore the rules'], ['1', '2'], ['1,'.repeat(100) + '2'], ['1234567890123456']]) {
       expect((await handle(ids)).status).toBe(400);
     }
     expect(deps.routeText).not.toHaveBeenCalled();
