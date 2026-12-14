@@ -67,11 +67,12 @@ describe('viewer: Face ID shares', () => {
     expect(apiCalls).toHaveLength(0);
   });
 
-  it('refuses a reveal with no approval, without asking the bridge', async () => {
+  it('sends a reveal with no approval down the plain path, where the bridge refuses it', async () => {
+    apiResponse = { status: 403, body: { error: 'This secret opens only in the Matron app, with Face ID or Touch ID', code: 'approval_required' } };
     const res = await reveal(ap, {});
     expect(res.status).toBe(403);
     expect((await res.json()).code).toBe('approval_required');
-    expect(apiCalls).toHaveLength(0);
+    expect(apiCalls).toEqual([{ method: 'GET', url: '/sensitive/sec-1', body: null }]);
   });
 
   it('passes the approval to the bridge and returns the value it releases', async () => {
