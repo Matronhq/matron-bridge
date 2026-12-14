@@ -76,6 +76,8 @@ import { createApprovalPaths } from './lib/approval-paths.js';
 import { createBoxLock } from './lib/box-lock.js';
 import { createAccountLock, ACCOUNT_LOCKED_LINE } from './lib/account-lock.js';
 import { createTapVerifier } from './lib/items-approval.js';
+import { createSensitiveView, viewItemTitle, viewItemBody, VIEW_ACTION, VIEW_LABEL } from './lib/sensitive-view.js';
+import { createJournalRequester } from './lib/journal-http.js';
 import { createTransferClient } from './lib/transfer-client.js';
 import { createTransferSender } from './lib/transfer-sender.js';
 import { createTransferOutcomeNotify } from './lib/transfer-outcome.js';
@@ -1365,6 +1367,17 @@ function outsideWorkRefused() {
 // agent is told whether it verified on this box. null with the gate off.
 const approvalFiles = createApprovalFiles({ dir: process.env.MATRON_APPROVAL_FILES_DIR || defaultApprovalFilesDir(), log: console });
 const tapVerifier = createTapVerifier({ gate: approvalGate, getItem: (id) => itemsClient.getAsStored(id) });
+// Face ID to view a shared secret (lib/sensitive-view.js): the value waits
+// for the user's signed tap on its View card, checked here.
+const approvalKeysRequest = createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken });
+const sensitiveView = createSensitiveView({
+  gate: approvalGate,
+  fetchApprovalKeys: () => approvalKeysRequest('GET', '/approval-keys'),
+  getItem: (id) => itemsClient.getAsStored(id),
+  journalHost: APPROVAL_CONFIG.journalHost,
+  user: () => journalIdentity.name(),
+  log: console,
+});
 
 const trackerUrlBaseNow = () => trackerUrlBase({ httpBase: journalHttpBase, userName: journalIdentity.name() });
 function trackerLinksNow(text) {
@@ -1779,7 +1792,7 @@ function generateSecretLink(secretId, label, roomId, { ttlMs = LINK_EXPIRY_MS, m
 }
 
 
-function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneTime = true } = {}) {
+function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneTime = true, approval = false, both = false } = {}) {
   if (!HMAC_SECRET || !VIEWER_BASE_URL) return null;
   const exp = Math.floor((Date.now() + ttl * 1000) / 1000);
   // dl discriminates the direct-download route (viewer /sensitive-download)
@@ -1793,10 +1806,19 @@ function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneT
   // default and any token already in flight. Signed like everything else in
   // the payload, so it cannot be flipped by the holder.
   if (oneTime === false) payloadObj.ot = false;
+  // ap: the value waits for a signed View tap (lib/sensitive-view.js). The
+  // bridge enforces that on its own record; the flag lets the viewer's page
+  // say "open it in the Matron app" instead of offering a button that would
+  // only be refused.
+  if (approval === true) payloadObj.ap = true;
   const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
   const sig = createHmac('sha256', HMAC_SECRET).update(payload).digest('base64url');
   const route = download ? 'sensitive-download' : 'sensitive';
-  return shortenLink(`${VIEWER_BASE_URL}/${route}?token=${payload}.${sig}`);
+  const long = `${VIEWER_BASE_URL}/${route}?token=${payload}.${sig}`;
+  const link = shortenLink(long);
+  // both: the long link too, for the View card's structured link. The apps
+  // read the token from it, as they do for a secret request.
+  return both ? { link, appLink: long } : link;
 }
 
 
@@ -14333,6 +14355,13 @@ const apiServer = createServer(async (req, res) => {
       res.end(JSON.stringify({ error: 'Sensitive data has already been viewed (one-time link)' }));
       return;
     }
+    // A Face ID share is released only through POST /sensitive/:id/reveal
+    // with a signed View tap; the link alone opens nothing.
+    if (s.requireApproval) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'This secret opens only in the Matron app, with Face ID or Touch ID', code: 'approval_required' }));
+      return;
+    }
 
     // Multi-use shares stay retrievable until expiresAt (cleanup is the
     // expiry timeout scheduled at creation); one-time shares are consumed.
@@ -15035,18 +15064,36 @@ const apiServer = createServer(async (req, res) => {
         const ttlSeconds = Math.min(Math.max(ttl || 3600, 60), 86400); // Min 1 min, max 24 hours, default 1 hour
         const expiresAt = Date.now() + ttlSeconds * 1000;
 
+        // Face ID to view (lib/sensitive-view.js): when the account has an
+        // approval key, the value waits for a signed tap on a View card in
+        // the tracker. An account whose keys cannot be read is refused
+        // rather than given a bare link it might not have wanted.
+        const activeSession = target.session;
+        const convoId = journalConvoIdFor(activeSession);
+        // Off unless MATRON_SENSITIVE_FACE_ID=1: a View card needs a Matron
+        // app that can open it, so a box turns this on once those are out.
+        const needsApproval = convoId && process.env.MATRON_SENSITIVE_FACE_ID === '1' ? await sensitiveView.required() : false;
+        if (needsApproval === null) {
+          res.writeHead(503);
+          res.end(JSON.stringify({ error: 'Could not check whether this account views secrets with Face ID (the journal did not answer). Nothing was shared; try again shortly.' }));
+          return;
+        }
+
         // Generate secure link before storing data — if viewer is misconfigured, don't leak sensitive content in memory
-        const link = generateSensitiveLink(sensitiveId, label, ttlSeconds, {
+        const made = generateSensitiveLink(sensitiveId, label, ttlSeconds, {
           download: download === true,
           oneTime: oneTime !== false,
+          approval: needsApproval,
+          both: true,
         });
+        const link = made?.link || null;
         if (!link) {
           res.writeHead(500);
           res.end(JSON.stringify({ error: 'Viewer not configured (missing HMAC_SECRET or VIEWER_BASE_URL)' }));
           return;
         }
 
-        pendingSensitiveData.set(sensitiveId, {
+        const record = {
           label,
           content,
           // Suggested download filename; the viewer sanitizes it to a safe
@@ -15057,33 +15104,108 @@ const apiServer = createServer(async (req, res) => {
           oneTime: oneTime !== false,
           viewed: false,
           expiresAt,
-        });
+          requireApproval: needsApproval === true,
+          itemId: null,
+          itemNum: null,
+          subject: null,
+        };
+
+        if (record.requireApproval) {
+          const boxName = journalPublisher.identity()?.name || null;
+          if (!boxName) {
+            res.writeHead(503);
+            res.end(JSON.stringify({ error: 'This box does not know its name on the journal yet, so the View card cannot name it. Nothing was shared; try again shortly.' }));
+            return;
+          }
+          record.subject = sensitiveView.subject({ box: boxName, secretId: sensitiveId });
+          let filed;
+          try {
+            filed = await itemsClient.create({
+              kind: 'question',
+              title: viewItemTitle(label),
+              body: viewItemBody({ label, expiresAt }),
+              labels: [VIEW_LABEL],
+              links: [{ title: 'View secret', url: made.appLink }],
+              actions: [VIEW_ACTION],
+              step_up: true,
+              subject: record.subject,
+              convo_id: convoId,
+              // Owner-only: the card carries the live link.
+              private: true,
+            });
+          } catch (e) {
+            filed = { status: 0, data: { error: e?.message ?? String(e) } };
+          }
+          const item = filed?.data?.item;
+          if (!((filed?.status === 200 || filed?.status === 201) && item?.id) || filed?.data?.step_up_ignored === true) {
+            if (item?.id) itemsClient.close(item.id, { resolution: 'cancelled', comment: 'Not used: the card could not be made a Face ID card.' }).catch(() => {});
+            res.writeHead(502);
+            res.end(JSON.stringify({ error: `Could not file the View card in the tracker (${filed?.data?.error || (filed?.data?.step_up_ignored ? 'step_up was ignored' : `HTTP ${filed?.status ?? '?'}`)}). Nothing was shared; try again.` }));
+            return;
+          }
+          record.itemId = item.id;
+          record.itemNum = Number.isInteger(item.num) ? item.num : null;
+        }
+
+        pendingSensitiveData.set(sensitiveId, record);
 
         // Send notification to user in the chat. Use the session
         // resolveShareTarget already vetted — it guaranteed one of these two
         // channels exists, which is what makes the `notified` field below
         // true rather than merely hopeful.
-        const activeSession = target.session;
-
         const verb = download === true ? 'Download' : 'View';
         if (activeSession && activeSession.sendCallback) {
-          activeSession.sendCallback(`🔐 Secure data: ${label} — ${verb}: ${link}`);
+          activeSession.sendCallback(record.requireApproval
+            ? `🔐 Secure data: ${label} — view it with Face ID on its card in the tracker${record.itemNum ? ` (#${record.itemNum})` : ''}, in the Matron app.`
+            : `🔐 Secure data: ${label} — ${verb}: ${link}`);
         }
 
         // Schedule cleanup after expiry
         setTimeout(() => {
           pendingSensitiveData.delete(sensitiveId);
+          if (record.itemId && !record.viewed) {
+            itemsClient.close(record.itemId, { resolution: 'cancelled', comment: 'Expired before it was viewed.' }).catch(() => {});
+          }
           debug(`Cleaned up expired sensitive data: ${sensitiveId}`);
         }, ttlSeconds * 1000);
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          url: link,
+          url: record.requireApproval ? null : link,
           expiresAt: new Date(expiresAt).toISOString(),
+          ...(record.requireApproval ? { face_id: true, item_id: record.itemId, item_num: record.itemNum } : {}),
           // Which chat the courtesy notification was posted in — callers
           // should surface this so a wrong-but-live room is caught at once.
           notified: target.description,
         }));
+        return;
+      }
+
+      // POST /sensitive/:id/reveal {approval} — the viewer passes on the
+      // app's signed View tap; the value is released only if this box
+      // verifies it (lib/sensitive-view.js).
+      const sensitiveRevealMatch = url.pathname.match(/^\/sensitive\/([^/]+)\/reveal$/);
+      if (sensitiveRevealMatch) {
+        const sensitiveId = sensitiveRevealMatch[1];
+        const s = pendingSensitiveData.get(sensitiveId);
+        const answer = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+        if (!s) return answer(404, { error: 'Sensitive data not found or already viewed' });
+        if (Date.now() > s.expiresAt) { pendingSensitiveData.delete(sensitiveId); return answer(410, { error: 'Sensitive data has expired' }); }
+        if (s.oneTime !== false && s.viewed) return answer(403, { error: 'Sensitive data has already been viewed (one-time link)' });
+        if (!s.requireApproval) return answer(400, { error: 'This share does not take a signed view' });
+        const verdict = await sensitiveView.check(data.approval, s);
+        if (!verdict.ok) {
+          console.warn(`[sensitive-view] refused a view of ${sensitiveId}: ${verdict.reason}`);
+          return answer(403, { error: 'The Face ID approval did not check out on this box', code: 'approval_refused', reason: verdict.reason });
+        }
+        // Re-read after the await: a second request may have won the race.
+        if (s.oneTime !== false && s.viewed) return answer(403, { error: 'Sensitive data has already been viewed (one-time link)' });
+        s.viewed = true;
+        answer(200, { label: s.label, content: s.content, filename: s.filename });
+        if (s.oneTime !== false) pendingSensitiveData.delete(sensitiveId);
+        if (s.itemId) {
+          itemsClient.close(s.itemId, { resolution: 'done', comment: `Viewed with Face ID (key ${String(verdict.keyId || '').slice(0, 8)}).` }).catch(() => {});
+        }
         return;
       }
 
