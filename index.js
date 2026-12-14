@@ -229,6 +229,7 @@ import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, build
 import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
+import { apiBodyLimit, createApiBodyCap } from './lib/api-body-limit.js';
 import { readSessionSummary, listSessionSummaries, listSessionIdsByMtime, pathExists } from './lib/session-summary.js';
 import {
   extractForceFlag,
@@ -14505,32 +14506,27 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
 
+  // Every route's body is capped (lib/api-body-limit.js); /show-file's
+  // refusal is audited like its other outcomes.
   let body = '';
-  let bodyBytes = 0;
   const decodeBody = utf8ChunkDecoder();
-  let showFileBodyTooLarge = false;
-  req.on('data', chunk => {
-    if (showFileBodyTooLarge) return;
-    bodyBytes += chunk.length;
-    if (url.pathname === '/show-file' && bodyBytes > 64 * 1024) {
-      showFileBodyTooLarge = true;
+  const bodyCap = createApiBodyCap({
+    req,
+    res,
+    limit: apiBodyLimit(url.pathname),
+    onTooLarge: () => {
       body = '';
-      auditShowFile({ result: 'request-too-large' });
-      // Connection: close tears the socket down after the 413 flushes, so the
-      // client sees the status. Do NOT req.destroy() here: destroying the socket
-      // can discard the just-written 413 before it's flushed, and the adapter
-      // then reports a generic "internal error" instead of "too large". Pause the
-      // request so we stop buffering the oversized body; the 'data'/'end'
-      // handlers are already guarded by showFileBodyTooLarge.
-      res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
-      res.end(JSON.stringify({ error: 'request body too large' }));
-      req.pause();
-      return;
-    }
+      if (url.pathname === '/show-file') auditShowFile({ result: 'request-too-large' });
+      else console.warn(`[api] ${url.pathname}: request body over ${apiBodyLimit(url.pathname)} bytes refused`);
+    },
+  });
+  if (!bodyCap.check()) return;
+  req.on('data', chunk => {
+    if (!bodyCap.accept(chunk)) return;
     body += decodeBody(chunk);
   });
   req.on('end', guardApiListener(res, async () => {
-    if (showFileBodyTooLarge) return;
+    if (bodyCap.tooLarge) return;
 
     if (url.pathname === '/show-file') {
       const { status, headers, body: resBody } = await processShowFile({
