@@ -272,7 +272,7 @@ import { createInflightMarker } from './lib/inflight-marker.js';
 import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
 import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
-import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
+import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
 import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
@@ -3317,7 +3317,12 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const mcpExtras = Array.isArray(options.mcpExtras)
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
+  // A persisted bypassMode may only lower permissions (the sessions file is
+  // writable by the sessions themselves); see trustedPersistedBypass.
   const requestedBypassMode = resolveBypassMode(options.bypass, persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE);
+  const persistedBypassIgnored = typeof options.bypass !== 'boolean'
+    && trustedPersistedBypass(persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE).raised;
+  if (persistedBypassIgnored) console.warn(`[permissions] ${roomId}: persisted bypassMode=true is above the box default (auto); resuming in auto mode`);
   // Root and managed-policy guard: the session's persisted choice stays as
   // requested; only the spawn args downgrade (see guardSpawnBypass).
   const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
@@ -3746,6 +3751,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // sessions.get(roomId), which is empty until the sessions.set above, so a
   // fresh !start / RPC start / recreateSession spawn would drop it.
   if (bypassDowngradeWarning) postBypassDowngradeWarning(roomId, bypassDowngradeWarning);
+  else if (persistedBypassIgnored) postBypassDowngradeWarning(roomId, PERSISTED_BYPASS_IGNORED_WARNING);
   postSkippedExtrasNotice(roomId, printMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
   if (interactiveSpawnError) reportInteractiveFallback(session, interactiveSpawnError, persistedMode);
@@ -9010,9 +9016,12 @@ async function handleCommand(roomId, text, sendReply) {
         ...(selectedAgent === AGENT_CLAUDE
           ? { interactive: resumeState.interactiveMode }
           : {}),
-        // Same undefined-not-false rule as the /restart site above.
+        // Same undefined-not-false rule as the /restart site above. Read
+        // back from the sessions file, so it may only lower permissions
+        // (trustedPersistedBypass); a bypass above an auto box default
+        // falls to that default here.
         bypass: resumeBypass != null ? resumeBypass
-          : (typeof resumePersisted?.bypassMode === 'boolean' ? resumePersisted.bypassMode : undefined),
+          : trustedPersistedBypass(resumePersisted?.bypassMode, DEFAULT_BYPASS_MODE).bypass,
       });
       session.originRoomId = roomId;
       session.firstMessageCaptured = true; // don't re-rename on first message
