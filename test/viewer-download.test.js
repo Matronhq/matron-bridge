@@ -100,9 +100,12 @@ describe('GET /download', () => {
     const url = generateDownloadUrl(`http://127.0.0.1:${port}`, filePath, undefined, 60);
     const bad = `http://127.0.0.1:${port}/download?token=forged.token`;
 
+    // DOWNLOAD_RATE_LIMIT=3, and the /view token pasted onto /download
+    // above already spent one: a token minted for another route is a failed
+    // check, not a read.
     const guesses = [];
-    for (let i = 0; i < 4; i++) guesses.push((await fetch(bad)).status);
-    expect(guesses).toEqual([403, 403, 403, 429]);
+    for (let i = 0; i < 3; i++) guesses.push((await fetch(bad)).status);
+    expect(guesses).toEqual([403, 403, 429]);
     // The guesser spent the failure budget; the owner's link still works.
     expect((await fetch(url)).status).toBe(200);
   });

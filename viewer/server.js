@@ -130,6 +130,12 @@ function perMinute(limit, skip) {
 const envLimit = (name, fallback) => parseInt(process.env[name] || fallback, 10);
 const signedQueryToken = (req) => verifyToken(req.query?.token) !== null;
 const signedBodyToken = (req) => verifyToken(req.body?.token) !== null;
+// A token that verifies AND was minted for this route: one minted for
+// another route counts as a failed check, never as a read.
+const queryTokenFor = (accepts) => (req) => {
+  const data = verifyToken(req.query?.token);
+  return data !== null && accepts(data);
+};
 // Counts only requests whose token fails `isValid`.
 const failedTokenLimiter = (limit, isValid) => perMinute(limit, isValid);
 // Counts only requests whose token passes `isValid`.
@@ -452,8 +458,9 @@ function renderSensitiveShell(nonce, label, token, mode, oneTime = true) {
 
 // /view had no limit of its own; a token guesser now spends a budget here
 // too, apart from the download one.
-const viewLimiter = failedTokenLimiter(envLimit('DOWNLOAD_RATE_LIMIT', '30'), signedQueryToken);
-const viewReadLimiter = fileReadLimiter(signedQueryToken);
+const viewToken = queryTokenFor((d) => typeof d.path === 'string' && d.dl !== true && d.page !== true);
+const viewLimiter = failedTokenLimiter(envLimit('DOWNLOAD_RATE_LIMIT', '30'), viewToken);
+const viewReadLimiter = fileReadLimiter(viewToken);
 
 app.get('/view', viewLimiter, viewReadLimiter, async (req, res) => {
   const { token } = req.query;
@@ -478,9 +485,11 @@ app.get('/view', viewLimiter, viewReadLimiter, async (req, res) => {
   }
 });
 
-// Failed token checks on /download and the sensitive-link shell pages.
-const downloadLimiter = failedTokenLimiter(envLimit('DOWNLOAD_RATE_LIMIT', '30'), signedQueryToken);
-const downloadReadLimiter = fileReadLimiter(signedQueryToken);
+// Failed token checks on /download, and on the sensitive-link shell pages
+// (sensitiveShellLimiter, below), each on a counter of its own.
+const downloadToken = queryTokenFor((d) => typeof d.path === 'string' && d.dl === true);
+const downloadLimiter = failedTokenLimiter(envLimit('DOWNLOAD_RATE_LIMIT', '30'), downloadToken);
+const downloadReadLimiter = fileReadLimiter(downloadToken);
 
 app.get('/download', downloadLimiter, downloadReadLimiter, async (req, res) => {
   const { token } = req.query;
@@ -704,9 +713,15 @@ app.use((err, req, res, next) => {
 // must be safe to repeat (prefetchers, Safe Browsing, URL previewers), so the
 // one-time consumption happens exclusively in POST /sensitive/reveal below.
 // They still answer "is this token valid?" though, so they stay rate-limited
-// alongside /download: a guesser must not get unlimited probes just because
-// this particular reply is only a shell page. A valid token is never counted.
-app.get('/sensitive', downloadLimiter, (req, res) => {
+// on the same failure budget size as /download: a guesser must not get
+// unlimited probes just because this particular reply is only a shell page.
+// A valid token is never counted.
+const sensitiveShellLimiter = failedTokenLimiter(
+  envLimit('DOWNLOAD_RATE_LIMIT', '30'),
+  queryTokenFor((d) => Boolean(d.sensitiveId && d.label)),
+);
+
+app.get('/sensitive', sensitiveShellLimiter, (req, res) => {
   const { token } = req.query;
   if (!token) return res.status(400).send('Missing token');
 
@@ -761,7 +776,7 @@ function renderAppOnlyPage(nonce, label) {
 // instead of rendering the content. Requires dl:true in the token (same
 // discriminator pattern as /view vs /download) so the two link flavours stay
 // distinct in chat even though both now land on a click-through page.
-app.get('/sensitive-download', downloadLimiter, (req, res) => {
+app.get('/sensitive-download', sensitiveShellLimiter, (req, res) => {
   const { token } = req.query;
   if (!token) return res.status(400).send('Missing token');
 
