@@ -695,6 +695,7 @@ A tap the journal accepted with a signature reaches the agent as `tapped "Approv
 Set `MATRON_APPROVAL_KEYS_FILE` to a file of pinned keys and the bridge stops taking the journal's word for the user's approval. It then refuses, with `approval_required`:
 
 - a session start, whether an approved spawn from another agent or a client's own New Chat, unless it carries a statement signed by a pinned key over this box's name, the working directory and the hash of the task;
+  the start's other choices (agent, model, effort, browser tools, the chat room to report to and the mission) count as signed only when the statement also carries `params_sha256`, the SHA-256 of a JSON object of exactly those of `agent`, `browser`, `effort`, `mission_num`, `model` and `room_id` the start names, keys sorted. Without it, a start naming a chat room or an agent other than the box's default is refused (`unsigned_params`), and a named model, effort, browser tools or mission is dropped with a log line, so the box's defaults apply;
 - an inbound chat invite or join request, unless it carries one over the room, the device and the hash of the justification;
 - a file transfer, unless it carries one over the transfer's id, size and SHA-256 (the downloaded bytes must then match that hash before the file is released);
 - another person's talk request, always;
