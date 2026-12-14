@@ -326,6 +326,11 @@ describe('child env allowlist for bridge configuration', () => {
   });
 
   it('the bridge registers the keys its .env set at boot', () => {
-    expect(indexSrc).toMatch(/Object\.assign\(process\.env, BOOT_DOTENV\);\n(?:\/\/[^\n]*\n)*setBridgeConfigKeys\(BOOT_DOTENV_KEYS\);/);
+    // After every import (so the binding is declared before use), and before
+    // any code that could start a child.
+    const call = indexSrc.indexOf('setBridgeConfigKeys(BOOT_DOTENV_KEYS);');
+    expect(call).toBeGreaterThan(indexSrc.lastIndexOf('\nimport '));
+    expect(call).toBeGreaterThan(indexSrc.indexOf('Object.assign(process.env, BOOT_DOTENV);'));
+    expect(call).toBeLessThan(indexSrc.indexOf('function '));
   });
 });

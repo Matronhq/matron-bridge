@@ -28,8 +28,6 @@ const BOOT_DOTENV = dotenv.config({ processEnv: {}, override: true }).parsed || 
 export const BOOT_DOTENV_KEYS = Object.keys(BOOT_DOTENV);
 export const BOOT_DOTENV_PRIOR = serviceOverrides(BOOT_DOTENV, process.env);
 Object.assign(process.env, BOOT_DOTENV);
-// Child processes get the .env keys only by allowlist (lib/journal-cred-scope.js).
-setBridgeConfigKeys(BOOT_DOTENV_KEYS);
 if (PREFLIGHT_MODE === 'gate') {
   // dotenv silently skips a line it cannot parse, and so does startup, so this
   // only warns, naming the line number and never echoing content. It uses
@@ -361,6 +359,9 @@ import { createCodexAccountReader, codexSessionOptions } from './lib/codex-accou
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
+
+// Child processes get the .env keys only by allowlist (lib/journal-cred-scope.js).
+setBridgeConfigKeys(BOOT_DOTENV_KEYS);
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
 const DEFAULT_BRIDGE_CODEX_MD_PATH = path.join(__dirname, 'BRIDGE_CODEX.md');
