@@ -55,7 +55,11 @@ describe('apiAuthRefusal', () => {
       expect(apiAuthRefusal({ caller: a, method, pathname }).status).toBe(403);
       expect(apiAuthRefusal({ caller: a, method, pathname, namedRoomId: 'room-a' }).status).toBe(403);
     }
+    for (const [method, pathname] of [['GET', '/sensitive/abc/'], ['GET', '/sensitive/abc/x'], ['POST', '/secret/abc/submit/'], ['POST', '/secret/abc/other']]) {
+      expect(apiAuthRefusal({ caller: a, method, pathname }).status).toBe(403);
+    }
     expect(isViewerOnlyRoute('POST', '/interrupt')).toBe(false);
+    expect(isViewerOnlyRoute('POST', '/secret')).toBe(false);
   });
   it('lets the viewer in only on its own routes', () => {
     const v = { kind: 'viewer' };
