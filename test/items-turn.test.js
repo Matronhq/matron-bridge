@@ -20,6 +20,8 @@ describe('formatItemTurn', () => {
     // An unknown reason still says why, without the detail; another flag says nothing.
     expect(formatItemTurn({ ...base, action: 'commented', taken_over: { why: 'owner_unreachable', reason: 'later' }, comment: { id: 'ic_1', body: 'hi', attachments: [] } }, { username: 'alice' }))
       .toContain("\nThis item was handed to you because its owner can't be reached. It is yours now");
+    expect(formatItemTurn({ ...base, action: 'commented', taken_over: { why: 'owner_unreachable', reason: 'toString' }, comment: { id: 'ic_1', body: 'hi', attachments: [] } }, { username: 'alice' }))
+      .toContain("\nThis item was handed to you because its owner can't be reached. It is yours now");
     expect(formatItemTurn({ ...base, action: 'commented', taken_over: { why: 'other' }, comment: { id: 'ic_1', body: 'hi', attachments: [] } }, { username: 'alice' }))
       .toBe(`📌 Item #12 "Which auth library?" — alice replied:\nhi\n${trailer}`);
   });
