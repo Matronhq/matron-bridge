@@ -14345,9 +14345,8 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
 
-  // POST /wake and /wake/<name> — handled before the body is read: they take
-  // no input, so the body is drained unread (an empty one never reaches the
-  // JSON parse below).
+  // Wake routes use only their configured target and optional numeric query
+  // references. Drain the unused body before the generic JSON parser below.
   if (wakeName !== null) {
     req.resume();
     if (req.method !== 'POST') {
