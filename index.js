@@ -229,6 +229,7 @@ import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, build
 import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
+import { apiBodyLimit, createApiBodyCap } from './lib/api-body-limit.js';
 import { readSessionSummary, listSessionSummaries, listSessionIdsByMtime, pathExists } from './lib/session-summary.js';
 import {
   extractForceFlag,
@@ -266,12 +267,13 @@ import { createSelfRestartHandler } from './lib/self-restart.js';
 import { createSelfCompactHandler } from './lib/self-compact.js';
 import { createRecentFolders } from './lib/recent-folders.js';
 import { atomicWriteFileSync } from './lib/atomic-write.js';
+import { ensurePrivateDir } from './lib/private-dir.js';
 import { shouldAnnounceOnline, recordOnlineAnnounced } from './lib/announce-once.js';
 import { createInflightMarker } from './lib/inflight-marker.js';
 import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
 import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
-import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
+import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
 import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
@@ -3319,7 +3321,12 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const mcpExtras = Array.isArray(options.mcpExtras)
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
+  // A persisted bypassMode may only lower permissions (the sessions file is
+  // writable by the sessions themselves); see trustedPersistedBypass.
   const requestedBypassMode = resolveBypassMode(options.bypass, persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE);
+  const persistedBypassIgnored = typeof options.bypass !== 'boolean'
+    && trustedPersistedBypass(persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE).raised;
+  if (persistedBypassIgnored) console.warn(`[permissions] ${roomId}: persisted bypassMode=true is above the box default (auto); resuming in auto mode`);
   // Root and managed-policy guard: the session's persisted choice stays as
   // requested; only the spawn args downgrade (see guardSpawnBypass).
   const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
@@ -3748,6 +3755,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // sessions.get(roomId), which is empty until the sessions.set above, so a
   // fresh !start / RPC start / recreateSession spawn would drop it.
   if (bypassDowngradeWarning) postBypassDowngradeWarning(roomId, bypassDowngradeWarning);
+  else if (persistedBypassIgnored) postBypassDowngradeWarning(roomId, PERSISTED_BYPASS_IGNORED_WARNING);
   postSkippedExtrasNotice(roomId, printMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
   if (interactiveSpawnError) reportInteractiveFallback(session, interactiveSpawnError, persistedMode);
@@ -9012,9 +9020,12 @@ async function handleCommand(roomId, text, sendReply) {
         ...(selectedAgent === AGENT_CLAUDE
           ? { interactive: resumeState.interactiveMode }
           : {}),
-        // Same undefined-not-false rule as the /restart site above.
+        // Same undefined-not-false rule as the /restart site above. Read
+        // back from the sessions file, so it may only lower permissions
+        // (trustedPersistedBypass); a bypass above an auto box default
+        // falls to that default here.
         bypass: resumeBypass != null ? resumeBypass
-          : (typeof resumePersisted?.bypassMode === 'boolean' ? resumePersisted.bypassMode : undefined),
+          : trustedPersistedBypass(resumePersisted?.bypassMode, DEFAULT_BYPASS_MODE).bypass,
       });
       session.originRoomId = roomId;
       session.firstMessageCaptured = true; // don't re-rename on first message
@@ -13599,7 +13610,15 @@ const secretRequests = createSecretRequests({
   // in the 0700 SECRETS_DIR created at startup.
   writeSecretFile: (secretId, value) => {
     const filePath = path.join(SECRETS_DIR, `${secretId}.txt`);
-    fs.writeFileSync(filePath, value, { mode: 0o600 });
+    // Exclusive create: never through a file or symlink already at the name.
+    // One left by an earlier failed attempt at this request is removed first.
+    try {
+      fs.writeFileSync(filePath, value, { mode: 0o600, flag: 'wx' });
+    } catch (e) {
+      if (e?.code !== 'EEXIST') throw e;
+      fs.unlinkSync(filePath);
+      fs.writeFileSync(filePath, value, { mode: 0o600, flag: 'wx' });
+    }
     return filePath;
   },
   removeSecretFile: (filePath) => { fs.unlink(filePath, () => {}); },
@@ -13805,8 +13824,14 @@ function transferTargetsFor(roomId, fromConvoId) {
   }
   return out;
 }
+// One cap for room files both ways: the largest file sent and received.
+const TRANSFER_MAX_BYTES = (() => {
+  const n = Number(process.env.MATRON_TRANSFER_MAX_BYTES);
+  return Number.isSafeInteger(n) && n > 0 ? n : 10737418240;
+})();
 transferReceiver = createTransferReceiver({
   client: transferClient,
+  maxBytes: TRANSFER_MAX_BYTES,
   approvals: approvalPaths,
   accountLocked: () => accountLock.isLocked(),
   stateFile: TRANSFER_INBOX_FILE,
@@ -13826,10 +13851,6 @@ transferReceiver = createTransferReceiver({
     });
   },
 });
-const TRANSFER_MAX_BYTES = (() => {
-  const n = Number(process.env.MATRON_TRANSFER_MAX_BYTES);
-  return Number.isSafeInteger(n) && n > 0 ? n : 10737418240;
-})();
 const handleSendAttachment = createSendAttachmentHandler({
   sessions,
   publisher: journalPublisher,
@@ -14488,32 +14509,27 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
 
+  // Every route's body is capped (lib/api-body-limit.js); /show-file's
+  // refusal is audited like its other outcomes.
   let body = '';
-  let bodyBytes = 0;
   const decodeBody = utf8ChunkDecoder();
-  let showFileBodyTooLarge = false;
-  req.on('data', chunk => {
-    if (showFileBodyTooLarge) return;
-    bodyBytes += chunk.length;
-    if (url.pathname === '/show-file' && bodyBytes > 64 * 1024) {
-      showFileBodyTooLarge = true;
+  const bodyCap = createApiBodyCap({
+    req,
+    res,
+    limit: apiBodyLimit(url.pathname),
+    onTooLarge: () => {
       body = '';
-      auditShowFile({ result: 'request-too-large' });
-      // Connection: close tears the socket down after the 413 flushes, so the
-      // client sees the status. Do NOT req.destroy() here: destroying the socket
-      // can discard the just-written 413 before it's flushed, and the adapter
-      // then reports a generic "internal error" instead of "too large". Pause the
-      // request so we stop buffering the oversized body; the 'data'/'end'
-      // handlers are already guarded by showFileBodyTooLarge.
-      res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
-      res.end(JSON.stringify({ error: 'request body too large' }));
-      req.pause();
-      return;
-    }
+      if (url.pathname === '/show-file') auditShowFile({ result: 'request-too-large' });
+      else console.warn(`[api] ${url.pathname}: request body over ${apiBodyLimit(url.pathname)} bytes refused`);
+    },
+  });
+  if (!bodyCap.check()) return;
+  req.on('data', chunk => {
+    if (!bodyCap.accept(chunk)) return;
     body += decodeBody(chunk);
   });
   req.on('end', guardApiListener(res, async () => {
-    if (showFileBodyTooLarge) return;
+    if (bodyCap.tooLarge) return;
 
     if (url.pathname === '/show-file') {
       const { status, headers, body: resBody } = await processShowFile({
@@ -16737,10 +16753,13 @@ function publishRestartCarryOnCards() {
 }
 
 async function main() {
-  // Ensure secrets directory exists with restricted permissions
+  // Ensure secrets directory exists with restricted permissions, an
+  // existing one included.
   try {
-    await fs.promises.mkdir(SECRETS_DIR, { mode: 0o700, recursive: true });
-  } catch {}
+    await ensurePrivateDir(SECRETS_DIR);
+  } catch (e) {
+    console.warn(`[secrets] could not make ${SECRETS_DIR} private: ${e?.message ?? e}`);
+  }
 
   if (!JOURNAL_WS_URL || !_journalToken) {
     console.error('JOURNAL_WS_URL and a journal agent token (JOURNAL_TOKEN_FILE or JOURNAL_TOKEN) are required.');
