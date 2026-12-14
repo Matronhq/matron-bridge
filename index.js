@@ -266,6 +266,7 @@ import { createSelfRestartHandler } from './lib/self-restart.js';
 import { createSelfCompactHandler } from './lib/self-compact.js';
 import { createRecentFolders } from './lib/recent-folders.js';
 import { atomicWriteFileSync } from './lib/atomic-write.js';
+import { ensurePrivateDir } from './lib/private-dir.js';
 import { shouldAnnounceOnline, recordOnlineAnnounced } from './lib/announce-once.js';
 import { createInflightMarker } from './lib/inflight-marker.js';
 import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
@@ -13596,7 +13597,15 @@ const secretRequests = createSecretRequests({
   // in the 0700 SECRETS_DIR created at startup.
   writeSecretFile: (secretId, value) => {
     const filePath = path.join(SECRETS_DIR, `${secretId}.txt`);
-    fs.writeFileSync(filePath, value, { mode: 0o600 });
+    // Exclusive create: never through a file or symlink already at the name.
+    // One left by an earlier failed attempt at this request is removed first.
+    try {
+      fs.writeFileSync(filePath, value, { mode: 0o600, flag: 'wx' });
+    } catch (e) {
+      if (e?.code !== 'EEXIST') throw e;
+      fs.unlinkSync(filePath);
+      fs.writeFileSync(filePath, value, { mode: 0o600, flag: 'wx' });
+    }
     return filePath;
   },
   removeSecretFile: (filePath) => { fs.unlink(filePath, () => {}); },
@@ -16736,10 +16745,13 @@ function publishRestartCarryOnCards() {
 }
 
 async function main() {
-  // Ensure secrets directory exists with restricted permissions
+  // Ensure secrets directory exists with restricted permissions, an
+  // existing one included.
   try {
-    await fs.promises.mkdir(SECRETS_DIR, { mode: 0o700, recursive: true });
-  } catch {}
+    await ensurePrivateDir(SECRETS_DIR);
+  } catch (e) {
+    console.warn(`[secrets] could not make ${SECRETS_DIR} private: ${e?.message ?? e}`);
+  }
 
   if (!JOURNAL_WS_URL || !_journalToken) {
     console.error('JOURNAL_WS_URL and a journal agent token (JOURNAL_TOKEN_FILE or JOURNAL_TOKEN) are required.');
