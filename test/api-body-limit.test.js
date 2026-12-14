@@ -1,5 +1,6 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'node:http';
+import { EventEmitter } from 'node:events';
 import {
   apiBodyLimit, createApiBodyCap,
   API_BODY_MAX_BYTES, SHOW_FILE_BODY_MAX_BYTES, SECRET_BODY_MAX_BYTES, TOOL_INPUT_BODY_MAX_BYTES,
@@ -56,29 +57,6 @@ async function serve(limit, onTooLarge = () => {}) {
   return `http://127.0.0.1:${server.address().port}/route`;
 }
 
-// Streams the body in chunks with no Content-Length, so the cap has to
-// count bytes as they arrive.
-function postChunked(url, total, chunkSize = 16 * 1024) {
-  return new Promise((resolve, reject) => {
-    const req = http.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' } }, (res) => {
-      let data = '';
-      res.on('data', (c) => { data += c; });
-      res.on('end', () => resolve({ status: res.statusCode, body: data }));
-    });
-    req.on('error', reject);
-    let sent = 0;
-    const pump = () => {
-      while (sent < total) {
-        const n = Math.min(chunkSize, total - sent);
-        sent += n;
-        if (!req.write(Buffer.alloc(n, 'a'))) { req.once('drain', pump); return; }
-      }
-      req.end();
-    };
-    pump();
-  });
-}
-
 describe('createApiBodyCap', () => {
   it('passes a body within the limit', async () => {
     const url = await serve(1024);
@@ -96,13 +74,28 @@ describe('createApiBodyCap', () => {
     expect(refused).toBe(1);
   });
 
-  it('answers 413 to a streamed body once it passes the limit', async () => {
+  it('answers 413 to a streamed body once it passes the limit, and stops reading', () => {
+    // A stand-in request and response: a real socket that closes after the
+    // 413 races the client's own writes, which some platforms report as a
+    // write error rather than the status.
+    const req = new EventEmitter();
+    req.headers = {};
+    req.pause = vi.fn();
+    const res = { headersSent: false, writeHead: vi.fn(function () { this.headersSent = true; }), end: vi.fn() };
     let refused = 0;
-    const url = await serve(64 * 1024, () => { refused += 1; });
-    const res = await postChunked(url, 256 * 1024);
-    expect(res.status).toBe(413);
-    expect(JSON.parse(res.body)).toEqual({ error: 'request body too large' });
+    const cap = createApiBodyCap({ req, res, limit: 64 * 1024, onTooLarge: () => { refused += 1; } });
+    expect(cap.check()).toBe(true);
+    const chunk = Buffer.alloc(16 * 1024);
+    const accepted = [];
+    for (let i = 0; i < 8; i++) accepted.push(cap.accept(chunk));
+    // 4 chunks fill the 64 KB exactly; the fifth passes it.
+    expect(accepted).toEqual([true, true, true, true, false, false, false, false]);
+    expect(cap.tooLarge).toBe(true);
     expect(refused).toBe(1);
+    expect(res.writeHead).toHaveBeenCalledTimes(1);
+    expect(res.writeHead).toHaveBeenCalledWith(413, { 'Content-Type': 'application/json', Connection: 'close' });
+    expect(res.end).toHaveBeenCalledWith(JSON.stringify({ error: 'request body too large' }));
+    expect(req.pause).toHaveBeenCalled();
   });
 });
 
