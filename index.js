@@ -14310,8 +14310,9 @@ const apiServer = createServer(async (req, res) => {
   }
 
   // GET /sensitive/:id — Viewer retrieves sensitive data (one-time view)
-  if (req.method === 'GET' && url.pathname.startsWith('/sensitive/')) {
-    const sensitiveId = url.pathname.split('/')[2];
+  const sensitiveMatch = req.method === 'GET' ? url.pathname.match(/^\/sensitive\/([^/]+)$/) : null;
+  if (sensitiveMatch) {
+    const sensitiveId = sensitiveMatch[1];
     const s = pendingSensitiveData.get(sensitiveId);
     if (!s) {
       res.writeHead(404);
