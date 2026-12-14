@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import path from 'path';
@@ -73,6 +74,16 @@ const SECRET = process.env.HMAC_SECRET;
 
 const app = express();
 app.set('trust proxy', resolveTrustProxy());
+const BASE_CSP = ["default-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"];
+app.use((req, res, next) => {
+  res.set({
+    'Content-Security-Policy': BASE_CSP.join('; '),
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+  });
+  next();
+});
+
 // App-wide urlencoded parsing keeps body-parser's 100 KB default — /sensitive
 // /reveal accepts urlencoded bodies too, and nothing about a secure-input form
 // should widen ITS ceiling. Only POST /secret gets the bigger parser, mounted
@@ -134,8 +145,49 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+// Security headers. Every response gets a deny-all Content-Security-Policy,
+// nosniff and a framing ban by default (an error string sent by res.send is
+// text/html too). A page this server renders then replaces the policy with
+// one naming exactly what that page loads, via pageSecurity(), and gets a
+// fresh nonce for its own inline <style> and <script>. /page sets its own
+// headers (PAGE_HEADERS in lib/file-link-guard.js) over these. The defaults
+// themselves are set first thing, near the top of the file.
+
+// Sets the policy for one rendered page and returns the nonce its inline
+// <style> and <script> elements carry. `scripts` and `styles` are extra
+// sources (exact URLs); `connect` allows fetch() to this origin; `form`
+// allows a form to post to this origin.
+function pageSecurity(res, { scripts = null, styles = [], connect = false, form = false } = {}) {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const csp = [
+    "default-src 'none'",
+    ['style-src', `'nonce-${nonce}'`, ...styles].join(' '),
+    scripts && ['script-src', `'nonce-${nonce}'`, ...scripts].join(' '),
+    connect && "connect-src 'self'",
+    "base-uri 'none'",
+    `form-action ${form ? "'self'" : "'none'"}`,
+    "frame-ancestors 'none'",
+  ].filter(Boolean).join('; ');
+  res.set('Content-Security-Policy', csp);
+  return nonce;
+}
+
+// Pinned with Subresource Integrity: a changed file on the CDN is refused
+// rather than run on a page that shows a token-gated file.
+const HLJS_SCRIPT = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js';
+const HLJS_SCRIPT_SRI = 'sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp';
+const HLJS_STYLE = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css';
+const HLJS_STYLE_SRI = 'sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH';
+
+// A plain message page (errors on the secret form), styled under the page's
+// own nonce: an inline style attribute would need 'unsafe-inline'.
+function renderMessagePage(res, title, message) {
+  const nonce = pageSecurity(res);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style nonce="${nonce}">body{background:#0d1117;color:#e6edf3;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;}</style></head><body><div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p></div></body></html>`;
+}
+
 // Syntax highlighting via highlight.js CDN
-function renderHtml(filename, content) {
+function renderHtml(filename, content, nonce) {
   const escaped = escapeHtml(content);
 
   // Only [A-Za-z0-9_-] extensions make sense as a highlight.js language
@@ -150,8 +202,8 @@ function renderHtml(filename, content) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${safeFilename}</title>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
-  <style>
+  <link rel="stylesheet" href="${HLJS_STYLE}" integrity="${HLJS_STYLE_SRI}" crossorigin="anonymous">
+  <style nonce="${nonce}">
     body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
     .header { padding: 12px 20px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 14px; }
     .filename { font-weight: 600; }
@@ -162,8 +214,8 @@ function renderHtml(filename, content) {
 <body>
   <div class="header"><span class="filename">${safeFilename}</span></div>
   <pre><code class="${langClass}">${escaped}</code></pre>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  <script>hljs.highlightAll();</script>
+  <script src="${HLJS_SCRIPT}" integrity="${HLJS_SCRIPT_SRI}" crossorigin="anonymous" nonce="${nonce}"></script>
+  <script nonce="${nonce}">hljs.highlightAll();</script>
 </body>
 </html>`;
 }
@@ -181,7 +233,7 @@ function renderHtml(filename, content) {
 // the bridge byte-for-byte — the CRLF→LF conversion happens once, on the
 // bridge's submit path (lib/secret-requests.js normalizeLineEndings), so every
 // client of that API writes the same bytes. The form says so below.
-function renderSecretForm(label, token, multiline = false, context = '', convoId = null) {
+function renderSecretForm(nonce, label, token, multiline = false, context = '', convoId = null) {
   const origin = secretConversationUrl(convoId);
   const field = multiline
     ? '<textarea name="value" rows="12" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Paste value here..." autofocus required></textarea>'
@@ -192,7 +244,7 @@ function renderSecretForm(label, token, multiline = false, context = '', convoId
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Enter Secret</title>
-  <style>
+  <style nonce="${nonce}">
     body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
     .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 32px; max-width: 544px; width: 100%; box-sizing: border-box; margin: 16px; }
     .card.wide { max-width: 760px; }
@@ -231,14 +283,14 @@ function renderSecretForm(label, token, multiline = false, context = '', convoId
 </html>`;
 }
 
-function renderSecretSuccess() {
+function renderSecretSuccess(nonce) {
   return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Secret Submitted</title>
-  <style>
+  <style nonce="${nonce}">
     body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
     .card { text-align: center; padding: 40px; }
     h2 { color: #3fb950; }
@@ -281,7 +333,7 @@ export function sensitiveFilename(label, filename) {
 // the view ("already been viewed" before the user ever saw it). The secret
 // only moves on POST /sensitive/reveal, which nothing automated sends —
 // mode 'view' shows it in-page, mode 'download' saves it straight to a file.
-function renderSensitiveShell(label, token, mode, oneTime = true) {
+function renderSensitiveShell(nonce, label, token, mode, oneTime = true) {
   const labelEscaped = escapeHtml(label);
   const tokenJson = scriptJsonString(token);
   const modeJson = scriptJsonString(mode);
@@ -298,7 +350,7 @@ function renderSensitiveShell(label, token, mode, oneTime = true) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${labelEscaped}</title>
-  <style>
+  <style nonce="${nonce}">
     body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; }
     .header { padding: 20px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; margin-bottom: 20px; }
     .label { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
@@ -325,7 +377,7 @@ function renderSensitiveShell(label, token, mode, oneTime = true) {
   <div class="content" id="box">
     <button id="go"></button>
   </div>
-  <script>
+  <script nonce="${nonce}">
     const TOKEN = ${tokenJson};
     const MODE = ${modeJson};
     const box = document.getElementById('box');
@@ -418,7 +470,8 @@ app.get('/view', viewLimiter, viewReadLimiter, async (req, res) => {
     // rejection — denied, missing, oversize — is a uniform 404 so the
     // response leaks nothing about why.
     const { content, realPath } = await validateAndOpen(data.path, scopeFromToken(data));
-    res.type('html').send(renderHtml(path.basename(realPath), content.toString('utf-8')));
+    const nonce = pageSecurity(res, { scripts: [HLJS_SCRIPT], styles: [HLJS_STYLE] });
+    res.type('html').send(renderHtml(path.basename(realPath), content.toString('utf-8'), nonce));
   } catch (err) {
     if (!(err instanceof FileLinkDenied)) console.error('Error reading file:', err);
     res.status(404).send('File not found');
@@ -558,7 +611,7 @@ app.get('/secret', secretReadLimiter, async (req, res) => {
       expires_at: Number.isFinite(data.exp) ? data.exp * 1000 : null,
     });
   }
-  res.type('html').send(renderSecretForm(data.label, token, data.multiline === true, data.context, data.convoId));
+  res.type('html').send(renderSecretForm(pageSecurity(res, { form: true }), data.label, token, data.multiline === true, data.context, data.convoId));
 });
 
 // The secure-input POST's own failure budget and its own parser. A secret
@@ -608,13 +661,10 @@ app.post('/secret', secretFormParser, secretJsonParser, secretLimiter, async (re
 
     if (!resp.ok) {
       const err = await resp.text();
-      const safeErr = err.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-      return res.status(resp.status).type('html').send(
-        `<!DOCTYPE html><html><body style="background:#0d1117;color:#e6edf3;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;"><div><h2>Submission failed</h2><p>${safeErr}</p></div></body></html>`
-      );
+      return res.status(resp.status).type('html').send(renderMessagePage(res, 'Submission failed', err));
     }
 
-    res.type('html').send(renderSecretSuccess());
+    res.type('html').send(renderSecretSuccess(pageSecurity(res)));
   } catch (err) {
     console.error('Secret submit proxy error:', err?.message ?? err);
     if (json) return secretJsonError(res, 502, 'unreachable', 'Failed to reach bridge API');
@@ -631,9 +681,8 @@ app.use((err, req, res, next) => {
   if (err && (err.type === 'entity.too.large' || err.status === 413)) {
     console.warn('[viewer] secret submission rejected: body too large');
     if (wantsJson(req)) return secretJsonError(res, 413, 'too_large', 'That value is bigger than the bridge accepts');
-    return res.status(413).type('html').send(
-      '<!DOCTYPE html><html><body style="background:#0d1117;color:#e6edf3;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;"><div><h2>Too large</h2><p>That value is bigger than this form accepts. Go back and submit a smaller one, or hand the agent a file path instead.</p></div></body></html>'
-    );
+    return res.status(413).type('html').send(renderMessagePage(res, 'Too large',
+      'That value is bigger than this form accepts. Go back and submit a smaller one, or hand the agent a file path instead.'));
   }
   // Malformed JSON. Node's parse error quotes the start of the body, and the
   // body is the secret, so this must never reach Express's default handler
@@ -674,12 +723,12 @@ app.get('/sensitive', downloadLimiter, (req, res) => {
       expires_at: Number.isFinite(data.exp) ? data.exp * 1000 : null,
     });
   }
-  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(data.label));
-  res.type('html').send(renderSensitiveShell(data.label, token, 'view', data.ot !== false));
+  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(pageSecurity(res), data.label));
+  res.type('html').send(renderSensitiveShell(pageSecurity(res, { scripts: [], connect: true }), data.label, token, 'view', data.ot !== false));
 });
 
 // A Face ID share in a browser: there is nothing to press here.
-function renderAppOnlyPage(label) {
+function renderAppOnlyPage(nonce, label) {
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -687,7 +736,7 @@ function renderAppOnlyPage(label) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>Open in the Matron app</title>
-  <style>
+  <style nonce="${nonce}">
     body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
     .box { max-width: 420px; padding: 24px; }
     h2 { margin-top: 0; }
@@ -716,8 +765,8 @@ app.get('/sensitive-download', downloadLimiter, (req, res) => {
     return res.status(403).send('Invalid or expired token');
   }
 
-  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(data.label));
-  res.type('html').send(renderSensitiveShell(data.label, token, 'download', data.ot !== false));
+  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(pageSecurity(res), data.label));
+  res.type('html').send(renderSensitiveShell(pageSecurity(res, { scripts: [], connect: true }), data.label, token, 'download', data.ot !== false));
 });
 
 // Own failure budget, apart from the shell GETs'.
