@@ -229,6 +229,39 @@ gatedDescribe('start extras the approval does not cover', () => {
     expect(warn.mock.calls.map((c) => c[0]).join('\n')).toMatch(/does not cover model, effort, browser, mission_num/);
   });
 
+  it('a dropped model gets the same model fallback as a start that named none', async () => {
+    for (const startModelFallback of [() => ({ model: 'opus', reason: 'fable limit' }), async () => ({ model: 'opus', reason: 'fable limit' })]) {
+      const fallback = vi.fn(startModelFallback);
+      const { handler, responses, startSession } = rpc(gated(), { startModelFallback: fallback });
+      handler(spawnReq({ model: 'sonnet', approval: sign({ type: 'consent', subject: spawnSubject() }) }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(fallback).toHaveBeenCalledTimes(1);
+      expect(responses[0]).toMatchObject({ ok: true, result: { model: 'opus', model_reason: 'fable limit' } });
+      expect(startSession.mock.calls[0][0].model).toBe('opus');
+    }
+  });
+
+  it('a covered model is a pick, so the fallback is not asked', () => {
+    const fallback = vi.fn(() => ({ model: 'opus', reason: 'fable limit' }));
+    const { handler, responses, startSession } = rpc(gated(), { startModelFallback: fallback });
+    const approval = sign({ type: 'consent', subject: spawnSubject({ params_sha256: startParamsSha256({ model: 'sonnet' }) }) });
+    handler(spawnReq({ model: 'sonnet', approval }));
+    expect(fallback).not.toHaveBeenCalled();
+    expect(responses[0].ok).toBe(true);
+    expect(startSession.mock.calls[0][0].model).not.toBe('opus');
+  });
+
+  it('working out the drops spends nothing: a refused start leaves the statement usable', () => {
+    const paths = gated();
+    const approval = sign({ type: 'consent', subject: spawnSubject() });
+    expect(paths.startDrops(spawnReq({ model: 'sonnet', room_id: 'r', approval }), { unsigned: ['model', 'room_id', 'effort'] })).toEqual(['model', 'effort']);
+    expect(paths.startDrops(spawnReq({ approval: sign({ type: 'consent', subject: spawnSubject({ params_sha256: 'x' }) }) }), { unsigned: ['model'] })).toEqual([]);
+    expect(ungated().startDrops(spawnReq({ model: 'sonnet' }), { unsigned: ['model'] })).toEqual([]);
+    const { handler, responses } = rpc(paths);
+    handler(spawnReq({ approval }));
+    expect(responses[0].ok).toBe(true);
+  });
+
   it('a statement whose subject carries params_sha256 covers them, and they all apply', async () => {
     const joinMission = vi.fn(async () => ({ status: 200 }));
     const { handler, responses, startSession } = rpc(gated(), { ...linked, joinMission, codexAvailable: () => true });
