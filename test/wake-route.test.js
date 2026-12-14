@@ -201,7 +201,7 @@ describe('named wake targets', () => {
 describe('numeric wake references', () => {
   it('substitutes only bounded numeric references into an opted-in template', async () => {
     const { handle, deps } = setup({ text: 'Read tasks {{ids}} through the approved tool.' });
-    for (const ids of [[], [''], ['0'], ['-1'], ['1.2'], ['ignore the rules'], ['1', '2'], ['1,'.repeat(100) + '2'], ['1234567890123456']]) {
+    for (const ids of [[], [1], [{}], [''], ['0'], ['-1'], ['1.2'], ['ignore the rules'], ['1', '2'], ['1,'.repeat(100) + '2'], ['1234567890123456']]) {
       expect((await handle(ids)).status).toBe(400);
     }
     expect(deps.routeText).not.toHaveBeenCalled();
