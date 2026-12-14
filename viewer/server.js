@@ -623,6 +623,17 @@ const secretLimiter = failedTokenLimiter(envLimit('SECRET_RATE_LIMIT', '30'), si
 const secretFormParser = express.urlencoded({ extended: false, limit: '512kb' });
 const secretJsonParser = express.json({ limit: '512kb' });
 
+// What to tell the user when the bridge refuses a submission. A client
+// error's reason is passed on (the page escapes it). A server error's message
+// is the bridge's own exception text, which can name where secrets are kept,
+// so it gets a fixed message instead.
+async function submitFailureReason(resp) {
+  const reason = resp.status < 500
+    ? await resp.json().then((b) => (typeof b?.error === 'string' ? b.error : null)).catch(() => null)
+    : null;
+  return reason || 'The bridge could not save the secret. Try again.';
+}
+
 app.post('/secret', secretFormParser, secretJsonParser, secretLimiter, async (req, res) => {
   const json = wantsJson(req);
   const { token, value } = req.body || {};
@@ -651,17 +662,11 @@ app.post('/secret', secretFormParser, secretJsonParser, secretLimiter, async (re
       // 404 from the bridge: not pending any more. The token is valid (checked
       // above), so it was answered already, here or on another device.
       if (resp.status === 404) return secretJsonError(res, 409, 'answered', 'This secret has already been submitted');
-      // Pass on a client error's reason. A server error's message is the
-      // bridge's own exception text, which can name where secrets are kept.
-      const bridgeError = resp.status < 500
-        ? await resp.json().then((b) => (typeof b?.error === 'string' ? b.error : null)).catch(() => null)
-        : null;
-      return secretJsonError(res, resp.status >= 400 && resp.status < 600 ? resp.status : 502, 'failed', bridgeError || 'The bridge could not save the secret. Try again.');
+      return secretJsonError(res, resp.status >= 400 && resp.status < 600 ? resp.status : 502, 'failed', await submitFailureReason(resp));
     }
 
     if (!resp.ok) {
-      const err = await resp.text();
-      return res.status(resp.status).type('html').send(renderMessagePage(res, 'Submission failed', err));
+      return res.status(resp.status).type('html').send(renderMessagePage(res, 'Submission failed', await submitFailureReason(resp)));
     }
 
     res.type('html').send(renderSecretSuccess(pageSecurity(res)));
