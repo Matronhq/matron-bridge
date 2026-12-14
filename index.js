@@ -13802,8 +13802,14 @@ function transferTargetsFor(roomId, fromConvoId) {
   }
   return out;
 }
+// One cap for room files both ways: the largest file sent and received.
+const TRANSFER_MAX_BYTES = (() => {
+  const n = Number(process.env.MATRON_TRANSFER_MAX_BYTES);
+  return Number.isSafeInteger(n) && n > 0 ? n : 10737418240;
+})();
 transferReceiver = createTransferReceiver({
   client: transferClient,
+  maxBytes: TRANSFER_MAX_BYTES,
   approvals: approvalPaths,
   accountLocked: () => accountLock.isLocked(),
   stateFile: TRANSFER_INBOX_FILE,
@@ -13823,10 +13829,6 @@ transferReceiver = createTransferReceiver({
     });
   },
 });
-const TRANSFER_MAX_BYTES = (() => {
-  const n = Number(process.env.MATRON_TRANSFER_MAX_BYTES);
-  return Number.isSafeInteger(n) && n > 0 ? n : 10737418240;
-})();
 const handleSendAttachment = createSendAttachmentHandler({
   sessions,
   publisher: journalPublisher,
