@@ -62,7 +62,7 @@ async function checkPage(res) {
   expect(nonceSource).toBeTruthy();
   const nonce = nonceSource.slice("'nonce-".length, -1);
   const html = await res.text();
-  const tags = html.match(/<(script|style)\b[^>]*>/g) || [];
+  const tags = html.match(/<(script|style)\b[^>]*>/gi) || [];
   expect(tags.length).toBeGreaterThan(0);
   for (const tag of tags) expect(tag).toContain(`nonce="${nonce}"`);
   expect(html).not.toMatch(/\sstyle="/);
@@ -84,8 +84,10 @@ describe('viewer security headers', () => {
     expect(csp.get('style-src')).toEqual([`'nonce-${nonce}'`, style]);
     expect(csp.get('form-action')).toEqual(["'none'"]);
     expect(csp.has('connect-src')).toBe(false);
-    expect(html).toMatch(new RegExp(`<script src="${script}" integrity="sha384-[A-Za-z0-9+/=]{64}" crossorigin="anonymous"`));
-    expect(html).toMatch(new RegExp(`<link rel="stylesheet" href="${style}" integrity="sha384-[A-Za-z0-9+/=]{64}" crossorigin="anonymous">`));
+    const scriptTag = html.match(/<script src="([^"]+)" integrity="(sha384-[A-Za-z0-9+/=]{64})" crossorigin="anonymous"/);
+    expect(scriptTag?.[1]).toBe(script);
+    const styleTag = html.match(/<link rel="stylesheet" href="([^"]+)" integrity="(sha384-[A-Za-z0-9+/=]{64})" crossorigin="anonymous">/);
+    expect(styleTag?.[1]).toBe(style);
   });
 
   it('a fresh nonce on every response', async () => {
