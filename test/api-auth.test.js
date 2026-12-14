@@ -60,6 +60,8 @@ describe('apiAuthRefusal', () => {
     }
     expect(isViewerOnlyRoute('POST', '/interrupt')).toBe(false);
     expect(isViewerOnlyRoute('POST', '/secret')).toBe(false);
+    expect(isViewerOnlyRoute('POST', '/sensitive/abc/reveal')).toBe(true);
+    expect(isViewerOnlyRoute('POST', '/share-sensitive')).toBe(false);
   });
   it('lets the viewer in only on its own routes', () => {
     const v = { kind: 'viewer' };
@@ -67,6 +69,8 @@ describe('apiAuthRefusal', () => {
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/secret/abc/submit' })).toBe(null);
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/secret/abc/state' })).toBe(null);
     expect(isViewerRoute('POST', '/secret/abc/other')).toBe(false);
+    expect(isViewerRoute('POST', '/sensitive/abc/reveal')).toBe(true);
+    expect(isViewerRoute('POST', '/sensitive/abc/other')).toBe(false);
     expect(apiAuthRefusal({ caller: v, method: 'GET', pathname: '/sensitive/abc' })).toBe(null);
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/send', namedRoomId: 'room-a' }).status).toBe(403);
     expect(isViewerRoute('GET', '/interrupt')).toBe(false);
