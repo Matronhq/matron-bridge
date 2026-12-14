@@ -28,6 +28,8 @@ const BOOT_DOTENV = dotenv.config({ processEnv: {}, override: true }).parsed || 
 export const BOOT_DOTENV_KEYS = Object.keys(BOOT_DOTENV);
 export const BOOT_DOTENV_PRIOR = serviceOverrides(BOOT_DOTENV, process.env);
 Object.assign(process.env, BOOT_DOTENV);
+// Child processes get the .env keys only by allowlist (lib/journal-cred-scope.js).
+setBridgeConfigKeys(BOOT_DOTENV_KEYS);
 if (PREFLIGHT_MODE === 'gate') {
   // dotenv silently skips a line it cannot parse, and so does startup, so this
   // only warns, naming the line number and never echoing content. It uses
@@ -342,7 +344,7 @@ import { CodexExecSession, contentBlocksToCodexPrompt, normalizeCodexSandbox, no
 import { CodexAppServerSession, codexInput } from './lib/codex-app-session.js';
 import { codexForeignEnabled, codexForeignStaticBlock, createGuest } from './lib/codex-foreign-gate.js';
 import { wireCodexAppSession } from './lib/codex-app-wiring.js';
-import { stripJournalCreds } from './lib/journal-cred-scope.js';
+import { stripJournalCreds, setBridgeConfigKeys } from './lib/journal-cred-scope.js';
 import { buildClaudeSpawnEnv, buildCodexSpawnEnv, readClaudeVersion } from './lib/spawn-env.js';
 import { createJournalReadProxy } from './lib/journal-read-proxy.js';
 import { loopbackRefusal } from './lib/loopback-guard.js';
