@@ -186,6 +186,8 @@ describe('named wake targets', () => {
     ['/wake', ''],
     ['/wake/chat', 'chat'],
     ['/wake/chat-2', 'chat-2'],
+    ['/wake/tasks/references', 'tasks'],
+    ['/wake/tasks/other', null],
     ['/wake/', null],
     ['/wake/Chat', null],
     ['/wake/chat/x', null],
