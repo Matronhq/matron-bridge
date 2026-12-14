@@ -5675,8 +5675,13 @@ function handleClaudeEvent(session, event) {
   // notification, a scheduled wakeup). What prompted it is unknown, so it is
   // counted as `other` (lib/turn-cause.js) — and a message sent while it runs
   // merges into it instead of beginning a fresh, cleaner-looking turn. The
-  // result event (or onTurnEnd) ends it like any other.
-  if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event')) {
+  // result event (or onTurnEnd) ends it like any other. The CLI opens such a
+  // turn with system/init well before its first output, so the turn starts
+  // there: a message another person sends in that gap must wait for the
+  // turn's result rather than be written under it (the CLI queues it as the
+  // next turn, and the result would end the foreign turn before it runs).
+  if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event'
+    || (event.type === 'system' && event.subtype === 'init'))) {
     beginTurn(session, [plainCause('other')]);
   }
 
