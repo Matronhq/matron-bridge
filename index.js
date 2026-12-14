@@ -342,7 +342,7 @@ import { CodexExecSession, contentBlocksToCodexPrompt, normalizeCodexSandbox, no
 import { CodexAppServerSession, codexInput } from './lib/codex-app-session.js';
 import { codexForeignEnabled, codexForeignStaticBlock, createGuest } from './lib/codex-foreign-gate.js';
 import { wireCodexAppSession } from './lib/codex-app-wiring.js';
-import { stripJournalCreds } from './lib/journal-cred-scope.js';
+import { stripJournalCreds, setBridgeConfigKeys } from './lib/journal-cred-scope.js';
 import { buildClaudeSpawnEnv, buildCodexSpawnEnv, readClaudeVersion } from './lib/spawn-env.js';
 import { createJournalReadProxy } from './lib/journal-read-proxy.js';
 import { loopbackRefusal } from './lib/loopback-guard.js';
@@ -359,6 +359,9 @@ import { createCodexAccountReader, codexSessionOptions } from './lib/codex-accou
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
+
+// Child processes get the .env keys only by allowlist (lib/journal-cred-scope.js).
+setBridgeConfigKeys(BOOT_DOTENV_KEYS);
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
 const DEFAULT_BRIDGE_CODEX_MD_PATH = path.join(__dirname, 'BRIDGE_CODEX.md');
