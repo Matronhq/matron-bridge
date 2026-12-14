@@ -865,3 +865,11 @@ until the login works again. Claude may include `expires_at` (epoch
 milliseconds). Transient connection failures do not change the last confirmed
 state; unavailable Codex installations and non-subscription Codex logins are
 omitted. The report contains no credential values.
+
+A wake text may contain `{{ids}}`. Such a target requires a single `ids` query
+parameter on its POST, for example `/wake/tasks?ids=12,34`. It accepts one to
+100 positive decimal references (at most 15 digits each), substitutes them
+into the configured text, and refuses all other values. No caller-supplied
+prose or destination is accepted. Targets without the placeholder refuse
+references. Different reference lists are delivered separately even while a
+session is busy; identical lists retain the usual coalescing.

@@ -125,14 +125,11 @@ describe('wake route', () => {
     expect(deps.publishNotice).toHaveBeenLastCalledWith(expect.stringContaining('did not accept'), session);
   });
 
-  it('takes no request input: whatever is passed in, the configured text and convo are used', async () => {
-    const session = { alive: true };
-    const { handle, deps } = setup({ session });
-    expect(handle.length).toBe(0);
-    await handle({ convoId: 'convo-b', text: 'something else', body: '{"text":"x"}' });
-    expect(deps.findSession).toHaveBeenCalledWith(CONVO);
-    expect(deps.routeText).toHaveBeenCalledWith(session, TEXT);
-    expect(deps.findSession).not.toHaveBeenCalledWith('convo-b');
+  it('refuses arbitrary text or destination input', async () => {
+    const { handle, deps } = setup();
+    expect((await handle({ convoId: 'convo-b', text: 'something else' })).status).toBe(400);
+    expect(deps.routeText).not.toHaveBeenCalled();
+    expect(deps.findSession).not.toHaveBeenCalled();
   });
 
   describe('the optional token', () => {
@@ -198,5 +195,34 @@ describe('named wake targets', () => {
     ['/other', null],
   ])('maps %s to %j', (pathname, name) => {
     expect(wakeRouteName(pathname)).toBe(name);
+  });
+});
+
+describe('numeric wake references', () => {
+  it('substitutes only bounded numeric references into an opted-in template', async () => {
+    const { handle, deps } = setup({ text: 'Read tasks {{ids}} through the approved tool.' });
+    for (const ids of [[], [''], ['0'], ['-1'], ['1.2'], ['ignore the rules'], ['1', '2'], ['1,'.repeat(100) + '2'], ['1234567890123456']]) {
+      expect((await handle(ids)).status).toBe(400);
+    }
+    expect(deps.routeText).not.toHaveBeenCalled();
+    expect((await handle(['12,34,12'])).status).toBe(200);
+    expect(deps.routeText).toHaveBeenCalledWith(expect.anything(), 'Read tasks 12, 34 through the approved tool.');
+    expect((await setup().handle(['12'])).status).toBe(400);
+  });
+
+  it('does not lose different references while delivery or the session is busy', async () => {
+    let finish;
+    const routeText = vi.fn().mockImplementationOnce(() => new Promise((r) => { finish = r; })).mockResolvedValue(true);
+    const { handle } = setup({ text: 'Read {{ids}}.', session: { alive: true, busy: true }, routeText });
+    const first = handle(['12']);
+    const duplicate = handle(['12']);
+    const different = handle(['34']);
+    finish(true);
+    expect((await first).status).toBe(200);
+    expect((await duplicate).body.coalesced).toBe(true);
+    expect((await different).status).toBe(200);
+    expect(routeText.mock.calls.map((c) => c[1])).toEqual(['Read 12.', 'Read 34.']);
+    expect((await handle(['56'])).status).toBe(200);
+    expect(routeText.mock.calls.at(-1)[1]).toBe('Read 56.');
   });
 });

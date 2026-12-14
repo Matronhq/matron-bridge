@@ -14370,7 +14370,7 @@ const apiServer = createServer(async (req, res) => {
     }
     let result;
     try {
-      result = await handleWake();
+      result = await handleWake(url.searchParams.getAll('ids'));
     } catch (e) {
       console.warn(`[wake] delivery failed: ${e.message}`);
       result = { status: 500, body: { error: 'wake delivery failed' } };
