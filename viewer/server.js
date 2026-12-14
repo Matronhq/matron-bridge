@@ -22,27 +22,50 @@ export function resolveViewerPort(env = process.env, warn = console.warn) {
   return 9803;
 }
 
-// Express's `trust proxy`, from MATRON_VIEWER_TRUST_PROXY. Off by default: the
-// client address is then the socket's, and an X-Forwarded-For header cannot
-// change it. Behind a tunnel or reverse proxy that would make every visitor
-// the proxy's address and every rate limit one shared budget, so a proxied
-// deployment names the proxy it trusts: `loopback` for a tunnel daemon or
-// proxy on this host (cloudflared, nginx), a hop count, or a comma-separated
-// list of addresses or subnets. The rate limiters key on req.ip, which is
-// then the client address the trusted proxy forwarded. There is deliberately
-// no "trust everything" value: Express's `true` takes the left-most
-// X-Forwarded-For entry, which the client writes, so anyone could pick their
-// own address and step round the limits. `on`/`true`/`yes` therefore leave
-// trust proxy off and say so.
+// Express's `trust proxy`, from MATRON_VIEWER_TRUST_PROXY. Behind a tunnel or
+// reverse proxy every visitor arrives as the proxy's address, so the rate
+// limits would be one shared budget; a proxied deployment therefore names the
+// proxy it trusts: `loopback` for a tunnel daemon or proxy on this host
+// (cloudflared, nginx), a hop count, or a comma-separated list of addresses or
+// subnets. The rate limiters key on req.ip, which is then the client address
+// the trusted proxy forwarded. There is deliberately no "trust everything"
+// value: Express's `true` takes the left-most X-Forwarded-For entry, which the
+// client writes, so anyone could pick their own address and step round the
+// limits. `on`/`true`/`yes` therefore leave trust proxy off and say so.
+//
+// Unset, the default follows the viewer's own public URL. The viewer listens
+// on 127.0.0.1 only, so when VIEWER_BASE_URL (or VIEWER_PAGE_BASE_URL) is a
+// public https URL, whatever publishes it reaches the viewer over loopback:
+// a tunnel daemon or reverse proxy on this host. The default is then
+// `loopback`. Without such a URL nothing is published and trust proxy stays
+// off, so X-Forwarded-For is ignored. There is no other signal for "a tunnel
+// is configured": provisioning the tunnel is outside this repository. An
+// explicit `off` always wins. If the proxy in front does not set
+// X-Forwarded-For, a client could pick its own rate-limit key, which costs
+// little: the limits that guard token checks count only failed checks, and a
+// signed token cannot be guessed anyway.
 export function resolveTrustProxy(env = process.env, warn = console.warn) {
   const raw = String(env.MATRON_VIEWER_TRUST_PROXY ?? '').trim();
-  if (['', 'off', 'false', 'no', '0'].includes(raw.toLowerCase())) return false;
+  if (raw === '') return hasPublicBaseUrl(env) ? 'loopback' : false;
+  if (['off', 'false', 'no', '0'].includes(raw.toLowerCase())) return false;
   if (/^\d+$/.test(raw)) return Number(raw);
   if (['on', 'true', 'yes'].includes(raw.toLowerCase())) {
     warn(`[viewer] MATRON_VIEWER_TRUST_PROXY=${raw} would trust any client's X-Forwarded-For; ignoring it. Use loopback, a hop count or the proxy's addresses.`);
     return false;
   }
   return raw;
+}
+
+// An https URL on a host other than this machine's own names.
+function hasPublicBaseUrl(env) {
+  return [env.VIEWER_BASE_URL, env.VIEWER_PAGE_BASE_URL].some((value) => {
+    let url;
+    try { url = new URL(String(value ?? '').trim()); } catch { return false; }
+    if (url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return !(host === 'localhost' || host.endsWith('.localhost') || host === '::1'
+      || host === '0.0.0.0' || /^127\./.test(host));
+  });
 }
 
 const PORT = resolveViewerPort();
@@ -72,6 +95,34 @@ const routePath = (req) => String(req.path || '').toLowerCase().replace(/\/+$/, 
 const isSecretPost = (req) => req.method === 'POST' && (routePath(req) === '/secret' || routePath(req).startsWith('/l/'));
 app.use((req, res, next) => (isSecretPost(req) ? next() : appFormParser(req, res, next)));
 app.use((req, res, next) => (isSecretPost(req) ? next() : appJsonParser(req, res, next)));
+
+// Rate limits. Behind a tunnel without a trusted proxy every request shares
+// one address, so a limiter that counted every request would let anyone spend
+// the budget with made-up tokens and lock the link's owner out. The limiters
+// that guard a token check therefore count only FAILED checks: a request
+// whose token verifies is skipped before it is counted, so it is never
+// refused however many guesses came before it. Routes that read files also
+// have a generous cap of their own on requests with a valid token, which
+// bounds the disk reads a token holder can trigger; guesses never count
+// toward it. In-memory store: one viewer process, and a restart resetting the
+// counters is harmless.
+function perMinute(limit, skip) {
+  return rateLimit({
+    windowMs: 60_000,
+    limit,
+    standardHeaders: false,
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    skip,
+  });
+}
+const envLimit = (name, fallback) => parseInt(process.env[name] || fallback, 10);
+const signedQueryToken = (req) => verifyToken(req.query?.token) !== null;
+const signedBodyToken = (req) => verifyToken(req.body?.token) !== null;
+// Counts only requests whose token fails `isValid`.
+const failedTokenLimiter = (limit, isValid) => perMinute(limit, isValid);
+// Counts only requests whose token passes `isValid`.
+const fileReadLimiter = (isValid) => perMinute(envLimit('FILE_READ_RATE_LIMIT', '300'), (req) => !isValid(req));
 
 // Escape a value for interpolation into HTML text or attribute context.
 function escapeHtml(value) {
@@ -347,7 +398,12 @@ function renderSensitiveShell(label, token, mode, oneTime = true) {
 </html>`;
 }
 
-app.get('/view', async (req, res) => {
+// /view had no limit of its own; a token guesser now spends a budget here
+// too, apart from the download one.
+const viewLimiter = failedTokenLimiter(envLimit('DOWNLOAD_RATE_LIMIT', '30'), signedQueryToken);
+const viewReadLimiter = fileReadLimiter(signedQueryToken);
+
+app.get('/view', viewLimiter, viewReadLimiter, async (req, res) => {
   const { token } = req.query;
   if (!token) return res.status(400).send('Missing token');
 
@@ -369,20 +425,11 @@ app.get('/view', async (req, res) => {
   }
 });
 
-// Bounds the disk reads a token holder — or a token guesser — can trigger.
-// In-memory store is fine here: one viewer process, restart resets are
-// harmless. Behind the Cloudflare tunnel every request shares the loopback
-// IP, so this is effectively a global budget — right shape for a single-
-// user deployment.
-const downloadLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.DOWNLOAD_RATE_LIMIT || '30', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+// Failed token checks on /download and the sensitive-link shell pages.
+const downloadLimiter = failedTokenLimiter(envLimit('DOWNLOAD_RATE_LIMIT', '30'), signedQueryToken);
+const downloadReadLimiter = fileReadLimiter(signedQueryToken);
 
-app.get('/download', downloadLimiter, async (req, res) => {
+app.get('/download', downloadLimiter, downloadReadLimiter, async (req, res) => {
   const { token } = req.query;
   if (!token) return res.status(400).send('Missing token');
 
@@ -408,16 +455,12 @@ app.get('/download', downloadLimiter, async (req, res) => {
   }
 });
 
-// Own budget: a page link lives for days and is opened during screen
+// Own budgets: a page link lives for days and is opened during screen
 // shares, so a burst of shell or download traffic must not 429 it (and vice
 // versa).
-const pageLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.PAGE_RATE_LIMIT || '60', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+const signedPageToken = (req) => readPageToken(req.query?.token) !== null;
+const pageLimiter = failedTokenLimiter(envLimit('PAGE_RATE_LIMIT', '60'), signedPageToken);
+const pageReadLimiter = fileReadLimiter(signedPageToken);
 
 // Renders an agent-written HTML file as a web page. The file is served
 // verbatim, so everything rests on PAGE_HEADERS (lib/file-link-guard.js):
@@ -425,7 +468,7 @@ const pageLimiter = rateLimit({
 // the secret and sensitive-data routes this origin also serves. The usual
 // serve-time guards run on every open, so the link always shows the current
 // file and never anything outside the workdir or sensitive-named.
-app.get('/page', pageLimiter, async (req, res) => {
+app.get('/page', pageLimiter, pageReadLimiter, async (req, res) => {
   const { token } = req.query;
   if (!token) return res.status(400).send('Missing token');
 
@@ -484,16 +527,8 @@ async function secretStillPending(secretId) {
 }
 
 // Opening the request (the form, or its JSON for the apps) has its own
-// budget, apart from the submit's: the JSON answer asks the bridge whether
-// the request is still open, and a reload loop must not spend the budget
-// the Send button needs.
-const secretReadLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.SECRET_READ_RATE_LIMIT || '60', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+// failure budget, apart from the submit's.
+const secretReadLimiter = failedTokenLimiter(envLimit('SECRET_READ_RATE_LIMIT', '60'), signedQueryToken);
 
 app.get('/secret', secretReadLimiter, async (req, res) => {
   const json = wantsJson(req);
@@ -526,24 +561,16 @@ app.get('/secret', secretReadLimiter, async (req, res) => {
   res.type('html').send(renderSecretForm(data.label, token, data.multiline === true, data.context, data.convoId));
 });
 
-// The secure-input POST's own budget and its own parser. The budget exists
-// for the same reason revealLimiter does — behind the tunnel every request is
-// one loopback IP, so a shared counter lets cheap repeatable traffic starve
-// the one action the user pressed a button for — and it matters more here
-// than anywhere else on this server: a secret link now lives 24 h rather than
-// 15 min, so the window in which a token guesser can hammer this route is
-// ~96× longer than it was for a file link.
-const secretLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.SECRET_RATE_LIMIT || '30', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+// The secure-input POST's own failure budget and its own parser. A secret
+// link lives 24 h rather than 15 min, so a token guesser has a long window
+// here, and the budget must not be one a guesser can spend for the user:
+// the parsers run first so the limiter can see the token and count only
+// submissions whose token fails to verify.
+const secretLimiter = failedTokenLimiter(envLimit('SECRET_RATE_LIMIT', '30'), signedBodyToken);
 const secretFormParser = express.urlencoded({ extended: false, limit: '512kb' });
 const secretJsonParser = express.json({ limit: '512kb' });
 
-app.post('/secret', secretLimiter, secretFormParser, secretJsonParser, async (req, res) => {
+app.post('/secret', secretFormParser, secretJsonParser, secretLimiter, async (req, res) => {
   const json = wantsJson(req);
   const { token, value } = req.body || {};
   // An empty submission is the only rejected value: everything else — leading
@@ -623,9 +650,8 @@ app.use((err, req, res, next) => {
 // must be safe to repeat (prefetchers, Safe Browsing, URL previewers), so the
 // one-time consumption happens exclusively in POST /sensitive/reveal below.
 // They still answer "is this token valid?" though, so they stay rate-limited
-// alongside the routes that move bytes: a guesser must not get unlimited
-// probes just because this particular reply is only a shell page. What they
-// no longer share is the reveal POST's budget — see revealLimiter below.
+// alongside /download: a guesser must not get unlimited probes just because
+// this particular reply is only a shell page. A valid token is never counted.
 app.get('/sensitive', downloadLimiter, (req, res) => {
   const { token } = req.query;
   if (!token) return res.status(400).send('Missing token');
@@ -694,20 +720,8 @@ app.get('/sensitive-download', downloadLimiter, (req, res) => {
   res.type('html').send(renderSensitiveShell(data.label, token, 'download', data.ot !== false));
 });
 
-// Own budget, deliberately not the GET one. Behind the tunnel every request
-// arrives from the loopback IP, so a shared limiter is one global counter —
-// and the shell GETs are the requests nobody controls: previewers, Safe
-// Browsing, a refresh, a probe. Any of that could spend the window and 429
-// the single POST the user actually pressed a button for. Separate counters
-// keep both properties: guessing stays bounded per route, and cheap
-// repeatable GETs can no longer starve the one action that matters.
-const revealLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.REVEAL_RATE_LIMIT || '30', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+// Own failure budget, apart from the shell GETs'.
+const revealLimiter = failedTokenLimiter(envLimit('REVEAL_RATE_LIMIT', '30'), signedBodyToken);
 
 // The only place the secret actually moves. POST-only so nothing automated
 // triggers it (link previewers and browser prefetch send GETs); called by the
@@ -770,16 +784,13 @@ function scriptJsonString(value) {
 // its token grant exactly the same access, so that body tells the code's
 // holder nothing new. An unknown, malformed, expired or pruned code gets the
 // expired-token answer, so a reply never tells whether a code ever existed.
-// Lookups have their own budget on top of the route's: it is the one a code
-// guesser spends.
+// Failed lookups have their own budget on top of the route's: it is the one
+// a code guesser spends. A code that resolves is never counted.
 const shortLinks = createShortLinkReader({ file: shortLinksFile() });
-const shortLinkLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.SHORT_LINK_RATE_LIMIT || '120', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+const shortLinkLimiter = failedTokenLimiter(
+  envLimit('SHORT_LINK_RATE_LIMIT', '120'),
+  (req) => shortLinks.resolve(req.params?.code) !== null,
+);
 
 app.get('/l/:code', shortLinkLimiter, (req, res, next) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
