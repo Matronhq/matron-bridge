@@ -216,6 +216,24 @@ describe('numeric wake references', () => {
     expect((await setup().handle(['12'])).status).toBe(400);
   });
 
+  it('coalesces interleaved retries until each accepted text expires', async () => {
+    const { handle, deps, advance } = setup({ text: 'Read {{ids}}.', session: { alive: true, busy: true } });
+    await handle(['12']);
+    advance(1000);
+    await handle(['34']);
+    advance(1000);
+    expect((await handle(['12'])).body.coalesced).toBe(true);
+    expect(deps.routeText.mock.calls.map((c) => c[1])).toEqual(['Read 12.', 'Read 34.']);
+
+    // Each text expires from its own successful acceptance, not a later batch.
+    advance(WAKE_COALESCE_MS - 2000);
+    expect((await handle(['12'])).body.coalesced).toBeUndefined();
+    expect((await handle(['34'])).body.coalesced).toBe(true);
+    advance(1000);
+    expect((await handle(['34'])).body.coalesced).toBeUndefined();
+    expect(deps.routeText.mock.calls.map((c) => c[1])).toEqual(['Read 12.', 'Read 34.', 'Read 12.', 'Read 34.']);
+  });
+
   it('does not lose different references while delivery or the session is busy', async () => {
     let finish;
     const routeText = vi.fn().mockImplementationOnce(() => new Promise((r) => { finish = r; })).mockResolvedValue(true);
