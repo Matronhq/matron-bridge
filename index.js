@@ -13663,6 +13663,44 @@ const secretRequests = createSecretRequests({
 
 const pendingSensitiveData = new Map(); // Map<sensitiveId, { label, content, viewed, expiresAt }>
 
+// Why a share cannot be taken now, as {status, body}, or null when it can.
+function sensitiveState(sensitiveId) {
+  const s = pendingSensitiveData.get(sensitiveId);
+  if (!s) return { status: 404, body: { error: 'Sensitive data not found or already viewed', code: 'viewed' } };
+  if (Date.now() > s.expiresAt) {
+    pendingSensitiveData.delete(sensitiveId);
+    return { status: 410, body: { error: 'Sensitive data has expired', code: 'expired' } };
+  }
+  // `!== false` rather than a truthy test, so this read side defaults the
+  // same way the write side does (`oneTime: oneTime !== false`). An entry
+  // that somehow reached the store without the field then fails closed —
+  // consumed once — instead of silently becoming a multi-use share.
+  if (s.oneTime !== false && s.viewed) return { status: 403, body: { error: 'Sensitive data has already been viewed (one-time link)', code: 'viewed' } };
+  return null;
+}
+
+// Releases a share: marks it viewed and, for a one-time share, forgets it a
+// minute later. approved: the caller checked a Face ID share's signed tap;
+// without it a Face ID share is refused.
+function takeSensitive(sensitiveId, { approved }) {
+  const refused = sensitiveState(sensitiveId);
+  if (refused) return refused;
+  const s = pendingSensitiveData.get(sensitiveId);
+  if (s.requireApproval && approved !== true) {
+    return { status: 403, body: { error: 'This secret opens only in the Matron app, with Face ID or Touch ID', code: 'approval_required' } };
+  }
+  // Multi-use shares stay retrievable until expiresAt (cleanup is the
+  // expiry timeout scheduled at creation); one-time shares are consumed.
+  s.viewed = true;
+  if (s.oneTime !== false) {
+    setTimeout(() => {
+      pendingSensitiveData.delete(sensitiveId);
+      debug(`Cleaned up viewed sensitive data: ${sensitiveId}`);
+    }, 60000);
+  }
+  return { status: 200, body: { label: s.label, content: s.content, filename: s.filename } };
+}
+
 // Pending print-mode permission prompts (spec 2026-08-10-auto-permission-mode).
 // The ask-user permission_request tool POSTs + polls; taps answer via the
 // journal prompt_reply perm: path. The TTL resolves from the same env var the
@@ -14331,51 +14369,13 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
 
-  // GET /sensitive/:id — Viewer retrieves sensitive data (one-time view)
+  // GET /sensitive/:id — Viewer retrieves sensitive data (one-time view).
+  // Kept for a viewer from before POST /sensitive/:id/reveal; a Face ID
+  // share is refused here.
   if (req.method === 'GET' && url.pathname.startsWith('/sensitive/')) {
-    const sensitiveId = url.pathname.split('/')[2];
-    const s = pendingSensitiveData.get(sensitiveId);
-    if (!s) {
-      res.writeHead(404);
-      res.end(JSON.stringify({ error: 'Sensitive data not found or already viewed' }));
-      return;
-    }
-    if (Date.now() > s.expiresAt) {
-      pendingSensitiveData.delete(sensitiveId);
-      res.writeHead(410);
-      res.end(JSON.stringify({ error: 'Sensitive data has expired' }));
-      return;
-    }
-    // `!== false` rather than a truthy test, so this read side defaults the
-    // same way the write side does (`oneTime: oneTime !== false`). An entry
-    // that somehow reached the store without the field then fails closed —
-    // consumed once — instead of silently becoming a multi-use share.
-    if (s.oneTime !== false && s.viewed) {
-      res.writeHead(403);
-      res.end(JSON.stringify({ error: 'Sensitive data has already been viewed (one-time link)' }));
-      return;
-    }
-    // A Face ID share is released only through POST /sensitive/:id/reveal
-    // with a signed View tap; the link alone opens nothing.
-    if (s.requireApproval) {
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'This secret opens only in the Matron app, with Face ID or Touch ID', code: 'approval_required' }));
-      return;
-    }
-
-    // Multi-use shares stay retrievable until expiresAt (cleanup is the
-    // expiry timeout scheduled at creation); one-time shares are consumed.
-    s.viewed = true;
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ label: s.label, content: s.content, filename: s.filename }));
-
-    if (s.oneTime !== false) {
-      // Delete after 1 minute to allow time for the page to render, but prevent repeated access
-      setTimeout(() => {
-        pendingSensitiveData.delete(sensitiveId);
-        debug(`Cleaned up viewed sensitive data: ${sensitiveId}`);
-      }, 60000);
-    }
+    const r = takeSensitive(url.pathname.split('/')[2], { approved: false });
+    res.writeHead(r.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(r.body));
     return;
   }
 
@@ -15163,8 +15163,12 @@ const apiServer = createServer(async (req, res) => {
         // Schedule cleanup after expiry
         setTimeout(() => {
           pendingSensitiveData.delete(sensitiveId);
-          if (record.itemId && !record.viewed) {
-            itemsClient.close(record.itemId, { resolution: 'cancelled', comment: 'Expired before it was viewed.' }).catch(() => {});
+          // A one-time card closed when it was viewed; a multi-use one stays
+          // open until now.
+          if (record.itemId && (!record.viewed || record.oneTime === false)) {
+            itemsClient.close(record.itemId, record.viewed
+              ? { resolution: 'done', comment: 'Expired. It was viewed with Face ID.' }
+              : { resolution: 'cancelled', comment: 'Expired before it was viewed.' }).catch(() => {});
           }
           debug(`Cleaned up expired sensitive data: ${sensitiveId}`);
         }, ttlSeconds * 1000);
@@ -15181,30 +15185,34 @@ const apiServer = createServer(async (req, res) => {
         return;
       }
 
-      // POST /sensitive/:id/reveal {approval} — the viewer passes on the
-      // app's signed View tap; the value is released only if this box
-      // verifies it (lib/sensitive-view.js).
+      // POST /sensitive/:id/reveal {approval} — the viewer's one way to the
+      // value. A Face ID share needs the app's signed View tap, checked here
+      // (lib/sensitive-view.js); any other share ignores `approval`.
       const sensitiveRevealMatch = url.pathname.match(/^\/sensitive\/([^/]+)\/reveal$/);
       if (sensitiveRevealMatch) {
         const sensitiveId = sensitiveRevealMatch[1];
+        const answer = (r) => { res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(r.body)); };
+        const before = sensitiveState(sensitiveId);
+        if (before) return answer(before);
         const s = pendingSensitiveData.get(sensitiveId);
-        const answer = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
-        if (!s) return answer(404, { error: 'Sensitive data not found or already viewed' });
-        if (Date.now() > s.expiresAt) { pendingSensitiveData.delete(sensitiveId); return answer(410, { error: 'Sensitive data has expired' }); }
-        if (s.oneTime !== false && s.viewed) return answer(403, { error: 'Sensitive data has already been viewed (one-time link)' });
-        if (!s.requireApproval) return answer(400, { error: 'This share does not take a signed view' });
-        const verdict = await sensitiveView.check(data.approval, s);
-        if (!verdict.ok) {
-          console.warn(`[sensitive-view] refused a view of ${sensitiveId}: ${verdict.reason}`);
-          return answer(403, { error: 'The Face ID approval did not check out on this box', code: 'approval_refused', reason: verdict.reason });
+        let keyId = null;
+        if (s.requireApproval) {
+          if (data.approval === undefined || data.approval === null) {
+            return answer({ status: 403, body: { error: 'This secret opens only in the Matron app, with Face ID or Touch ID', code: 'approval_required' } });
+          }
+          const verdict = await sensitiveView.check(data.approval, s);
+          if (!verdict.ok) {
+            console.warn(`[sensitive-view] refused a view of ${sensitiveId}: ${verdict.reason}`);
+            return answer({ status: 403, body: { error: 'The Face ID approval did not check out on this box', code: 'approval_refused', reason: verdict.reason } });
+          }
+          keyId = verdict.keyId;
         }
-        // Re-read after the await: a second request may have won the race.
-        if (s.oneTime !== false && s.viewed) return answer(403, { error: 'Sensitive data has already been viewed (one-time link)' });
-        s.viewed = true;
-        answer(200, { label: s.label, content: s.content, filename: s.filename });
-        if (s.oneTime !== false) pendingSensitiveData.delete(sensitiveId);
-        if (s.itemId) {
-          itemsClient.close(s.itemId, { resolution: 'done', comment: `Viewed with Face ID (key ${String(verdict.keyId || '').slice(0, 8)}).` }).catch(() => {});
+        // Taken after the await: a second request may have won the race,
+        // and takeSensitive checks again.
+        const r = takeSensitive(sensitiveId, { approved: true });
+        answer(r);
+        if (r.status === 200 && s.itemId && s.oneTime !== false) {
+          itemsClient.close(s.itemId, { resolution: 'done', comment: `Viewed with Face ID (key ${String(keyId || '').slice(0, 8)}).` }).catch(() => {});
         }
         return;
       }

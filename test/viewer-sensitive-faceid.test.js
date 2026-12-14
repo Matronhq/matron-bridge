@@ -67,12 +67,12 @@ describe('viewer: Face ID shares', () => {
     expect(apiCalls).toHaveLength(0);
   });
 
-  it('sends a reveal with no approval down the plain path, where the bridge refuses it', async () => {
+  it('passes a reveal with no approval to the bridge, which refuses it', async () => {
     apiResponse = { status: 403, body: { error: 'This secret opens only in the Matron app, with Face ID or Touch ID', code: 'approval_required' } };
     const res = await reveal(ap, {});
     expect(res.status).toBe(403);
     expect((await res.json()).code).toBe('approval_required');
-    expect(apiCalls).toEqual([{ method: 'GET', url: '/sensitive/sec-1', body: null }]);
+    expect(apiCalls).toEqual([{ method: 'POST', url: '/sensitive/sec-1/reveal', body: { approval: null } }]);
   });
 
   it('passes the approval to the bridge and returns the value it releases', async () => {
@@ -89,9 +89,9 @@ describe('viewer: Face ID shares', () => {
     expect((await res.json()).code).toBe('approval_refused');
   });
 
-  it('leaves ordinary shares as they were', async () => {
+  it('takes ordinary shares the same way, with no approval', async () => {
     const res = await reveal({ sensitiveId: 'sec-2', label: 'Old' }, {});
     expect(res.status).toBe(200);
-    expect(apiCalls[0]).toMatchObject({ method: 'GET', url: '/sensitive/sec-2' });
+    expect(apiCalls[0]).toMatchObject({ method: 'POST', url: '/sensitive/sec-2/reveal', body: { approval: null } });
   });
 });

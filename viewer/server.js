@@ -722,47 +722,26 @@ app.post('/sensitive/reveal', revealLimiter, async (req, res) => {
     return res.status(403).json({ error: 'Invalid or expired token', code: 'expired' });
   }
 
-  // A signed View tap from the Matron app (a Face ID share): pass it to the
-  // bridge, which checks it before it releases anything. The viewer makes no
-  // decision here: a Face ID share asked for without an approval goes down
-  // the plain path below, and the bridge refuses it there.
+  // One way to the bridge for every share. The bridge decides whether this
+  // share needs a signed View tap from the Matron app (a Face ID share) and
+  // checks it; the viewer passes `approval` on and decides nothing.
   const { approval } = req.body || {};
-  if (approval !== undefined && approval !== null) {
-    try {
-      const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/sensitive/${encodeURIComponent(String(data.sensitiveId))}/reveal`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...bridgeAuth() },
-        body: JSON.stringify({ approval }),
-      });
-      const body = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        const code = typeof body.code === 'string' ? body.code
-          : resp.status === 404 || resp.status === 403 ? 'viewed'
-            : resp.status === 410 ? 'expired' : 'failed';
-        return res.status(resp.status).json({ error: typeof body.error === 'string' ? body.error : 'Unknown error', code });
-      }
-      return res.json({ label: body.label, content: body.content, filename: sensitiveFilename(body.label, body.filename) });
-    } catch (err) {
-      console.error('Sensitive data fetch error:', err?.message ?? err);
-      return res.status(502).json({ error: 'Failed to reach bridge API', code: 'unreachable' });
-    }
-  }
-
   try {
-    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/sensitive/${data.sensitiveId}`, { headers: bridgeAuth() });
-
+    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/sensitive/${encodeURIComponent(String(data.sensitiveId))}/reveal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...bridgeAuth() },
+      body: JSON.stringify({ approval: approval ?? null }),
+    });
+    const body = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      const err = await resp.json().catch(() => ({}));
-      return res.status(resp.status).json({ error: err.error || 'Unknown error', ...(typeof err.code === 'string' ? { code: err.code } : {}) });
+      return res.status(resp.status).json({ error: typeof body.error === 'string' ? body.error : 'Unknown error', ...(typeof body.code === 'string' ? { code: body.code } : {}) });
     }
-
-    const { label, content, filename } = await resp.json();
     // sensitiveFilename output is [A-Za-z0-9._-] only — safe for the client
     // to hand to the browser's download attribute.
-    res.json({ label, content, filename: sensitiveFilename(label, filename) });
+    res.json({ label: body.label, content: body.content, filename: sensitiveFilename(body.label, body.filename) });
   } catch (err) {
-    console.error('Sensitive data fetch error:', err);
-    res.status(500).json({ error: 'Failed to reach bridge API' });
+    console.error('Sensitive data fetch error:', err?.message ?? err);
+    res.status(502).json({ error: 'Failed to reach bridge API', code: 'unreachable' });
   }
 });
 

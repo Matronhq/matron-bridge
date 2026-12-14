@@ -96,6 +96,17 @@ describe('sensitive view, keys from the journal (no pinned keys)', () => {
   });
 });
 
+describe('sensitive view, whether a share waits for a tap', () => {
+  it('waits when the journal lists a key, even if the pinned file has none or cannot be read', async () => {
+    const gate = { enabled: true, keyCount: () => 0 };
+    expect(await view({ gate }).required()).toBe(true);
+  });
+  it('waits when only the box pins a key, and is unknown only when neither can say', async () => {
+    expect(await view({ gate: { enabled: true, keyCount: () => 1 }, fetchApprovalKeys: async () => ({ status: 0 }) }).required()).toBe(true);
+    expect(await view({ gate: { enabled: true, keyCount: () => 0 }, fetchApprovalKeys: async () => ({ status: 0 }) }).required()).toBe(null);
+  });
+});
+
 describe.skipIf(!UNIX)('sensitive view, keys pinned on the box', () => {
   it('checks against the pinned keys, never the journal list', async () => {
     const t = tempKeys(PINNED);
@@ -106,7 +117,8 @@ describe.skipIf(!UNIX)('sensitive view, keys pinned on the box', () => {
       expect(await v.required()).toBe(true);
       expect((await v.check(tap(), record)).ok).toBe(true);
       expect((await v.check(tap({ privateKeyPem: otherKeyPem() }), record)).ok).toBe(false);
-      expect(asked).toBe(0);
+      // The pinned check never reads the journal's list (required() may).
+      expect(asked).toBe(1);
     } finally {
       t.cleanup();
     }

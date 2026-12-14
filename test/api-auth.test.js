@@ -56,6 +56,8 @@ describe('apiAuthRefusal', () => {
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/secret/abc/submit' })).toBe(null);
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/secret/abc/state' })).toBe(null);
     expect(isViewerRoute('POST', '/secret/abc/other')).toBe(false);
+    expect(isViewerRoute('POST', '/sensitive/abc/reveal')).toBe(true);
+    expect(isViewerRoute('POST', '/sensitive/abc/other')).toBe(false);
     expect(apiAuthRefusal({ caller: v, method: 'GET', pathname: '/sensitive/abc' })).toBe(null);
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/send', namedRoomId: 'room-a' }).status).toBe(403);
     expect(isViewerRoute('GET', '/interrupt')).toBe(false);
