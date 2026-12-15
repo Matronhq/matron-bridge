@@ -27,6 +27,9 @@ it.each([
   'https://viewer.example.com%5Csensitive?token=fixture-capability',
   'https:%5Cu002f%5Cu002fviewer.example.com%5Cu002fl%5Cu002ffixture-short-code',
   'https:%255Cu002f%255Cu002fviewer.example.com%255Cu002fsecret?token=fixture-capability',
+  'https://viewer.example.com/se%255Cu0009cret?token=fixture-capability',
+  'https://viewer.example.com/se%255Cu000acret?token=fixture-capability',
+  'https://viewer.example.com/se%255Cu000dcret?token=fixture-capability',
 ])('hides a private viewer capability: %s', url => {
   const safe = redactViewerLinks(`Open [link](${url}) or <${url}>.`);
   expect(safe).toContain(HIDDEN_VIEWER_LINK);
