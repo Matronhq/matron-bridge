@@ -1,0 +1,123 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { createPublishRedactor } from '../lib/redact.js';
+import { createClaudePublishGuard, PENDING_REDACTION_TEXT } from '../lib/claude-publish.js';
+import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib/tool-stream-pump.js';
+import { openOwnLiveLog } from '../lib/live-log-dir.js';
+import { armReplyRef, settleReplyRef, streamRefFor } from '../lib/journal-stream.js';
+
+const fixture = 'SENTINEL_PRIVATE';
+const policy = "patterns:\n  - name: fixture\n    regex: 'SENTINEL_[A-Z]+'";
+const guard = () => createClaudePublishGuard({ redact: createPublishRedactor({
+  configPath: '/fixture/policy.yaml', env: {}, readFileSyncFn: () => policy, log: { warn() {}, error() {} },
+}) });
+const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+function sourceOf(name) {
+  const start = source.indexOf(`function ${name}(`);
+  return source.slice(start, source.indexOf('\n}\n', start) + 2);
+}
+const dirs = [];
+afterEach(() => dirs.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
+function logFile(content) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'claude-publish-'));
+  dirs.push(dir);
+  const file = path.join(dir, 'tool.log');
+  writeFileSync(file, content, { mode: 0o600 });
+  return file;
+}
+
+it('redacts a subagent command and its structured step before display truncation', () => {
+  const input = { command: `echo ${'x'.repeat(80)} ${fixture}` };
+  const result = guard().tool('Bash', input);
+  expect(JSON.stringify(result)).not.toContain('SENTINEL_');
+  expect(result.body).toContain('[REDACTED');
+  expect(result.step.command).not.toContain('SENTINEL_');
+  expect(input.command).toContain(fixture); // source event is unchanged
+});
+
+it('fails closed when the configured policy cannot load', () => {
+  const redact = createPublishRedactor({ configPath: '/fixture/missing', env: {}, readFileSyncFn: () => { throw Error(fixture); }, log: { error() {} } });
+  const safe = createClaudePublishGuard({ redact });
+  expect(safe.text(fixture)).toContain('withheld');
+  expect(safe.log(Buffer.from(fixture))).not.toContain(fixture);
+  expect(JSON.stringify(safe.tool('Bash', { command: fixture }))).not.toContain(fixture);
+});
+
+it('redacts complete multiline values before an assistant message is split', () => {
+  const received = [];
+  const session = { responseBuffer: 'token="first-line\n' + 'fixture-data\n'.repeat(1000) + 'last-line"', sendCallback: body => received.push(body) };
+  const context = vm.createContext({ claudePublish: guard(), briefContextReport: () => null,
+    recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
+    armReplyRef, settleReplyRef, splitMessage: text => text.match(/.{1,80}/gs),
+  });
+  vm.runInContext(sourceOf('flushResponse'), context);
+  context.flushResponse(session);
+  expect(received.length).toBeGreaterThan(0);
+  expect(received.join('')).toContain('[REDACTED');
+  expect(received.join('')).not.toMatch(/first-line|fixture-data|last-line/);
+  session.responseBuffer = fixture;
+  session._responseIsPartial = true;
+  context.flushResponse(session);
+  expect(received.join('')).not.toContain(fixture);
+});
+
+it('never publishes a partial assistant prefix', () => {
+  const stream = vi.fn();
+  const context = vm.createContext({ JOURNAL_ENABLED: true, journalConvoIdFor: () => 'convo', streamRefFor,
+    PENDING_REDACTION_TEXT, journalPublisher: { stream, endStream() {} },
+  });
+  vm.runInContext(sourceOf('journalStream'), context);
+  const session = {};
+  for (let i = 1; i <= fixture.length; i++) context.journalStream(session, 'message', fixture.slice(0, i));
+  expect(stream).toHaveBeenCalled();
+  expect(stream.mock.calls.every(call => call[2] === PENDING_REDACTION_TEXT)).toBe(true);
+});
+
+it('does not send raw command chunks through live, resync or final flush', async () => {
+  const logPath = logFile('SENTINEL_');
+  const streamAppend = vi.fn();
+  const pump = createToolStreamPump({ logPath, convoId: 'convo', messageRef: 'tool', streamAppend, deferPublication: true, chunkBytes: 4 });
+  pump.start();
+  appendFileSync(logPath, 'PRIVATE\n');
+  pump.resync(0);
+  pump.stop();
+  await pump.flushFinal();
+  expect(streamAppend).not.toHaveBeenCalled();
+});
+
+describe('real log completion handler', () => {
+  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0 } = {}) {
+    const logPath = logFile(content);
+    let resolve;
+    const done = new Promise(r => { resolve = r; });
+    const uploadMedia = vi.fn(async () => ({ media_id: 'blob' }));
+    const finalizeToolOutput = vi.fn((...args) => resolve(args));
+    const entry = { logPath, messageRef: 'tool', convoId: 'convo', command: `echo ${fixture}`, pump: { stop() {}, flushFinal: async () => {} } };
+    const registry = new Map([['entry', entry]]);
+    const context = vm.createContext({ toolStreamPumps: registry, openOwnLiveLog, Buffer, claudePublish: guard(),
+      TOOL_LOG_UPLOAD_MAX_BYTES: cap, TOOL_SNIPPET_READ_BYTES: 64 * 1024, decodeByteExact, toolOutputSnippet,
+      journalPublisher: { uploadMedia, finalizeToolOutput }, console,
+    });
+    vm.runInContext(sourceOf('finalizeToolStreamEntry'), context);
+    context.finalizeToolStreamEntry('entry', entry, { truncated, exitCode });
+    const result = await done;
+    expect(registry.size).toBe(0);
+    return { upload: uploadMedia.mock.calls[0]?.[0].bytes.toString('utf8'), payload: result[2] };
+  }
+  it('uses redacted bytes for the downloaded log and the completion snippet', async () => {
+    const result = await finalize(`start\nTOKEN=${fixture}\nfinished\n`);
+    expect(result.upload).toContain('[REDACTED');
+    expect(result.payload.snippet).toContain('[REDACTED');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+    expect(result.payload.blob_ref).toBe('blob');
+  });
+  it.each([{ cap: 10 }, { truncated: true }, { exitCode: null }])('withholds a log without complete context: %j', async options => {
+    const result = await finalize('token="\n' + fixture.repeat(10) + '\n"', options);
+    expect(result.upload).toContain('withheld');
+    expect(result.payload.snippet).toContain('withheld');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+});
