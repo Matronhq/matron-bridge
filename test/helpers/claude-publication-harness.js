@@ -24,7 +24,7 @@ export function publicationHarness({ interactive = false, source = currentSource
     ...(interactive ? { iv: { detector: { reset() {} } } } : {}),
   };
   const context = {
-    console: { log() {}, warn() {} },
+    console: { log() {}, warn() {} }, Boolean,
     claudePublish: createClaudePublishGuard(), armReplyRef, settleReplyRef,
     AGENT_CODEX: 'codex', SERVER_LABEL: 'fixture', JOURNAL_ENABLED: false,
     inflightMarker: { touch() {}, noteTurnEnd() {} },

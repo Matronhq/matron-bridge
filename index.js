@@ -5936,7 +5936,7 @@ function handleClaudeEvent(session, event) {
           flushResponse(session);
         }
         session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
-        session._responseIsPartial = isAborted;
+        session._responseIsPartial = isAborted && Boolean(session.responseBuffer);
 
         // iv-mode: flush this assistant chunk NOW rather than waiting for
         // /turn-end. Two reasons: (1) the Stop hook races the transcript

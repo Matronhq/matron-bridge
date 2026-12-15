@@ -60,6 +60,15 @@ describe('complete Claude assistant blocks', () => {
     expect(h.messages).toEqual(['Reply 0.', 'Reply 1.']);
   });
 
+  it('does not attach an abort flag to text discarded while a question is open', () => {
+    const h = publicationHarness();
+    h.session.waitingForAnswer = 'text-reply';
+    h.event({ ...assistant('Discarded interrupted text.'), aborted: true });
+    h.session.waitingForAnswer = null;
+    h.event({ type: 'result', result: text });
+    assertReply(h);
+  });
+
   it('does not publish raw text deltas when a stream is interrupted', () => {
     const h = publicationHarness();
     h.event({ type: 'stream_event', event: { type: 'content_block_delta', index: 0,
