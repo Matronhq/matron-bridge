@@ -4910,14 +4910,15 @@ async function handleInteractivePrompt(session, prompt) {
 
 // If the session has a pending TUI prompt and the user's message looks like
 // a valid response, send the keystroke and return true (so the message isn't
-// also forwarded to claude as a regular user message).
+// also forwarded to claude as a regular user message). 'refused' consumes
+// unsafe answers without recording them as delivered turn causes.
 function maybeResolveInteractivePrompt(session, userText) {
   const p = session.pendingInteractivePrompt;
   if (!p) return false;
   if (p.questionComplete === false) {
     if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
     session.sendCallback?.(INCOMPLETE_PROMPT_NOTICE);
-    return true;
+    return 'refused';
   }
   const trimmed = (userText || '').trim().toLowerCase();
   const mirrorAnswer = (text) => recordUserAnswer(session, text);
@@ -10122,9 +10123,12 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     return;
   }
 
-  if (session.iv && maybeResolveInteractivePrompt(session, trimmed)) {
-    session.pendingUnclassifiedPrompt = false;
-    joinHeldTurn(session, causes);
+  const interactiveAnswer = session.iv && maybeResolveInteractivePrompt(session, trimmed);
+  if (interactiveAnswer) {
+    if (interactiveAnswer === true) {
+      session.pendingUnclassifiedPrompt = false;
+      joinHeldTurn(session, causes);
+    }
     return;
   }
 
@@ -11636,6 +11640,7 @@ function pendingPeerFor(roomId) {
 function sessionOccupiedForRoomDelivery(session) {
   return !!session.busy || !!session._awaitingInputReady
     || !!session.waitingForAnswer || !!session.pendingInteractivePrompt
+    || !!session.pendingUnclassifiedPrompt
     || effortFlowHoldsInput(session) || signInDialogHoldsInput(session);
 }
 

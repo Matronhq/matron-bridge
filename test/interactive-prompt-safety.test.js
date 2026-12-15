@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { classifyScreen, PromptDetector } from '../lib/prompt-detector.js';
-import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
+import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
 import { effortAutoConfirmResponse } from '../lib/effort-tracker.js';
 
 const menu = 'Pick one:\n❯ 1. Yes\n  2. No';
@@ -24,13 +24,11 @@ function harness(prompt) {
 it.each([
   ['line limit', Array.from({ length: 13 }, (_, i) => `command line ${i}`).join('\n') + '\n' + menu],
   ['separator', 'command head\n────────\n' + menu],
-  ['screen tail', 'command head\n' + '\n'.repeat(50) + menu],
-])('shows the whole context instead of hiding it at the %s', (_, screen) => {
+])('refuses a question cropped at the %s', (_, screen) => {
   const prompt = { ...classifyScreen(screen), id: 'one' };
   expect(prompt.kind).toBe('numbered');
-  expect(prompt.questionComplete).toBe(true);
-  expect(promptQuestionForDisplay(prompt)).toContain(screen.split('\n')[0]);
-  expect(promptButtons(prompt)).not.toBeNull();
+  expect(prompt.questionComplete).toBe(false);
+  expect(promptButtons(prompt)).toBeNull();
 });
 
 it('blocks oversized questions on both reply paths, including Enter', () => {
@@ -39,20 +37,36 @@ it('blocks oversized questions on both reply paths, including Enter', () => {
   const h = harness(prompt);
   expect(promptButtons(prompt)).toBeNull();
   expect(h.context.journalRoutePromptReply(h.session, { choice: 'prompt-opt:one:0' })).toBeNull();
-  for (const reply of ['1', '!enter']) expect(h.context.maybeResolveInteractivePrompt(h.session, reply)).toBe(true);
+  for (const reply of ['1', '!enter']) expect(h.context.maybeResolveInteractivePrompt(h.session, reply)).toBe('refused');
   expect(h.session.iv.respondToPrompt).not.toHaveBeenCalled();
   expect(h.context.maybeResolveInteractivePrompt(h.session, '!esc')).toBe(false);
 });
 
-it('cancellation clears both pending prompts and the incomplete detector latch', () => {
+it('cancellation holds menu repaints until a fresh idle screen confirms dismissal', () => {
   const detector = new PromptDetector();
   detector.promptIncomplete = true;
   const session = { pendingInteractivePrompt: { questionComplete: false }, pendingUnclassifiedPrompt: true,
     iv: { sendKeystroke: vi.fn(() => true), detector } };
   expect(cancelInteractivePrompt(session)).toBe(true);
   expect(session.pendingInteractivePrompt).toBeNull();
+  expect(session.pendingUnclassifiedPrompt).toBe(true);
+  expect(detector.promptIncomplete).toBe(true);
+  const events = [];
+  detector.on('prompt', prompt => events.push(prompt));
+  detector.feed(menu);
+  detector._check();
+  expect(events).toHaveLength(0);
+  detector.reset(); // transcript updates cannot acknowledge cancellation
+  expect(detector.promptIncomplete).toBe(true);
+  detector.feed('Ready\n? for shortcuts');
+  detector._check();
   expect(session.pendingUnclassifiedPrompt).toBe(false);
   expect(detector.promptIncomplete).toBe(false);
+  detector.feed(menu);
+  detector._check();
+  expect(events).toHaveLength(1);
+  expect(events[0].questionComplete).toBe(true);
+  clearTimeout(detector.timer);
   expect(session.iv.sendKeystroke).toHaveBeenCalledWith('esc');
 });
 
@@ -63,11 +77,15 @@ it('keeps refusal state when cancellation cannot reach the terminal', () => {
   expect(session.pendingInteractivePrompt).toBe(prompt);
 });
 
-it('retains a visible login menu above a badge and blank repaint rows', () => {
-  const screen = readFileSync(new URL('./fixtures/login-select-effort-border.txt', import.meta.url), 'utf8');
-  const prompt = classifyScreen('\n'.repeat(80) + screen);
+it('blank repaint rows alone do not imply lost content', () => {
+  const prompt = classifyScreen('\n'.repeat(80) + menu);
   expect(prompt.questionComplete).toBe(true);
-  expect(promptQuestionForDisplay(prompt)).toContain('/design-login');
+});
+
+it('does not approve a suffix of a tall menu', () => {
+  const options = Array.from({ length: 60 }, (_, i) => `${i === 50 ? '❯ ' : ''}${i + 1}. Choice ${i + 1}`).join('\n');
+  const prompt = classifyScreen('Choose:\n' + options);
+  expect(prompt?.questionComplete).not.toBe(true);
 });
 
 it('does not send keystrokes from an unclassified prompt or retain an older menu', () => {
@@ -123,7 +141,9 @@ describe('detector capture safety', () => {
     detector.feed(menu);
     detector._check();
     expect(events).toHaveLength(1); // a repaint cannot restore the hidden command
-    detector.reset();
+    detector.cancelPendingPrompt(() => {});
+    detector.feed('? for shortcuts');
+    detector._check();
     detector.feed(menu);
     detector._check();
     expect(events[1].questionComplete).toBe(true);
@@ -134,4 +154,30 @@ describe('detector capture safety', () => {
     expect(events[2].id).not.toBe(events[1].id);
     clearTimeout(detector.timer);
   });
+});
+
+
+it.each(['❯ 2. Yes\n  3. No', '❯ a) Yes\n  b) No'])('refuses options without a question: %s', screen => {
+  const prompt = classifyScreen(screen);
+  expect(prompt).not.toBeNull();
+  expect(prompt.questionComplete).toBe(false);
+  expect(promptButtons({ ...prompt, id: 'questionless' })).toBeNull();
+});
+
+it('holds automatic room delivery while an unclassified prompt is open', () => {
+  const context = vm.createContext({ effortFlowHoldsInput: () => false, signInDialogHoldsInput: () => false });
+  vm.runInContext(sourceOf('sessionOccupiedForRoomDelivery'), context);
+  expect(context.sessionOccupiedForRoomDelivery({ pendingUnclassifiedPrompt: true })).toBe(true);
+  expect(context.sessionOccupiedForRoomDelivery({})).toBe(false);
+});
+
+it('does not add refused text to the held turn', () => {
+  const prompt = { ...classifyScreen(menu), id: 'one', questionComplete: false };
+  const h = harness(prompt);
+  const start = source.indexOf('  const interactiveAnswer = session.iv');
+  const end = source.indexOf('  if (session.pendingUnclassifiedPrompt &&', start);
+  vm.runInContext(`function route(session, trimmed, causes) { ${source.slice(start, end)} }`, h.context);
+  h.context.route(h.session, '1', [{ seq: 123 }]);
+  expect(h.context.joinHeldTurn).not.toHaveBeenCalled();
+  expect(h.session.iv.respondToPrompt).not.toHaveBeenCalled();
 });
