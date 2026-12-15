@@ -43,7 +43,12 @@ it('keeps unrelated links, numbers and record structure', () => {
 });
 
 it('hides every insertion of a control character that the URL parser ignores', () => {
-  for (const url of ['https://viewer.example.com/l/fixture-short-code', 'https://viewer.example.com/secret?token=fixture-capability']) {
+  for (const url of [
+    'https://viewer.example.com/l/fixture-short-code',
+    'https://viewer.example.com/secret?token=fixture-capability',
+    'https://viewer.example.com/%73ecret?token=fixture-capability',
+    'https://viewer.example.com/%2573ecret?token=fixture-capability',
+  ]) {
     for (const control of ['\t', '\r', '\n']) {
       for (let i = 0; i <= url.length; i++) {
         const variant = url.slice(0, i) + control + url.slice(i);
@@ -52,6 +57,17 @@ it('hides every insertion of a control character that the URL parser ignores', (
       }
     }
   }
+});
+
+it('withholds ambiguous adjacent lines but preserves hard-delimited prose and fields', () => {
+  const value = {
+    body: 'before\nhttps://viewer.example.com/l/fixture-short-code\nafter preserved words',
+    other: 'separate field',
+  };
+  expect(redactViewerLinkFields(value)).toEqual({
+    body: HIDDEN_VIEWER_LINK + ' preserved words',
+    other: 'separate field',
+  });
 });
 
 async function proxyResponse(body, contentType = 'application/json') {
