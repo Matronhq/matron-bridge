@@ -154,3 +154,20 @@ it('redacts a task description before its display cap', () => {
   expect(context.result).not.toContain('fixture-data');
   expect(context.result).toContain('[REDACTED');
 });
+
+
+it('withholds oversized operator-pattern records before any truncation', () => {
+  const pattern = "patterns:\n  - name: multiline\n    regex: 'BEGIN[\\s\\S]*END'";
+  const safe = createClaudePublishGuard({ redact: createPublishRedactor({ configPath: '/fixture/policy.yaml', env: {},
+    readFileSyncFn: () => pattern, log: { warn() {} },
+  }) });
+  const secret = 'BEGIN\n' + 'fixture-data\n'.repeat(30000) + 'END';
+  expect(safe.text(secret)).not.toContain('fixture-data');
+  expect(safe.log(Buffer.from(secret))).not.toContain('fixture-data');
+  const file = logFile(secret);
+  for (const [tool, input] of [
+    ['Write', { file_path: file, content: 'safe replacement' }],
+    ['Write', { file_path: file, content: secret }],
+    ['Edit', { old_string: secret, new_string: 'safe replacement' }],
+  ]) expect(computeEditDiff(tool, input, path.dirname(file), { redact: safe.diffSource })).toBeNull();
+});

@@ -2470,7 +2470,7 @@ function buildEditDiffPayload(session, toolName, input, label) {
   const absPath = path.isAbsolute(input.file_path)
     ? input.file_path
     : path.join(session.workdir, input.file_path);
-  const result = computeEditDiff(toolName, input, session.workdir, { redact: claudePublish.text });
+  const result = computeEditDiff(toolName, input, session.workdir, { redact: claudePublish.diffSource });
   if (!result) return null;
   return {
     file_path: absPath,
@@ -6354,14 +6354,15 @@ function handleClaudeEvent(session, event) {
         session.pendingPlan = planText;
         session.pendingPlanDenialId = planDenial.tool_use_id;
 
-        const planPreview = planText.length > 500
-          ? planText.slice(0, 500) + '…'
-          : planText;
+        const safePlanText = claudePublish.text(planText);
+        const planPreview = safePlanText.length > 500
+          ? safePlanText.slice(0, 500) + '…'
+          : safePlanText;
 
         const plainPlan = `--- Plan Ready ---\n\n${planPreview}\n\nReply "build" to execute, or send feedback.`;
         session.sendCallback(plainPlan);
         // The card's mirror in the tracker (lib/plan-approval-items.js).
-        void planItems.opened(session, planText, { toolUseId: planDenial.tool_use_id });
+        void planItems.opened(session, safePlanText, { toolUseId: planDenial.tool_use_id });
       }
 
       // Held for a steered turn: the turn-end work below waits for its result.
