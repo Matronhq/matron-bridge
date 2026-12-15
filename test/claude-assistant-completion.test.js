@@ -72,6 +72,25 @@ describe('complete Claude assistant blocks', () => {
     expect(h.streams).toEqual([]);
   });
 
+  it.each([
+    { interactive: false, flag: 'aborted' },
+    { interactive: false, flag: 'isAbortedMidStream' },
+    { interactive: true, flag: 'aborted' },
+    { interactive: true, flag: 'isAbortedMidStream' },
+  ])('withholds explicitly aborted assistant text and a repeated result: %j', ({ interactive, flag }) => {
+    const h = publicationHarness({ interactive });
+    const cut = '-----BEGIN PRIVATE KEY-----\nfixture-private-value';
+    h.event({ ...assistant(cut), [flag]: true });
+    h.event({ type: 'result', result: cut, is_error: true });
+    expect(h.messages).toEqual(['[Output withheld: incomplete assistant message]']);
+    expect(JSON.stringify([h.messages, h.history, h.streams])).not.toContain('fixture-private-value');
+    h.event(assistant(text, 'recovered-message'));
+    if (!interactive) h.event({ type: 'result', result: text });
+    expect(h.messages.at(-1)).toContain('The check passed.');
+    expect(h.messages.at(-1)).toContain('[REDACTED');
+    expect(h.messages.at(-1)).not.toContain('fixture-private-value');
+  });
+
   it('publishes only after a transcript JSON record is complete', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'claude-completion-'));
     const file = path.join(dir, 'transcript.jsonl');

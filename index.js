@@ -5906,6 +5906,10 @@ function handleClaudeEvent(session, event) {
       // stream-json and the interactive transcript. stop_reason can still be
       // null: it describes the API message, not this block's completeness.
       // Actual partial text arrives as `stream_event`, which we do not publish.
+      // Interrupted blocks are the exception: stdout and transcripts carry
+      // different explicit abort flags. Their text must stay withheld even if
+      // the following result repeats it without those flags.
+      const isAborted = event.aborted === true || event.isAbortedMidStream === true;
       const messageId = event.message?.id;
 
       let textParts = content.filter(b => b.type === 'text' && b.text).map(b => b.text);
@@ -5932,6 +5936,7 @@ function handleClaudeEvent(session, event) {
           flushResponse(session);
         }
         session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
+        session._responseIsPartial = isAborted;
 
         // iv-mode: flush this assistant chunk NOW rather than waiting for
         // /turn-end. Two reasons: (1) the Stop hook races the transcript
@@ -6789,7 +6794,8 @@ function flushResponse(session) {
 
   if (!text) return;
   if (session.agent !== 'codex') {
-    text = claudePublish.text(text);
+    text = session._responseIsPartial ? '[Output withheld: incomplete assistant message]' : claudePublish.text(text);
+    session._responseIsPartial = false;
   }
 
   // /context reports get trimmed to their Model/Tokens headline — the full
