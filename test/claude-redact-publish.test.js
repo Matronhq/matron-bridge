@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, rmSync } from
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { spawnSync } from 'node:child_process';
 import { createPublishRedactor } from '../lib/redact.js';
 import { createClaudePublishGuard, PENDING_REDACTION_TEXT } from '../lib/claude-publish.js';
 import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib/tool-stream-pump.js';
@@ -159,7 +160,7 @@ it('redacts a task description before its display cap', () => {
 it('withholds oversized operator-pattern records before any truncation', () => {
   const pattern = "patterns:\n  - name: multiline\n    regex: 'BEGIN[\\s\\S]*END'";
   const safe = createClaudePublishGuard({ redact: createPublishRedactor({ configPath: '/fixture/policy.yaml', env: {},
-    readFileSyncFn: () => pattern, log: { warn() {} },
+    readFileSyncFn: () => pattern, log: { warn() {} }, throwOnOversize: true,
   }) });
   const secret = 'BEGIN\n' + 'fixture-data\n'.repeat(30000) + 'END';
   expect(safe.text(secret)).not.toContain('fixture-data');
@@ -184,3 +185,22 @@ it('keeps complete large baseline-only output and diffs', () => {
   expect(diff.removed).toBe(0);
   expect(diff.diff).toContain('+added line');
 });
+
+
+it('publishes a literal oversize marker without treating it as policy metadata', () => {
+  const text = 'Documentation quotes [REDACTED-OVERSIZE: example].';
+  expect(guard().text(text)).toBe(text);
+  expect(guard().diffSource(text)).toBe(text);
+});
+
+it('redacts a large YAML dump without repeatedly splitting its remaining tail', () => {
+  const moduleUrl = new URL('../lib/redact.js', import.meta.url).href;
+  const script = `import { createPublishRedactor } from ${JSON.stringify(moduleUrl)};
+    const source = 'TOKEN: |\\n  fixture-value\\n'.repeat(50000);
+    const safe = createPublishRedactor({ env: {} })(source);
+    process.stdout.write(JSON.stringify({ redacted: !safe.includes('fixture-value'), blocks: (safe.match(/REDACTED/g) || []).length }));`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 10000, encoding: 'utf8' });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ redacted: true, blocks: 50000 });
+}, 15000);
