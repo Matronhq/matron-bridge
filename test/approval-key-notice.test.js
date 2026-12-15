@@ -120,6 +120,41 @@ describe('approval-key setup notice', () => {
     s.cleanup();
   });
 
+  it('moves the key on when the journal replays a notice older than the interval', async () => {
+    const s = setup();
+    mkdirSync(s.file); // the earlier notice's time was never saved
+    s.client.create
+      .mockResolvedValueOnce({ status: 200, data: { item: { num: 3, created_at: T0 - 30 * DAY } } })
+      .mockResolvedValueOnce({ status: 201, data: { item: { num: 9, created_at: T0 } } });
+    const n = createApprovalKeyNotice({ client: s.client, file: s.file, account: 'alice', now: () => T0 });
+    expect(await n.maybeFile({ convoId: 'c1', label: 'A' })).toBe(true);
+    expect(s.client.create.mock.calls.map((c) => c[1].idemKey)).toEqual([
+      'approval-key-setup:alice:0',
+      `approval-key-setup:alice:${T0 - 30 * DAY}`,
+    ]);
+    expect(await n.maybeFile({ convoId: 'c1', label: 'B' })).toBe(false);
+    expect(s.client.create).toHaveBeenCalledTimes(2);
+    s.cleanup();
+  });
+
+  it('a recent replay counts as the week\'s notice', async () => {
+    const s = setup({ create: async () => ({ status: 200, data: { item: { num: 3, created_at: T0 - DAY } } }) });
+    expect(await s.notice.maybeFile({ convoId: 'c1', label: 'A' })).toBe(true);
+    expect(s.client.create).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(s.file, 'utf8'))).toEqual({ alice: T0 - DAY });
+    s.cleanup();
+  });
+
+  it('does not call a multi-use link one-time', async () => {
+    const s = setup();
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A', oneTime: false });
+    const body = s.client.create.mock.calls[0][0].body;
+    expect(body).toContain('as a plain browser link');
+    expect(body).not.toContain('one-time');
+    expect(noticeBody('A')).toContain('as a plain one-time link');
+    s.cleanup();
+  });
+
   it('holds the limit in memory when the state file cannot be written', async () => {
     const s = setup();
     mkdirSync(s.file); // a directory where the file should be: every write fails
@@ -163,7 +198,7 @@ describe('approval-key setup notice wiring', () => {
   });
 
   it('the share does not wait on it, and a failure cannot fail the share', () => {
-    expect(share).toMatch(/\n\s+approvalKeyNotice\.maybeFile\(\{ convoId, label \}\)\.catch\(\(\) => \{\}\);/);
+    expect(share).toMatch(/\n\s+approvalKeyNotice\.maybeFile\(\{ convoId, label, oneTime: record\.oneTime \}\)\.catch\(\(\) => \{\}\);/);
     expect(share).not.toMatch(/await approvalKeyNotice/);
   });
 

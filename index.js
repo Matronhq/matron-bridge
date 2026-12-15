@@ -15216,7 +15216,7 @@ const apiServer = createServer(async (req, res) => {
         // went out plainly, so tell the person a key would put Face ID in
         // front of it. After the share, never awaited, never failing it.
         if (needsApproval === false && convoId && process.env.MATRON_SENSITIVE_FACE_ID === '1') {
-          approvalKeyNotice.maybeFile({ convoId, label }).catch(() => {});
+          approvalKeyNotice.maybeFile({ convoId, label, oneTime: record.oneTime }).catch(() => {});
         }
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
