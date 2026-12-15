@@ -189,7 +189,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 import { parseTimerCommand, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
-import { promptButtons, promptResponseForButton } from './lib/prompt-buttons.js';
+import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
 import { sendDelayedPromptAnswer, writePromptAnswer } from './lib/prompt-answer-delivery.js';
@@ -4829,6 +4829,10 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
 // Surface a detected TUI prompt to the user as a multiple-choice question.
 async function handleInteractivePrompt(session, prompt) {
   if (!session.sendCallback) return;
+  if (prompt.questionComplete === false) {
+    session.sendCallback(INCOMPLETE_PROMPT_NOTICE);
+    return;
+  }
   // Surface claude's explanatory prose (rendered above the menu) BEFORE the
   // question, so the user has the reasoning when choosing. In iv-mode that
   // prose only reaches the transcript after the answer, but it's on the live
@@ -4895,7 +4899,7 @@ async function handleInteractivePrompt(session, prompt) {
   ].join('');
   const plain = [
     'Claude is asking:',
-    prompt.question || '',
+    promptQuestionForDisplay(prompt),
     '',
     ...optionLines,
     '',
@@ -4906,10 +4910,16 @@ async function handleInteractivePrompt(session, prompt) {
 
 // If the session has a pending TUI prompt and the user's message looks like
 // a valid response, send the keystroke and return true (so the message isn't
-// also forwarded to claude as a regular user message).
+// also forwarded to claude as a regular user message). 'refused' consumes
+// unsafe answers without recording them as delivered turn causes.
 function maybeResolveInteractivePrompt(session, userText) {
   const p = session.pendingInteractivePrompt;
   if (!p) return false;
+  if (p.questionComplete === false) {
+    if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
+    session.sendCallback?.(INCOMPLETE_PROMPT_NOTICE);
+    return 'refused';
+  }
   const trimmed = (userText || '').trim().toLowerCase();
   const mirrorAnswer = (text) => recordUserAnswer(session, text);
 
@@ -5163,23 +5173,14 @@ function handleInteractiveScreenUpdate(session, update) {
 // Safety net for iv-mode: the detector emits `unclassified-prompt` when the
 // settled screen looks like a selection menu it couldn't parse into buttons
 // (e.g. option labels too long). Without this the user would be blind while the
-// TUI waits. Surface a best-effort, cleaned screen dump so they can answer; a
-// later bare number/letter reply is sent as raw keystrokes (see the message
-// handler) to drive the open menu. Detector-side dedup prevents repeats.
-function handleUnclassifiedPrompt(session, { screen }) {
+// TUI waits. Surface a refusal with a cancellation route; an unparsed screen
+// cannot establish the full question. Detector-side dedup prevents repeats.
+function handleUnclassifiedPrompt(session, _update) {
   if (!session.sendCallback) return;
-  // Clean the raw screen: drop blank lines, keep the tail (the menu sits at the
-  // bottom), and cap length so we don't dump the whole terminal.
-  const cleaned = String(screen || '')
-    .split('\n')
-    .map(l => l.replace(/\s+$/, ''))
-    .filter(l => l.trim().length > 0)
-    .slice(-20)
-    .join('\n')
-    .slice(0, 1500);
-  if (!cleaned) return;
-  const plain = `⚠️ Claude is waiting for input I couldn't turn into buttons. Reply with the option number shown (or send !esc to cancel):\n\n${cleaned}`;
-  session.sendCallback(plain);
+  // Unparsed screens cannot prove that the command/question is complete.
+  // Do not turn a cropped screen dump into a raw-keystroke approval route.
+  session.pendingInteractivePrompt = null;
+  session.sendCallback(INCOMPLETE_PROMPT_NOTICE);
   session.pendingUnclassifiedPrompt = true;
   // Unconditional (dedupes internally) — see the matching iv-prompt handler.
   journalSessionState(session, 'waiting');
@@ -10122,29 +10123,17 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     return;
   }
 
-  if (session.iv && maybeResolveInteractivePrompt(session, trimmed)) {
-    session.pendingUnclassifiedPrompt = false;
-    joinHeldTurn(session, causes);
+  const interactiveAnswer = session.iv && maybeResolveInteractivePrompt(session, trimmed);
+  if (interactiveAnswer) {
+    if (interactiveAnswer === true) {
+      session.pendingUnclassifiedPrompt = false;
+      joinHeldTurn(session, causes);
+    }
     return;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
-    if (/^\d{1,3}$/.test(trimmed)) {
-      session.pendingUnclassifiedPrompt = false;
-      session.iv.respondToPrompt({ kind: 'numbered', key: trimmed }, { resetDetector: false });
-      joinHeldTurn(session, causes);
-      return;
-    }
-    if (/^[a-zA-Z]$/.test(trimmed)) {
-      session.pendingUnclassifiedPrompt = false;
-      session.iv.respondToPrompt({ kind: 'lettered', key: trimmed }, { resetDetector: false });
-      joinHeldTurn(session, causes);
-      return;
-    }
-    // Not a valid selector — do NOT type it into the still-open menu (it
-    // would desync the PTY). Notice instead of silently dropping it.
-    journalPublishNotice(journalConvoIdFor(session),
-      "That doesn't look like one of the options. Reply with the option number shown, or send !esc to cancel the menu.");
+    journalPublishNotice(journalConvoIdFor(session), INCOMPLETE_PROMPT_NOTICE);
     return;
   }
 
@@ -10191,6 +10180,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     sendRescueKeystroke: async (rescue) => {
       const ctx = journalSessionCommandCtx(session);
       if (rescue === 'enter') {
+        if (session.pendingInteractivePrompt?.questionComplete === false || session.pendingUnclassifiedPrompt) {
+          ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
+          return;
+        }
         try {
           session.iv.sendKeystroke('enter');
           ctx.sendReply('↵ Sent Enter to claude. If you had text queued in the input box, it should submit now.');
@@ -10200,8 +10193,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
         return;
       }
       try {
-        session.iv.sendKeystroke('esc');
-        session.pendingUnclassifiedPrompt = false;
+        if (!cancelInteractivePrompt(session)) {
+          ctx.sendReply('Could not send Esc: the interactive session is no longer running.');
+          return;
+        }
         if (session.busy) {
           session.busy = false;
           // Esc cancels the turn: the user deliberately ended it, so there is
@@ -10212,7 +10207,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           inflightMarker.noteTurnEnd(journalConvoIdFor(session));
           endTurn(session);
         }
-        ctx.sendReply('⎋ Sent Esc to claude (cancels the current turn / dismisses prompts).');
+        ctx.sendReply(session.iv.detector?.cancelling
+          ? '⎋ Sent Esc. Replies stay blocked until Claude confirms dismissal. If it does not, use /restart to recover.'
+          : '⎋ Sent Esc to claude (cancels the current turn / dismisses prompts).');
       } catch (err) {
         ctx.sendReply(`Could not send Esc: ${err.message}`);
       }
@@ -10353,9 +10350,10 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
   // what Matron was actually shown.
   if (session.iv && session.pendingInteractivePrompt) {
     const p = session.pendingInteractivePrompt;
+    if (p.questionComplete === false) return null;
     const built = promptButtons(p);
     if (built) {
-      const resolved = resolvePromptChoice(built.buttons, choice);
+      const resolved = resolveInteractivePromptChoice(p, choice);
       if (resolved) {
         const resp = promptResponseForButton(p, resolved.index);
         if (resp) {
@@ -10370,6 +10368,7 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
         }
       }
     }
+    if (choice != null) return null;
     // No option match (or promptButtons() returned null — a free-text-only /
     // multi-select prompt that was never journaled as structured `prompt`
     // options in the first place). Fall back to the prompt's own free-text
@@ -11643,6 +11642,7 @@ function pendingPeerFor(roomId) {
 function sessionOccupiedForRoomDelivery(session) {
   return !!session.busy || !!session._awaitingInputReady
     || !!session.waitingForAnswer || !!session.pendingInteractivePrompt
+    || !!session.pendingUnclassifiedPrompt
     || effortFlowHoldsInput(session) || signInDialogHoldsInput(session);
 }
 
