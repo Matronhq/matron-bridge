@@ -83,6 +83,7 @@ import { createTransferSender } from './lib/transfer-sender.js';
 import { createTransferOutcomeNotify } from './lib/transfer-outcome.js';
 import { createTransferReceiver } from './lib/transfer-receiver.js';
 import { createItemsHandlers } from './lib/items-tools.js';
+import { redactViewerLinkFields } from './lib/viewer-link-redaction.js';
 import { createReminderHandlers } from './lib/reminder-tools.js';
 import { createRestartNotes, takeNoteDeliveries, restartNoteTurnText } from './lib/restart-notes.js';
 import { createNoteDelivery } from './lib/restart-note-delivery.js';
@@ -14286,6 +14287,10 @@ async function respondAgentChatRoute(res, data, handler, describe) {
   let status, resBody;
   try { ({ status, body: resBody } = await handler(data)); }
   catch (e) { status = 500; resBody = { error: e?.message || 'internal error' }; }
+  // Tracker, search and room tools can read the same prose as the journal
+  // proxy. Redact only this response copy, after tap verification and writes;
+  // the owner's apps still receive the stored link through their own channel.
+  resBody = redactViewerLinkFields(resBody);
   try { describe(status, resBody); } catch { /* debug lines must never break the response */ }
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(resBody));
