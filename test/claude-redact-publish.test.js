@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { createPublishRedactor } from '../lib/redact.js';
 import { createClaudePublishGuard, PENDING_REDACTION_TEXT } from '../lib/claude-publish.js';
 import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib/tool-stream-pump.js';
+import { computeEditDiff } from '../lib/edit-diff.js';
 import { openOwnLiveLog } from '../lib/live-log-dir.js';
 import { armReplyRef, settleReplyRef, streamRefFor } from '../lib/journal-stream.js';
 
@@ -67,13 +68,15 @@ it('redacts complete multiline values before an assistant message is split', () 
 it('never publishes a partial assistant prefix', () => {
   const stream = vi.fn();
   const context = vm.createContext({ JOURNAL_ENABLED: true, journalConvoIdFor: () => 'convo', streamRefFor,
-    PENDING_REDACTION_TEXT, journalPublisher: { stream, endStream() {} },
+    PENDING_REDACTION_TEXT, AGENT_CODEX: 'codex', journalPublisher: { stream, endStream() {} },
   });
   vm.runInContext(sourceOf('journalStream'), context);
   const session = {};
   for (let i = 1; i <= fixture.length; i++) context.journalStream(session, 'message', fixture.slice(0, i));
   expect(stream).toHaveBeenCalled();
   expect(stream.mock.calls.every(call => call[2] === PENDING_REDACTION_TEXT)).toBe(true);
+  context.journalStream({ agent: 'codex' }, 'message', 'already sanitized by Codex');
+  expect(stream.mock.calls.at(-1)[2]).toBe('already sanitized by Codex');
 });
 
 it('does not send raw command chunks through live, resync or final flush', async () => {
@@ -120,4 +123,34 @@ describe('real log completion handler', () => {
     expect(result.payload.snippet).toContain('withheld');
     expect(JSON.stringify(result)).not.toContain(fixture);
   });
+});
+
+
+it('redacts both sources of parent and child diff cards before rendering or truncation', () => {
+  const secret = 'password: |\n  fixture-old-value\n  another-line\n';
+  const file = logFile(secret);
+  const context = vm.createContext({ path, computeEditDiff, claudePublish: guard(), generateFileLink: () => null });
+  vm.runInContext(sourceOf('buildEditDiffPayload'), context);
+  const session = { workdir: path.dirname(file) };
+  const updated = 'header\npassword: |\n  fixture-new-value\n  more-lines\n';
+  for (const [tool, input] of [
+    ['Edit', { file_path: file, old_string: secret, new_string: updated }],
+    ['MultiEdit', { file_path: file, edits: [{ old_string: secret, new_string: updated }] }],
+    ['Write', { file_path: file, content: updated }],
+    ['Write', { file_path: file, content: 'token="' + 'fixture-data\n'.repeat(500) + '"\nnew value' }],
+  ]) {
+    const payload = context.buildEditDiffPayload(session, tool, input, null);
+    expect(payload).not.toBeNull();
+    expect(payload.diff).not.toMatch(/fixture-old-value|another-line|fixture-new-value|more-lines|fixture-data/);
+    expect(payload.diff).toContain('[REDACTED');
+  }
+});
+
+it('redacts a task description before its display cap', () => {
+  const start = source.indexOf("const desc = claudePublish.text(input.description");
+  const snippet = source.slice(start, source.indexOf("isKeyEvent = true;", start));
+  const context = vm.createContext({ claudePublish: guard(), input: { description: 'token="' + 'fixture-data'.repeat(40) + '"' } });
+  vm.runInContext(`let indicator; ${snippet}; this.result = indicator;`, context);
+  expect(context.result).not.toContain('fixture-data');
+  expect(context.result).toContain('[REDACTED');
 });

@@ -2470,7 +2470,7 @@ function buildEditDiffPayload(session, toolName, input, label) {
   const absPath = path.isAbsolute(input.file_path)
     ? input.file_path
     : path.join(session.workdir, input.file_path);
-  const result = computeEditDiff(toolName, input, session.workdir);
+  const result = computeEditDiff(toolName, input, session.workdir, { redact: claudePublish.text });
   if (!result) return null;
   return {
     file_path: absPath,
@@ -2969,7 +2969,7 @@ function journalSpawnStatus(session) {
 // thread it into the durable publish (see sendToRoom) and the client retires
 // the overlay by ref. replaceText is the full cumulative message text so far
 // (latest-wins), never a delta — see the publisher's wire-contract comment.
-function journalStream(session, messageId, _replaceText) {
+function journalStream(session, messageId, replaceText) {
   if (!JOURNAL_ENABLED) return;
   const convoId = journalConvoIdFor(session);
   if (!convoId) return;
@@ -2989,7 +2989,7 @@ function journalStream(session, messageId, _replaceText) {
   session._journalStreamMsgId = messageId;
   // A partial quote/PEM/operator pattern cannot be safely redacted. Never send
   // a raw prefix, even ephemerally; flushResponse publishes the complete text.
-  journalPublisher.stream(convoId, nextRef, PENDING_REDACTION_TEXT);
+  journalPublisher.stream(convoId, nextRef, session.agent === AGENT_CODEX ? replaceText : PENDING_REDACTION_TEXT);
 }
 
 // Retire a still-open streaming overlay that was NOT already retired by a
@@ -4254,7 +4254,7 @@ function finishCodexTurn(session, {
 
   if (!discardOutput) {
     if (session.toolCalls.length > 0 && session.showWorking && session.sendCallback) {
-      for (const chunk of splitMessage(claudePublish.text(session.toolCalls.join('\n')))) session.sendCallback(chunk);
+      for (const chunk of splitMessage(session.toolCalls.join('\n'))) session.sendCallback(chunk);
     }
     flushResponse(session);
   } else {
@@ -6147,7 +6147,7 @@ function handleClaudeEvent(session, event) {
           } else if (toolName === 'WebFetch' && input.url) {
             indicator = `🌐 ${input.url}`;
           } else if (toolName === 'Task' || toolName === 'Agent') {
-            const desc = (input.description || input.prompt || '').slice(0, 80);
+            const desc = claudePublish.text(input.description || input.prompt || '').slice(0, 80);
             indicator = `🔀 Subtask: ${desc}`;
             isKeyEvent = true;
             // Trigger the subagent watcher's discovery burst — the new
@@ -8021,10 +8021,8 @@ async function sendLiveOutputEvent(session, { command }) {
 }
 
 // Completion seam for a journal-streamed Bash command: stop the pump, flush
-// whatever it hasn't caught up to yet, read only the tee log's TAIL via a
-// positioned read (never the whole file — see finalizeToolStreamEntry),
-// upload that tail as a media blob (with a truncation marker line prepended
-// when the read was actually capped), and publish the durable tool_output
+// any pending work, read a bounded log, redact complete records (withhold
+// incomplete ones), upload the safe bytes, and publish the durable tool_output
 // completion (spec §5.3) whose payload.message_ref retires the live overlay
 // on viewing clients and frees the server-side buffer. Called from the
 // tool_result handler (normal end, denied included) and killSession
@@ -8094,23 +8092,8 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
       }
       let blobRef = null;
       if (logBuf && logBuf.length > 0) {
-        // logBuf is already the tail-capped read above: the end of a long
-        // log (the failure, the summary) is worth more than its head. When
-        // the true on-disk size exceeded the cap, prepend a marker line to
-        // the UPLOADED bytes only — never the snippet (derived from logBuf
-        // below, untouched by this), and never opts.truncated in the
-        // payload (that field means something else entirely: matron-tee's
-        // own per-command output cap) — so a blob reader knows it's looking
-        // at a silent tail slice, not the whole log.
-        const wasCapped = logSize > TOOL_LOG_UPLOAD_MAX_BYTES;
-        const uploadBytes = wasCapped
-          ? Buffer.concat([
-              Buffer.from(`[log truncated: showing last ${TOOL_LOG_UPLOAD_MAX_BYTES} of ${logSize} bytes]\n`, 'utf-8'),
-              logBuf,
-            ])
-          : logBuf;
         const media = await journalPublisher.uploadMedia({
-          bytes: uploadBytes,
+          bytes: logBuf,
           contentType: 'text/plain; charset=utf-8',
           name: `tool-output-${toolUseId}.log`,
         });
