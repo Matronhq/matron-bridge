@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -38,7 +38,9 @@ describe('approval-key setup notice', () => {
       body: noticeBody('Demo key'),
       labels: [APPROVAL_KEY_SETUP_LABEL],
       convo_id: 'c1',
+      private: true,
     });
+    expect(s.client.create.mock.calls[0][1]).toEqual({ idemKey: 'approval-key-setup:alice:0' });
     expect(NOTICE_TITLE).toBe('A secret reached you as a browser link');
     expect(APPROVAL_KEY_SETUP_LABEL).toBe('approval-key-setup');
     expect(s.client.create.mock.calls[0][0]).not.toHaveProperty('actions');
@@ -80,6 +82,50 @@ describe('approval-key setup notice', () => {
     expect(await s.notice.maybeFile({ convoId: 'c1', label: 'A' })).toBe(false);
     expect(await s.notice.maybeFile({ convoId: 'c1', label: 'A' })).toBe(false);
     expect(s.client.create).toHaveBeenCalledTimes(2);
+    s.cleanup();
+  });
+
+  it('is private, so it never reaches anyone the mission is shared with', async () => {
+    const s = setup();
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' });
+    expect(s.client.create.mock.calls[0][0].private).toBe(true);
+    s.cleanup();
+  });
+
+  it('files nothing until the account name is known, then files once', async () => {
+    let name = null;
+    const s = setup();
+    const n = createApprovalKeyNotice({ client: s.client, file: s.file, account: () => name, now: () => T0 });
+    expect(await n.maybeFile({ convoId: 'c1', label: 'A' })).toBe(false);
+    expect(s.client.create).not.toHaveBeenCalled();
+    name = 'alice';
+    expect(await n.maybeFile({ convoId: 'c1', label: 'A' })).toBe(true);
+    expect(await n.maybeFile({ convoId: 'c1', label: 'A' })).toBe(false);
+    expect(s.client.create).toHaveBeenCalledTimes(1);
+    s.cleanup();
+  });
+
+  it('retries a lost response under the same idempotency key, and a new window gets a new key', async () => {
+    let status = 0;
+    const s = setup({ create: async () => ({ status, data: {} }) });
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' });
+    status = 200; // the journal had stored it: the retry is its replay
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' });
+    const keys = s.client.create.mock.calls.map((c) => c[1].idemKey);
+    expect(keys).toEqual(['approval-key-setup:alice:0', 'approval-key-setup:alice:0']);
+    s.advance(NOTICE_INTERVAL_MS);
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' });
+    expect(s.client.create.mock.calls[2][1].idemKey).toBe(`approval-key-setup:alice:${T0}`);
+    s.cleanup();
+  });
+
+  it('holds the limit in memory when the state file cannot be written', async () => {
+    const s = setup();
+    mkdirSync(s.file); // a directory where the file should be: every write fails
+    const n = createApprovalKeyNotice({ client: s.client, file: s.file, account: 'alice', now: () => T0 });
+    expect(await n.maybeFile({ convoId: 'c1', label: 'A' })).toBe(true);
+    expect(await n.maybeFile({ convoId: 'c1', label: 'B' })).toBe(false);
+    expect(s.client.create).toHaveBeenCalledTimes(1);
     s.cleanup();
   });
 
