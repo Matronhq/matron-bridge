@@ -898,7 +898,7 @@ describe('missions handlers', () => {
   });
 
   describe('short mission name (conversations on a mission are named "[xx] <name>")', () => {
-    const BAD = 'name must be a non-empty string of at most 20 characters';
+    const BAD = 'name must be a non-empty string of at most 80 characters';
 
     it('start / create: an optional name, trimmed and sent as `name`; omitted when not given', async () => {
       // The created mission's detail: nobody on it yet (a real unassigned create).
@@ -907,13 +907,13 @@ describe('missions handlers', () => {
       expect(client.start.mock.calls[0][0]).not.toHaveProperty('name');
       expect((await h.start({ roomId: '!r:s', title: 'Full description', name: ' Bridge titles ', idem_key: 'k' })).status).toBe(201);
       expect(client.start.mock.calls[1][0]).toEqual({ title: 'Full description', name: 'Bridge titles', convo_id: 'c1' });
-      expect((await h.create({ roomId: '!r:s', title: 'Full description', name: 'n'.repeat(20) })).status).toBe(201);
-      expect(client.create.mock.calls[0][0]).toEqual({ title: 'Full description', name: 'n'.repeat(20), convo_id: 'c1', attach: false });
+      expect((await h.create({ roomId: '!r:s', title: 'Full description', name: 'n'.repeat(80) })).status).toBe(201);
+      expect(client.create.mock.calls[0][0]).toEqual({ title: 'Full description', name: 'n'.repeat(80), convo_id: 'c1', attach: false });
     });
 
-    it('start / create: a name that is empty, over 20 characters or not a string is 400 and nothing is sent', async () => {
+    it('start / create: a name that is empty, over 80 characters or not a string is 400 and nothing is sent', async () => {
       const { h, client } = fixture();
-      for (const name of ['', '   ', 'n'.repeat(21), 7, null]) {
+      for (const name of ['', '   ', 'n'.repeat(81), 7, null]) {
         const s = await h.start({ roomId: '!r:s', title: 'M', name });
         expect(s.status).toBe(400); expect(s.body.error).toBe(BAD);
         const c = await h.create({ roomId: '!r:s', title: 'M', name });
@@ -927,7 +927,7 @@ describe('missions handlers', () => {
       const { h, client, session } = fixture();
       session.missionId = 'ms_1';
       expect((await h.update({ roomId: '!r:s', name: ' Short ' })).status).toBe(200);
-      expect((await h.update({ roomId: '!r:s', name: 'x'.repeat(21) })).body.error).toBe(BAD);
+      expect((await h.update({ roomId: '!r:s', name: 'x'.repeat(81) })).body.error).toBe(BAD);
       expect((await h.update({ roomId: '!r:s', mission: 5, name: 'Other', title: 'T' })).status).toBe(200);
       expect(client.update.mock.calls).toEqual([['ms_1', { name: 'Short' }], [5, { title: 'T', name: 'Other' }]]);
     });

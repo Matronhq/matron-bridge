@@ -235,7 +235,7 @@ describe('missions-format against real journal response bodies', () => {
 
   it('a refused mission name says so, instead of the generic limits sentence', () => {
     for (const op of ['start', 'create', 'update']) {
-      expect(formatJournalError(op, { error: 'bad_request', detail: 'name_too_long' })).toBe('the journal rejected the name — a mission name is at most 20 characters (the title can say the rest); shorten it, nothing changed');
+      expect(formatJournalError(op, { error: 'bad_request', detail: 'name_too_long' })).toBe('the journal rejected the name — a mission name is at most 80 characters (at most 20 on a journal from before the longer names); shorten it, the title can say the rest; nothing changed');
       expect(formatJournalError(op, { error: 'bad_request', detail: 'bad_name' })).toMatch(/^the journal rejected the name — it must be a single line/);
     }
     // Any other 400 keeps the generic sentence.
