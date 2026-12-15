@@ -10,6 +10,7 @@ import {
   NOTICE_TITLE,
   NOTICE_INTERVAL_MS,
 } from '../lib/approval-key-notice.js';
+import { reservedLabelIn } from '../lib/reserved-labels.js';
 
 // A secret shared as a plain link because the account has no approval key
 // files one notice, at most once a week per account on this box.
@@ -133,6 +134,10 @@ describe('approval-key setup notice', () => {
     const s = setup({ create: async () => { throw new Error('journal down'); } });
     await expect(s.notice.maybeFile({ convoId: 'c1', label: 'A' })).resolves.toBe(false);
     s.cleanup();
+  });
+
+  it('uses a label agents cannot set themselves', () => {
+    expect(reservedLabelIn([APPROVAL_KEY_SETUP_LABEL])).toBe(APPROVAL_KEY_SETUP_LABEL);
   });
 
   it('clips a long or multi-line label', () => {
