@@ -175,3 +175,12 @@ describe('a user\'s answer or plan approval carries its causes', () => {
     expect(onItem).toContain('approvePlanBuild(session, { sendReply: cmdCtx.sendReply, causes: buildCause ? [buildCause] : null })');
   });
 });
+
+describe('replies carry their turn causes into the journal', () => {
+  it('a reply names its turn causes; a notice never does', () => {
+    const body = fnBody('async function sendToRoom(');
+    expect(body).toContain('if (!notice) {');
+    expect(body).toContain('const turnCauses = replyTurnCauses(journalSession);');
+    expect(body).toContain('if (turnCauses) payload.turn_causes = turnCauses;');
+  });
+});
