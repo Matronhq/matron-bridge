@@ -6175,7 +6175,6 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'result': {
-      session.iv?.detector?.confirmPromptDismissed();
       if (!event.is_error) claudeLogin.ok();
       // The turn is over however it ended (success, error, interrupt): no
       // tool call is in flight, so no slow-tool notice may survive it.

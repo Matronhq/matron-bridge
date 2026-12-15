@@ -193,16 +193,3 @@ it('can recover a latched detector after lifecycle code cleared pending flags', 
   expect(detector.cancelling).toBe(false);
   expect(session.pendingUnclassifiedPrompt).toBe(false);
 });
-
-it('uses a completed CLI result to acknowledge dismissal without a repaint', () => {
-  const detector = new PromptDetector();
-  const notify = vi.fn();
-  detector.cancelPendingPrompt(notify);
-  const context = vm.createContext({ session: { iv: { detector } } });
-  const start = source.indexOf("    case 'result': {") + "    case 'result': {".length;
-  const end = source.indexOf('\n      if (!event.is_error)', start);
-  vm.runInContext(source.slice(start, end), context);
-  expect(notify).toHaveBeenCalledTimes(1);
-  expect(detector.promptIncomplete).toBe(false);
-  expect(detector.cancelling).toBe(false);
-});
