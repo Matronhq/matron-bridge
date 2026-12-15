@@ -171,3 +171,16 @@ it('withholds oversized operator-pattern records before any truncation', () => {
     ['Edit', { old_string: secret, new_string: 'safe replacement' }],
   ]) expect(computeEditDiff(tool, input, path.dirname(file), { redact: safe.diffSource })).toBeNull();
 });
+
+it('keeps complete large baseline-only output and diffs', () => {
+  const safe = createClaudePublishGuard({ redact: createPublishRedactor({ env: {}, oversizePolicy: 'drop' }) });
+  const content = 'ordinary line\n'.repeat(24000);
+  expect(safe.text(content)).toBe(content);
+  expect(safe.log(Buffer.from(content))).toBe(content);
+  const file = logFile(content);
+  const diff = computeEditDiff('Write', { file_path: file, content: content + 'added line\n' }, path.dirname(file), { redact: safe.diffSource });
+  expect(diff).not.toBeNull();
+  expect(diff.added).toBe(1);
+  expect(diff.removed).toBe(0);
+  expect(diff.diff).toContain('+added line');
+});
