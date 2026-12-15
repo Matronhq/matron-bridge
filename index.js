@@ -308,6 +308,7 @@ import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror
 import { seedJournalTitle, applyFallbackTitle, withSessionShort, titleMarkerFor, recordTitleEarned } from './lib/journal-title-seed.js';
 import { createSummaryModel, parseSummaryProviders } from './lib/summary-model.js';
 import { createSummaryModelNag } from './lib/summary-model-nag.js';
+import { createApprovalKeyNotice } from './lib/approval-key-notice.js';
 import { createLoginExpiryNotice, isLoginExpiredText, loginExpiredFromAssistantEvent, loginExpiredMessage, loginExpiredCardText, loginButtons } from './lib/login-expiry.js';
 import { createTitleSummary } from './lib/title-summary.js';
 import { activityStateChanged, truncateActivityDetail, shouldResumeThinkingAfterTool } from './lib/journal-activity.js';
@@ -1387,6 +1388,16 @@ const sensitiveView = createSensitiveView({
   journalHost: APPROVAL_CONFIG.journalHost,
   user: () => journalIdentity.name(),
   log: console,
+});
+// A secret that went out as a plain link because the account has no approval
+// key gets one tracker notice (labelled `approval-key-setup`, which the apps
+// answer with a "Set Up Approval Key" button), at most once a week per
+// account on this box (lib/approval-key-notice.js).
+const approvalKeyNotice = createApprovalKeyNotice({
+  client: itemsClient,
+  file: path.join(os.homedir(), '.matron-bridge-approval-key-notice.json'),
+  account: () => journalIdentity.name(),
+  log: (m) => console.log(m),
 });
 
 const trackerUrlBaseNow = () => trackerUrlBase({ httpBase: journalHttpBase, userName: journalIdentity.name() });
@@ -15200,6 +15211,13 @@ const apiServer = createServer(async (req, res) => {
           }
           debug(`Cleaned up expired sensitive data: ${sensitiveId}`);
         }, ttlSeconds * 1000);
+
+        // Face ID is on but the account has no approval key: the link above
+        // went out plainly, so tell the person a key would put Face ID in
+        // front of it. After the share, never awaited, never failing it.
+        if (needsApproval === false && convoId && process.env.MATRON_SENSITIVE_FACE_ID === '1') {
+          approvalKeyNotice.maybeFile({ convoId, label }).catch(() => {});
+        }
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({

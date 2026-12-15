@@ -1,0 +1,122 @@
+import { describe, it, expect, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import {
+  createApprovalKeyNotice,
+  clipLabel,
+  noticeBody,
+  APPROVAL_KEY_SETUP_LABEL,
+  NOTICE_TITLE,
+  NOTICE_INTERVAL_MS,
+} from '../lib/approval-key-notice.js';
+
+// A secret shared as a plain link because the account has no approval key
+// files one notice, at most once a week per account on this box.
+
+const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+const T0 = Date.UTC(2026, 0, 5, 12);
+const DAY = 24 * 60 * 60_000;
+
+function setup({ create = async () => ({ status: 201, data: { item: { num: 7 } } }), account = 'alice' } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'approval-key-notice-'));
+  const file = path.join(dir, 'state.json');
+  let t = T0;
+  const client = { create: vi.fn(create) };
+  const make = () => createApprovalKeyNotice({ client, file, account: () => account, now: () => t });
+  return { client, file, make, notice: make(), advance: (ms) => { t += ms; }, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+describe('approval-key setup notice', () => {
+  it('files one notice the first time a secret goes out as a plain link', async () => {
+    const s = setup();
+    expect(await s.notice.maybeFile({ convoId: 'c1', label: 'Demo key' })).toBe(true);
+    expect(s.client.create).toHaveBeenCalledTimes(1);
+    expect(s.client.create.mock.calls[0][0]).toEqual({
+      kind: 'notice',
+      title: NOTICE_TITLE,
+      body: noticeBody('Demo key'),
+      labels: [APPROVAL_KEY_SETUP_LABEL],
+      convo_id: 'c1',
+    });
+    expect(NOTICE_TITLE).toBe('A secret reached you as a browser link');
+    expect(APPROVAL_KEY_SETUP_LABEL).toBe('approval-key-setup');
+    expect(s.client.create.mock.calls[0][0]).not.toHaveProperty('actions');
+    expect(JSON.parse(readFileSync(s.file, 'utf8'))).toEqual({ alice: T0 });
+    s.cleanup();
+  });
+
+  it('skips within seven days, also after a restart', async () => {
+    const s = setup();
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' });
+    s.advance(6 * DAY);
+    expect(await s.notice.maybeFile({ convoId: 'c1', label: 'B' })).toBe(false);
+    expect(await s.make().maybeFile({ convoId: 'c2', label: 'C' })).toBe(false);
+    expect(s.client.create).toHaveBeenCalledTimes(1);
+    s.cleanup();
+  });
+
+  it('files again once seven days have passed', async () => {
+    const s = setup();
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' });
+    s.advance(NOTICE_INTERVAL_MS);
+    expect(await s.make().maybeFile({ convoId: 'c1', label: 'B' })).toBe(true);
+    expect(s.client.create).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(readFileSync(s.file, 'utf8'))).toEqual({ alice: T0 + NOTICE_INTERVAL_MS });
+    s.cleanup();
+  });
+
+  it('keeps time per account', async () => {
+    const s = setup();
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' });
+    const bob = createApprovalKeyNotice({ client: s.client, file: s.file, account: 'bob', now: () => T0 + DAY });
+    expect(await bob.maybeFile({ convoId: 'c1', label: 'A' })).toBe(true);
+    expect(JSON.parse(readFileSync(s.file, 'utf8'))).toEqual({ alice: T0, bob: T0 + DAY });
+    s.cleanup();
+  });
+
+  it('records nothing when the journal does not take it, so the next share tries again', async () => {
+    const s = setup({ create: async () => ({ status: 0, data: {} }) });
+    expect(await s.notice.maybeFile({ convoId: 'c1', label: 'A' })).toBe(false);
+    expect(await s.notice.maybeFile({ convoId: 'c1', label: 'A' })).toBe(false);
+    expect(s.client.create).toHaveBeenCalledTimes(2);
+    s.cleanup();
+  });
+
+  it('never rejects when filing throws', async () => {
+    const s = setup({ create: async () => { throw new Error('journal down'); } });
+    await expect(s.notice.maybeFile({ convoId: 'c1', label: 'A' })).resolves.toBe(false);
+    s.cleanup();
+  });
+
+  it('clips a long or multi-line label', () => {
+    expect(clipLabel('a\n  b')).toBe('a b');
+    const long = clipLabel('x'.repeat(200));
+    expect(long).toHaveLength(80);
+    expect(long.endsWith('…')).toBe(true);
+    expect(noticeBody('Demo key')).toContain('"Demo key"');
+    expect(noticeBody('Demo key')).toContain('Settings ▸ Approval keys');
+  });
+});
+
+// index.js cannot be imported in-process, so the wiring is pinned by source
+// inspection like the other *-wiring tests.
+describe('approval-key setup notice wiring', () => {
+  const start = index.indexOf("if (url.pathname === '/share-sensitive')");
+  const share = index.slice(start, index.indexOf('const sensitiveRevealMatch', start));
+
+  it('files only when Face ID is on and the account has no key, after the share is stored', () => {
+    const call = share.indexOf('approvalKeyNotice.maybeFile(');
+    expect(call).toBeGreaterThan(share.indexOf('pendingSensitiveData.set('));
+    expect(share.slice(call - 200, call)).toMatch(/needsApproval === false && convoId && process\.env\.MATRON_SENSITIVE_FACE_ID === '1'/);
+  });
+
+  it('the share does not wait on it, and a failure cannot fail the share', () => {
+    expect(share).toMatch(/\n\s+approvalKeyNotice\.maybeFile\(\{ convoId, label \}\)\.catch\(\(\) => \{\}\);/);
+    expect(share).not.toMatch(/await approvalKeyNotice/);
+  });
+
+  it('keeps its state beside the other bridge state files', () => {
+    expect(index).toMatch(/file: path\.join\(os\.homedir\(\), '\.matron-bridge-approval-key-notice\.json'\)/);
+  });
+});
