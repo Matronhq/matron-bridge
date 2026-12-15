@@ -6175,6 +6175,7 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'result': {
+      session.iv?.detector?.confirmPromptDismissed();
       if (!event.is_error) claudeLogin.ok();
       // The turn is over however it ended (success, error, interrupt): no
       // tool call is in flight, so no slow-tool notice may survive it.
@@ -10207,7 +10208,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           inflightMarker.noteTurnEnd(journalConvoIdFor(session));
           endTurn(session);
         }
-        ctx.sendReply('⎋ Sent Esc to claude (cancels the current turn / dismisses prompts).');
+        ctx.sendReply(session.iv.detector?.cancelling
+          ? '⎋ Sent Esc. Replies stay blocked until Claude confirms dismissal. If it does not, use /restart to recover.'
+          : '⎋ Sent Esc to claude (cancels the current turn / dismisses prompts).');
       } catch (err) {
         ctx.sendReply(`Could not send Esc: ${err.message}`);
       }
