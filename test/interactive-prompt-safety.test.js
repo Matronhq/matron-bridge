@@ -1,0 +1,105 @@
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+import { classifyScreen, PromptDetector } from '../lib/prompt-detector.js';
+import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
+import { effortAutoConfirmResponse } from '../lib/effort-tracker.js';
+
+const menu = 'Pick one:\n❯ 1. Yes\n  2. No';
+const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+function sourceOf(name) {
+  const start = source.indexOf(`function ${name}(`);
+  return source.slice(start, source.indexOf('\n}\n', start) + 2);
+}
+function harness(prompt) {
+  const session = { pendingInteractivePrompt: prompt, sendCallback: vi.fn(), iv: { respondToPrompt: vi.fn(() => true) } };
+  const context = vm.createContext({ promptButtons, promptResponseForButton, resolveInteractivePromptChoice,
+    INCOMPLETE_PROMPT_NOTICE, joinHeldTurn: vi.fn(), recordUserAnswer: vi.fn(),
+    noteEffortConfirmationAnswer: () => false, journalActivity: vi.fn(), journalSessionState: vi.fn(),
+  });
+  vm.runInContext(['journalRoutePromptReply', 'maybeResolveInteractivePrompt', 'handleUnclassifiedPrompt'].map(sourceOf).join('\n'), context);
+  return { session, context };
+}
+
+it.each([
+  ['line limit', Array.from({ length: 13 }, (_, i) => `command line ${i}`).join('\n') + '\n' + menu],
+  ['separator', 'command head\n────────\n' + menu],
+  ['screen tail', 'command head\n' + '\n'.repeat(50) + menu],
+])('blocks a question cropped by the %s', (_, screen) => {
+  const prompt = { ...classifyScreen(screen), id: 'one' };
+  expect(prompt.kind).toBe('numbered');
+  expect(prompt.questionComplete).toBe(false);
+  expect(promptButtons(prompt)).toBeNull();
+  const h = harness(prompt);
+  expect(h.context.journalRoutePromptReply(h.session, { choice: 'prompt-opt:one:0' })).toBeNull();
+  expect(h.context.maybeResolveInteractivePrompt(h.session, '1')).toBe(true);
+  expect(h.session.iv.respondToPrompt).not.toHaveBeenCalled();
+  expect(h.session.sendCallback).toHaveBeenCalledWith(INCOMPLETE_PROMPT_NOTICE);
+  expect(h.context.maybeResolveInteractivePrompt(h.session, '!esc')).toBe(false);
+});
+
+it('does not send keystrokes from an unclassified prompt or retain an older menu', () => {
+  const h = harness({ ...classifyScreen(menu), id: 'old' });
+  h.context.handleUnclassifiedPrompt(h.session, { screen: 'incomplete' });
+  expect(h.session.pendingInteractivePrompt).toBeNull();
+  expect(h.session.pendingUnclassifiedPrompt).toBe(true);
+  expect(h.session.sendCallback).toHaveBeenCalledWith(INCOMPLETE_PROMPT_NOTICE);
+  expect(h.session.iv.respondToPrompt).not.toHaveBeenCalled();
+  const start = source.indexOf('if (session.pendingUnclassifiedPrompt && session.iv');
+  const route = source.slice(start, source.indexOf('\n  if (session.waitingForAnswer)', start));
+  expect(route).toContain('INCOMPLETE_PROMPT_NOTICE');
+  expect(route).not.toContain('respondToPrompt');
+});
+
+it('refuses a doubled tap after an identical next prompt is pending', () => {
+  const first = { ...classifyScreen(menu), id: 'first' };
+  const h = harness(first);
+  const choice = promptButtons(first).buttons[0].value;
+  expect(h.context.journalRoutePromptReply(h.session, { choice })).toBe('Yes');
+  h.session.pendingInteractivePrompt = { ...first, id: 'next' };
+  expect(h.context.journalRoutePromptReply(h.session, { choice, text: '1' })).toBeNull();
+  expect(h.session.iv.respondToPrompt).toHaveBeenCalledTimes(1);
+  expect(h.session.pendingInteractivePrompt.id).toBe('next');
+});
+
+it('does not auto-confirm an incomplete effort question', () => {
+  const prompt = { ...classifyScreen(menu), question: 'Change effort level?', questionComplete: false };
+  expect(effortAutoConfirmResponse({ _effort: { pending: 'high', autoConfirm: 'high' } }, prompt)).toBeNull();
+});
+
+it('only accepts a yes/no question at the end of the settled screen', () => {
+  expect(classifyScreen('The log mentions (y/n) here.')).toBeNull();
+  expect(classifyScreen('Proceed? (y/n)\nMore output')).toBeNull();
+  expect(classifyScreen('Old question? (y/n)\n' + menu).kind).toBe('numbered');
+  expect(classifyScreen('Proceed? (y/n)').questionComplete).toBe(true);
+});
+
+it('strips bidi controls from the question and options', () => {
+  const prompt = classifyScreen('Pick \u202eone\u202c:\n❯ 1. \u2066Yes\u2069\n  2. No');
+  expect(prompt.question).toBe('Pick one:');
+  expect(prompt.options[0].label).toBe('Yes');
+});
+
+describe('detector capture safety', () => {
+  it('latches a cropped byte buffer until reset and gives each occurrence a new ID', () => {
+    const detector = new PromptDetector({ bufferLimit: menu.length });
+    const events = [];
+    detector.on('prompt', prompt => events.push(prompt));
+    detector.feed('command head\n' + menu);
+    detector._check();
+    expect(events[0].questionComplete).toBe(false);
+    detector.feed(menu);
+    detector._check();
+    expect(events).toHaveLength(1); // a repaint cannot restore the hidden command
+    detector.reset();
+    detector.feed(menu);
+    detector._check();
+    expect(events[1].questionComplete).toBe(true);
+    expect(events[1].id).not.toBe(events[0].id);
+    detector.reset();
+    detector.feed(menu);
+    detector._check();
+    expect(events[2].id).not.toBe(events[1].id);
+    clearTimeout(detector.timer);
+  });
+});
