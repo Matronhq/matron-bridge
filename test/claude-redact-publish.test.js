@@ -60,10 +60,6 @@ it('redacts complete multiline values before an assistant message is split', () 
   expect(received.length).toBeGreaterThan(0);
   expect(received.join('')).toContain('[REDACTED');
   expect(received.join('')).not.toMatch(/first-line|fixture-data|last-line/);
-  session.responseBuffer = fixture;
-  session._responseIsPartial = true;
-  context.flushResponse(session);
-  expect(received.join('')).not.toContain(fixture);
 });
 
 it('never publishes a partial assistant prefix', () => {

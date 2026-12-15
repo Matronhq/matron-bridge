@@ -5902,7 +5902,14 @@ function handleClaudeEvent(session, event) {
       const content = event.message?.content;
       if (!Array.isArray(content)) break;
 
-      const isPartial = event.message?.stop_reason === null;
+      // Claude emits `assistant` after a content block is complete, in both
+      // stream-json and the interactive transcript. stop_reason can still be
+      // null: it describes the API message, not this block's completeness.
+      // Actual partial text arrives as `stream_event`, which we do not publish.
+      // Interrupted blocks are the exception: stdout and transcripts carry
+      // different explicit abort flags. Their text must stay withheld even if
+      // the following result repeats it without those flags.
+      const isAborted = event.aborted === true || event.isAbortedMidStream === true;
       const messageId = event.message?.id;
 
       let textParts = content.filter(b => b.type === 'text' && b.text).map(b => b.text);
@@ -5923,32 +5930,13 @@ function handleClaudeEvent(session, event) {
       }
 
       if (!isFiller && textParts.length > 0) {
-        if (isPartial && messageId && session._lastAssistantMsgId === messageId) {
-          session.responseBuffer = textParts.join('');
-        } else if (!isPartial && messageId && session._lastAssistantMsgId === messageId) {
-          session.responseBuffer = textParts.join('');
-        } else {
-          if (session.responseBuffer.trim() && !session.waitingForAnswer) {
-            flushResponse(session);
-          }
-          session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
+        // Separate completed blocks can share a message id. Publish the prior
+        // block instead of treating the new one as a cumulative replacement.
+        if (session.responseBuffer.trim() && !session.waitingForAnswer) {
+          flushResponse(session);
         }
-        session._responseIsPartial = isPartial;
-        session._lastAssistantMsgId = messageId;
-
-        // Stream in-progress assistant text to viewing Matron clients. Only on
-        // isPartial (stop_reason === null): those are the growing-text deltas
-        // print-mode emits under --include-partial-messages. iv-mode reads
-        // complete messages from the on-disk transcript (no partials), so it
-        // simply gets the durable final message with no overlay — the "they
-        // differ" the brief notes, handled by this gate. Gated on a present
-        // messageId so the overlay keys stably per message. responseBuffer is
-        // the full cumulative text (replace_text, latest-wins). The final
-        // message is retired by the durable publish carrying this ref (see
-        // flushResponse -> sendToRoom), so no stream frame is sent on complete.
-        if (isPartial && messageId) {
-          journalStream(session, messageId, session.responseBuffer);
-        }
+        session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
+        session._responseIsPartial = isAborted && Boolean(session.responseBuffer);
 
         // iv-mode: flush this assistant chunk NOW rather than waiting for
         // /turn-end. Two reasons: (1) the Stop hook races the transcript
@@ -5958,7 +5946,7 @@ function handleClaudeEvent(session, event) {
         // buffer forever, giving the user a stuck "typing…" indicator and
         // no visible progress. Print-mode keeps its existing accumulate-
         // and-flush-on-result flow.
-        if (session.iv && !isPartial && session.responseBuffer.trim() && !session.waitingForAnswer) {
+        if (session.iv && session.responseBuffer.trim() && !session.waitingForAnswer) {
           // If this assistant text is the prose we already surfaced as a
           // preamble (before an AskUserQuestion), drop the post-answer
           // duplicate instead of flushing it again. Only fires for a complete
