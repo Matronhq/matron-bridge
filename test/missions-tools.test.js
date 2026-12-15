@@ -839,6 +839,12 @@ describe('missions handlers', () => {
       const a = await rejected.h.update({ roomId: '!r:s', mission: 5, project: 7 });
       expect(a.status).toBe(400);
       expect(a.body.error).toBe('this journal does not support projects yet — it rejected project: 7; deploy the journal projects update');
+      // A 400 naming a field (a name an older journal refuses) is about the
+      // name, not projects: it passes through for formatJournalError.
+      const nameRefused = fixture({ update: vi.fn(async () => ({ status: 400, data: { error: 'bad_request', detail: 'name_too_long' } })) });
+      const n = await nameRefused.h.update({ roomId: '!r:s', mission: 5, project: 7, name: 'n'.repeat(30) });
+      expect(n.status).toBe(400);
+      expect(n.body).toEqual({ error: 'bad_request', detail: 'name_too_long' });
       const ignored = fixture(); // update returns the fixture mission, no project_id key
       const b = await ignored.h.update({ roomId: '!r:s', mission: 5, title: 'T', project: 7 });
       expect(b.status).toBe(200);
