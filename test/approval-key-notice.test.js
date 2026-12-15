@@ -137,6 +137,30 @@ describe('approval-key setup notice', () => {
     s.cleanup();
   });
 
+  it('keys a replay retry from the same time the later notice was keyed from', async () => {
+    // A journal that stores notices by key, with its clock a little ahead.
+    const stored = new Map();
+    let jt = T0 + 5000;
+    const create = async (_body, { idemKey }) => {
+      if (stored.has(idemKey)) return { status: 200, data: { item: stored.get(idemKey) } };
+      const item = { num: stored.size + 1, created_at: jt };
+      stored.set(idemKey, item);
+      return { status: 201, data: { item } };
+    };
+    const s = setup({ create });
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' }); // notice 1
+    s.advance(NOTICE_INTERVAL_MS + 60_000); jt += NOTICE_INTERVAL_MS + 60_000;
+    await s.notice.maybeFile({ convoId: 'c1', label: 'A' }); // notice 2, in a new week
+    expect(stored.size).toBe(2);
+    // The state is lost (a new process, an unwritable file): the first try
+    // replays notice 1, which is old, and the retry must replay notice 2.
+    rmSync(s.file);
+    s.advance(DAY); jt += DAY;
+    expect(await s.make().maybeFile({ convoId: 'c1', label: 'A' })).toBe(true);
+    expect(stored.size).toBe(2);
+    s.cleanup();
+  });
+
   it('a recent replay counts as the week\'s notice', async () => {
     const s = setup({ create: async () => ({ status: 200, data: { item: { num: 3, created_at: T0 - DAY } } }) });
     expect(await s.notice.maybeFile({ convoId: 'c1', label: 'A' })).toBe(true);
