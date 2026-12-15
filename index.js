@@ -189,7 +189,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 import { parseTimerCommand, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
-import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
+import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
 import { sendDelayedPromptAnswer, writePromptAnswer } from './lib/prompt-answer-delivery.js';
@@ -4899,7 +4899,7 @@ async function handleInteractivePrompt(session, prompt) {
   ].join('');
   const plain = [
     'Claude is asking:',
-    prompt.question || '',
+    promptQuestionForDisplay(prompt),
     '',
     ...optionLines,
     '',
@@ -4915,7 +4915,7 @@ function maybeResolveInteractivePrompt(session, userText) {
   const p = session.pendingInteractivePrompt;
   if (!p) return false;
   if (p.questionComplete === false) {
-    if ((userText || '').trim().startsWith('!')) return false;
+    if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
     session.sendCallback?.(INCOMPLETE_PROMPT_NOTICE);
     return true;
   }
@@ -10176,6 +10176,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     sendRescueKeystroke: async (rescue) => {
       const ctx = journalSessionCommandCtx(session);
       if (rescue === 'enter') {
+        if (session.pendingInteractivePrompt?.questionComplete === false || session.pendingUnclassifiedPrompt) {
+          ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
+          return;
+        }
         try {
           session.iv.sendKeystroke('enter');
           ctx.sendReply('↵ Sent Enter to claude. If you had text queued in the input box, it should submit now.');
@@ -10185,8 +10189,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
         return;
       }
       try {
-        session.iv.sendKeystroke('esc');
-        session.pendingUnclassifiedPrompt = false;
+        if (!cancelInteractivePrompt(session)) {
+          ctx.sendReply('Could not send Esc: the interactive session is no longer running.');
+          return;
+        }
         if (session.busy) {
           session.busy = false;
           // Esc cancels the turn: the user deliberately ended it, so there is
