@@ -222,7 +222,7 @@ import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIn
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
-import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
+import { createClaudePublishGuard, PENDING_REDACTION_TEXT } from './lib/claude-publish.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
 import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_LOGIN_PROBE_MIN_MS } from './lib/login-health.js';
@@ -1466,6 +1466,7 @@ const JOURNAL_STREAM_INTERVAL_MS = (() => {
 // Module-level rather than per-session so the single onStreamResync
 // dispatcher below can route a server resync to its pump directly.
 const toolStreamPumps = new Map();
+const claudePublish = createClaudePublishGuard();
 function toolStreamKey(convoId, messageRef) {
   return `${convoId}\0${messageRef}`;
 }
@@ -2289,6 +2290,9 @@ function journalRepoField(session) {
 // until the convo id arrives. Most callers ignore it.
 function journalPublish(session, method, payload, options) {
   if (!JOURNAL_ENABLED) return false;
+  if (session.agent !== AGENT_CODEX && /^publish(?:Text|Prompt|ToolOutput|Diff|Summary)/.test(method)) {
+    payload = claudePublish.fields(payload);
+  }
   const convoId = journalConvoIdFor(session);
   if (convoId) {
     // Protocol requirement: a convo_upsert must reach the server before (or
@@ -2447,7 +2451,8 @@ function journalActivity(session, state, detail) {
   // unconditional idle re-publishes (iv.on('prompt'),
   // handleInteractiveScreenUpdate) must not. See lib/effort-tracker.js.
   if (state === 'idle' && noteEffortIdle(session)) persistEffortLevel(session);
-  journalPublisher.publishActivity(convoId, state, detail);
+  journalPublisher.publishActivity(convoId, state,
+    typeof detail === 'string' && session.agent !== AGENT_CODEX ? claudePublish.text(detail) : detail);
 }
 
 // Compute and publish a structured `diff` journal event for an
@@ -2465,7 +2470,7 @@ function buildEditDiffPayload(session, toolName, input, label) {
   const absPath = path.isAbsolute(input.file_path)
     ? input.file_path
     : path.join(session.workdir, input.file_path);
-  const result = computeEditDiff(toolName, input, session.workdir);
+  const result = computeEditDiff(toolName, input, session.workdir, { redact: claudePublish.diffSource });
   if (!result) return null;
   return {
     file_path: absPath,
@@ -2499,7 +2504,7 @@ function publishEditDiffToConvo(session, convoId, toolName, input) {
   if (!JOURNAL_ENABLED || !convoId || !input?.file_path) return;
   const payload = buildEditDiffPayload(session, toolName, input, null);
   if (!payload) return;
-  journalPublisher.publishDiff(convoId, payload);
+  journalPublisher.publishDiff(convoId, claudePublish.fields(payload));
 }
 
 // Account-wide rate limits for the status frame, shared across all sessions
@@ -2982,7 +2987,9 @@ function journalStream(session, messageId, replaceText) {
   }
   session._journalStreamRef = nextRef;
   session._journalStreamMsgId = messageId;
-  journalPublisher.stream(convoId, nextRef, replaceText);
+  // A partial quote/PEM/operator pattern cannot be safely redacted. Never send
+  // a raw prefix, even ephemerally; flushResponse publishes the complete text.
+  journalPublisher.stream(convoId, nextRef, session.agent === AGENT_CODEX ? replaceText : PENDING_REDACTION_TEXT);
 }
 
 // Retire a still-open streaming overlay that was NOT already retired by a
@@ -4771,7 +4778,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // Emit collected tool-call summary if the user has !show_working on.
     if (session.toolCalls.length > 0 && session.showWorking && session.sendCallback) {
       const toolSummary = session.toolCalls.join('\n');
-      const chunks = splitMessage(toolSummary);
+      const chunks = splitMessage(claudePublish.text(toolSummary));
       for (const chunk of chunks) session.sendCallback(chunk);
     }
     session.toolCalls = [];
@@ -5653,7 +5660,7 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
       if (text && !isFiller) {
         // Route to the child convo, no 🔀[label] prefix (spec PR B: drop the
         // parent-prefixed path). splitMessage keeps a long dump under the cap.
-        for (const chunk of splitMessage(text)) {
+        for (const chunk of splitMessage(claudePublish.text(text))) {
           journalPublisher.publishText(convoId, { body: chunk, from: 'assistant' });
         }
         session.lastActivityAt = Date.now();
@@ -5679,12 +5686,11 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
         session.lastActivityAt = Date.now();
         continue;
       }
-      const body = formatSubagentToolBody(block.name, block.input || {});
+      const { body, step } = claudePublish.tool(block.name, block.input || {});
       if (!body) continue;
       // `step` is the same call as data (lib/subagent-tool-format.js): clients
       // read it for the plain-English activity line; older clients ignore it
       // and render the body exactly as before.
-      const step = subagentToolStep(block.name, block.input || {});
       journalPublisher.publishText(convoId, { body, from: 'assistant', ...(step ? { step } : {}) });
       session.lastActivityAt = Date.now();
     }
@@ -5926,6 +5932,7 @@ function handleClaudeEvent(session, event) {
           }
           session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
         }
+        session._responseIsPartial = isPartial;
         session._lastAssistantMsgId = messageId;
 
         // Stream in-progress assistant text to viewing Matron clients. Only on
@@ -6049,7 +6056,7 @@ function handleClaudeEvent(session, event) {
             // writes (`<liveLogDir>/matron-cmd-<tool_use_id>.log`). If MATRON_BASH_TEE
             // was disabled at spawn, the file won't exist and the viewer will
             // show its "Output expired" / WS-failed state.
-            const displayCommand = input.command;
+            const displayCommand = claudePublish.text(input.command);
             const liveToolUseId = block.id;
             const liveLogPath = liveLogPathFor(liveToolUseId);
 
@@ -6078,6 +6085,7 @@ function handleClaudeEvent(session, event) {
                 // uses keep the untruncated displayCommand.
                 const streamCommand = String(displayCommand).slice(0, 2000);
                 const pump = createToolStreamPump({
+                  deferPublication: true,
                   logPath: liveLogPath,
                   convoId: journalConvoId,
                   messageRef: liveToolUseId,
@@ -6140,7 +6148,7 @@ function handleClaudeEvent(session, event) {
           } else if (toolName === 'WebFetch' && input.url) {
             indicator = `🌐 ${input.url}`;
           } else if (toolName === 'Task' || toolName === 'Agent') {
-            const desc = (input.description || input.prompt || '').slice(0, 80);
+            const desc = claudePublish.text(input.description || input.prompt || '').slice(0, 80);
             indicator = `🔀 Subtask: ${desc}`;
             isKeyEvent = true;
             // Trigger the subagent watcher's discovery burst — the new
@@ -6276,7 +6284,7 @@ function handleClaudeEvent(session, event) {
       // Send collected tool calls as one message before the result (only if showWorking)
       if (session.toolCalls.length > 0 && session.showWorking && session.sendCallback) {
         const toolSummary = session.toolCalls.join('\n');
-        const chunks = splitMessage(toolSummary);
+        const chunks = splitMessage(claudePublish.text(toolSummary));
         for (const chunk of chunks) {
           session.sendCallback(chunk);
         }
@@ -6347,14 +6355,15 @@ function handleClaudeEvent(session, event) {
         session.pendingPlan = planText;
         session.pendingPlanDenialId = planDenial.tool_use_id;
 
-        const planPreview = planText.length > 500
-          ? planText.slice(0, 500) + '…'
-          : planText;
+        const safePlanText = claudePublish.text(planText);
+        const planPreview = safePlanText.length > 500
+          ? safePlanText.slice(0, 500) + '…'
+          : safePlanText;
 
         const plainPlan = `--- Plan Ready ---\n\n${planPreview}\n\nReply "build" to execute, or send feedback.`;
         session.sendCallback(plainPlan);
         // The card's mirror in the tracker (lib/plan-approval-items.js).
-        void planItems.opened(session, planText, { toolUseId: planDenial.tool_use_id });
+        void planItems.opened(session, safePlanText, { toolUseId: planDenial.tool_use_id });
       }
 
       // Held for a steered turn: the turn-end work below waits for its result.
@@ -6795,6 +6804,10 @@ function flushResponse(session) {
   session.responseBuffer = '';
 
   if (!text) return;
+  if (session.agent !== 'codex') {
+    text = session._responseIsPartial ? '[Output withheld: incomplete assistant message]' : claudePublish.text(text);
+    session._responseIsPartial = false;
+  }
 
   // /context reports get trimmed to their Model/Tokens headline — the full
   // table dump is noise on a phone-sized screen. /context-full (rewritten to
@@ -8005,15 +8018,13 @@ async function sendLiveOutputEvent(session, { command }) {
   // not here: live viewers get the command from the stream meta frames, and
   // history gets it from the finalize payload (spec §5.3). No viewer_url /
   // expires_at anywhere — live output rides the journal protocol.
-  journalActivity(session, 'tool', truncateActivityDetail(command));
+  journalActivity(session, 'tool', truncateActivityDetail(claudePublish.text(command)));
   return true;
 }
 
 // Completion seam for a journal-streamed Bash command: stop the pump, flush
-// whatever it hasn't caught up to yet, read only the tee log's TAIL via a
-// positioned read (never the whole file — see finalizeToolStreamEntry),
-// upload that tail as a media blob (with a truncation marker line prepended
-// when the read was actually capped), and publish the durable tool_output
+// any pending work, read a bounded log, redact complete records (withhold
+// incomplete ones), upload the safe bytes, and publish the durable tool_output
 // completion (spec §5.3) whose payload.message_ref retires the live overlay
 // on viewing clients and frees the server-side buffer. Called from the
 // tool_result handler (normal end, denied included) and killSession
@@ -8073,25 +8084,18 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
           await handle.close().catch(() => {});
         }
       } /* else denied / tee disabled at spawn: no log file — finalize anyway */
+      // A tail slice can begin inside a secret whose key/header was discarded.
+      // Withhold incomplete logs; otherwise redact the complete record BEFORE
+      // producing either a download or a snippet. Never upload raw log bytes.
+      if (logBuf) {
+        logBuf = Buffer.from(claudePublish.log(logBuf, {
+          complete: exitCode !== null && !truncated && logSize <= TOOL_LOG_UPLOAD_MAX_BYTES && logBuf.length === logSize,
+        }), 'utf8');
+      }
       let blobRef = null;
       if (logBuf && logBuf.length > 0) {
-        // logBuf is already the tail-capped read above: the end of a long
-        // log (the failure, the summary) is worth more than its head. When
-        // the true on-disk size exceeded the cap, prepend a marker line to
-        // the UPLOADED bytes only — never the snippet (derived from logBuf
-        // below, untouched by this), and never opts.truncated in the
-        // payload (that field means something else entirely: matron-tee's
-        // own per-command output cap) — so a blob reader knows it's looking
-        // at a silent tail slice, not the whole log.
-        const wasCapped = logSize > TOOL_LOG_UPLOAD_MAX_BYTES;
-        const uploadBytes = wasCapped
-          ? Buffer.concat([
-              Buffer.from(`[log truncated: showing last ${TOOL_LOG_UPLOAD_MAX_BYTES} of ${logSize} bytes]\n`, 'utf-8'),
-              logBuf,
-            ])
-          : logBuf;
         const media = await journalPublisher.uploadMedia({
-          bytes: uploadBytes,
+          bytes: logBuf,
           contentType: 'text/plain; charset=utf-8',
           name: `tool-output-${toolUseId}.log`,
         });
@@ -8106,7 +8110,7 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
       const text = tail ? decodeByteExact(tail).text : '';
       journalPublisher.finalizeToolOutput(entry.convoId, toolUseId, {
         message_ref: toolUseId,
-        command: entry.command,
+        command: claudePublish.text(entry.command),
         exit_code: exitCode,
         denied,
         truncated,
@@ -9957,6 +9961,7 @@ async function handleCommand(roomId, text, sendReply) {
 // `silent` marks a line that is only a record (see timerCardPayload): the
 // journal and the apps show it and tell nobody.
 function journalPublishNotice(convoId, body, notice = null, { silent = false } = {}) {
+  body = claudePublish.text(body);
   // An empty body is no notice (a retried resume note's later attempts ask for none).
   if (!JOURNAL_ENABLED || !convoId || !body) return;
   try {

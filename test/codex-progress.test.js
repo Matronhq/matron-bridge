@@ -25,7 +25,7 @@ function harness() {
   const codex = new CodexExecSession({ spawnImpl: () => child });
   const received = [];
   const session = {
-    alive: true, busy: true, codex, responseBuffer: '', toolCalls: [], chatHistory: [],
+    agent: 'codex', alive: true, busy: true, codex, responseBuffer: '', toolCalls: [], chatHistory: [],
     queuedMessages: [{ text: 'follow up' }],
     sendCallback: text => received.push(text),
   };

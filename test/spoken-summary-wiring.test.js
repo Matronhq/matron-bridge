@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { describe, expect, it } from 'vitest';
 import { armReplyRef, settleReplyRef } from '../lib/journal-stream.js';
 import { createTitleSummary } from '../lib/title-summary.js';
@@ -20,6 +21,7 @@ function flushWith(session, { splitMessage = (text) => [text] } = {}) {
   const end = src.indexOf('\n}\n', start) + 2;
   expect(start, 'could not find flushResponse in index.js — this test needs updating').toBeGreaterThan(-1);
   const context = vm.createContext({
+    claudePublish: createClaudePublishGuard(),
     briefContextReport: () => null,
     recordConversationMessage: (s, role, text) => s.chatHistory.push({ role, text }),
     applyFallbackTitle: () => {}, SERVER_LABEL: 'bridge', updateRoomName: () => {},
