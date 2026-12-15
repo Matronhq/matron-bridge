@@ -76,7 +76,7 @@ import { createApprovalPaths } from './lib/approval-paths.js';
 import { createBoxLock } from './lib/box-lock.js';
 import { createAccountLock, ACCOUNT_LOCKED_LINE } from './lib/account-lock.js';
 import { createTapVerifier } from './lib/items-approval.js';
-import { createSensitiveView, viewItemTitle, viewItemBody, VIEW_ACTION, VIEW_LABEL } from './lib/sensitive-view.js';
+import { createSensitiveView, viewItemTitle, viewItemBody, sweepViewCards, VIEW_ACTION, VIEW_LABEL } from './lib/sensitive-view.js';
 import { createJournalRequester } from './lib/journal-http.js';
 import { createTransferClient } from './lib/transfer-client.js';
 import { createTransferSender } from './lib/transfer-sender.js';
@@ -13726,6 +13726,25 @@ function takeSensitive(sensitiveId, { approved }) {
   }
   return { status: 200, body: { label: s.label, content: s.content, filename: s.filename } };
 }
+
+// View cards whose value this process no longer holds (a restart loses the
+// in-memory store and its expiry timers) are closed with a note, shortly
+// after start and then every few minutes (lib/sensitive-view.js).
+const VIEW_CARD_SWEEP_FIRST_MS = 60_000;
+const VIEW_CARD_SWEEP_EVERY_MS = 10 * 60_000;
+async function sweepLostViewCards() {
+  if (!journalHttpBase) return;
+  const r = await sweepViewCards({
+    list: (q) => itemsClient.list(q),
+    close: (id, body) => itemsClient.close(id, body),
+    boxName: () => journalPublisher.identity()?.name ?? null,
+    isLive: (secretId) => pendingSensitiveData.has(secretId),
+    log: console,
+  });
+  if (r.closed > 0) console.log(`[sensitive-view] closed ${r.closed} View card(s) whose value this box no longer holds`);
+}
+setTimeout(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_FIRST_MS).unref();
+setInterval(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_EVERY_MS).unref();
 
 // Pending print-mode permission prompts (spec 2026-08-10-auto-permission-mode).
 // The ask-user permission_request tool POSTs + polls; taps answer via the
