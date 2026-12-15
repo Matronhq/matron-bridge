@@ -42,6 +42,18 @@ it('keeps unrelated links, numbers and record structure', () => {
   expect(redactViewerLinkFields(value)).toEqual(value);
 });
 
+it('hides every insertion of a control character that the URL parser ignores', () => {
+  for (const url of ['https://viewer.example.com/l/fixture-short-code', 'https://viewer.example.com/secret?token=fixture-capability']) {
+    for (const control of ['\t', '\r', '\n']) {
+      for (let i = 0; i <= url.length; i++) {
+        const variant = url.slice(0, i) + control + url.slice(i);
+        expect(new URL(variant).href).toBe(url);
+        expect(redactViewerLinks(`Open ${variant} now`)).not.toMatch(/fixture-capability|fixture-short-code/);
+      }
+    }
+  }
+});
+
 async function proxyResponse(body, contentType = 'application/json') {
   const proxy = createJournalReadProxy({ baseUrl: 'https://journal.example.com', token: 'fixture-agent', capabilityToken: 'fixture-cap',
     fetchImpl: async () => ({ status: 200, headers: { get: () => contentType }, text: async () => body }),
