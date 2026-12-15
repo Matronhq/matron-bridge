@@ -32,8 +32,8 @@ describe('turn causes reach sendToSession from every turn source', () => {
     expect(route).toContain('submitAnswer(session, `${header}${answerText}`, { causes });');
     // iv and Codex: the answer joins the turn that is waiting on it.
     expect(route.match(/joinHeldTurn\(session, causes\);/g)).toHaveLength(3);
-    // A typed answer into an iv prompt (classified or not) or a Codex one joins it the same way.
-    expect(fnBody('async function journalRouteTextToSession(').match(/joinHeldTurn\(session, causes\);/g)).toHaveLength(4);
+    // A typed answer into a classified iv prompt or a Codex one joins it the same way.
+    expect(fnBody('async function journalRouteTextToSession(').match(/joinHeldTurn\(session, causes\);/g)).toHaveLength(2);
   });
 
   it('a Codex async question\'s answer, sent as a message of its own, carries the replies\' causes', () => {
