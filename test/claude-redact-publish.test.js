@@ -204,3 +204,15 @@ it('redacts a large YAML dump without repeatedly splitting its remaining tail', 
   expect(result.status).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual({ redacted: true, blocks: 50000 });
 }, 15000);
+
+it.each([
+  'TOKEN: |\n\r  fixture-first\n  fixture-second\nnext: visible\n',
+  'TOKEN: |\n  fixture-first\r  fixture-second\nnext: visible\n',
+  'TOKEN: |\r  fixture-first\r  fixture-second\rnext: visible\r',
+  'TOKEN: |\r\n\r\n  fixture-first\r\n  fixture-second\r\nnext: visible\r\n',
+])('redacts YAML blocks across mixed line endings: %j', source => {
+  const safe = guard().text(source);
+  expect(safe).not.toMatch(/fixture-first|fixture-second/);
+  expect(safe).toContain('[REDACTED');
+  expect(safe).toContain('next: visible');
+});
