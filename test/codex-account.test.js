@@ -54,6 +54,13 @@ describe('Codex account stdio transport', () => {
     expect(harness.child.kill).toHaveBeenCalled();
   });
 
+  it('removes the shutdown listener when the account server fails to start', async () => {
+    const { signal } = new AbortController();
+    await expect(withCodexAppServer(() => {}, { signal, command: `${process.execPath}.missing` }))
+      .rejects.toThrow('Could not start Codex app server');
+    await vi.waitFor(() => expect(getEventListeners(signal, 'abort')).toHaveLength(0));
+  });
+
   it('kills a live account subprocess and prevents its queued forced refresh from spawning', async () => {
     const controller = new AbortController();
     let child;
@@ -98,9 +105,14 @@ describe('Codex account stdio transport', () => {
     `;
     let child;
     let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('launcher and native child did not stop in time')), 4000);
+    });
+    // Start the real processes before advancing the query deadline on slow hosts.
+    if (mode === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const result = withCodexAppServer(() => 'finished', {
       signal: controller.signal,
-      timeoutMs: mode === 'timeout' ? 1000 : 4000,
+      timeoutMs: 15_000,
       spawnImpl: (_command, _args, options) => {
         child = spawn(process.execPath, ['-e', launcher, mode], options);
         return child;
@@ -108,13 +120,11 @@ describe('Codex account stdio transport', () => {
     }).catch(error => error);
     const ready = once(child.stderr, 'data');
     const closed = new Promise((resolve) => child.once('close', (...args) => resolve(args)));
-    const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('launcher and native child did not stop in time')), 4000);
-    });
     try {
       const [marker] = await Promise.race([ready, deadline]);
       expect(marker.toString()).toBe('ready');
       if (mode === 'abort') controller.abort();
+      if (mode === 'timeout') vi.advanceTimersByTime(15_000);
       if (mode === 'success') expect(await Promise.race([result, deadline])).toBe('finished');
       else expect(await Promise.race([result, deadline])).toHaveProperty('message',
         mode === 'abort' ? 'Codex account query was cancelled.' : 'Codex account query timed out.');
@@ -122,6 +132,7 @@ describe('Codex account stdio transport', () => {
       expect(await Promise.race([closed, deadline])).toEqual([null, mode === 'abort' ? 'SIGKILL' : 'SIGTERM']);
       expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
     } finally {
+      if (mode === 'timeout') vi.useRealTimers();
       clearTimeout(timer);
       controller.abort();
     }
