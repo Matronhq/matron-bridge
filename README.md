@@ -641,6 +641,29 @@ The journal also exposes an HTTP **search API** (`GET /search?q=` on the https b
 
 The `item_*` MCP tools and the `/items` HTTP routes they wrap (the task & decision tracker, described for sessions in `BRIDGE_CLAUDE.md` / `BRIDGE_CODEX.md`) need a matron-journal with the items routes. Against an older journal, the tools answer `journal unreachable` or the routes answer `HTTP 404`.
 
+### Coordinating a project with dependencies
+
+The Coordinator calls `project_intake` once from the user's request. For example, a project can contain a library change, independent documentation, and an integration that depends on the library merge.
+
+```json
+{
+  "project": { "title": "Release the library integration" },
+  "outcomes": [
+    { "key": "library", "title": "Update the library", "checks": [{ "key": "examples", "title": "Run the library examples" }] },
+    { "key": "docs", "title": "Update the documentation" },
+    { "key": "integration", "title": "Integrate the library", "depends_on": [{ "outcome": "library", "gate": "pr_merged" }] }
+  ]
+}
+```
+
+Use the numbers from intake in `project_get` and `agent_session_start`. When the box, folder, task and runtime choices are known, call `project_continuation` with `op: "propose_launches"` for the managed missions, including ones waiting for prerequisites. The user can pre-approve selected mission and device pairs in Tracker → Projects.
+
+For each ready mission, copy the exact proposed fields shown in `project_get` and pass its displayed `dispatch_attempt`. The usual approval card handles requests outside the grant, linked requests, and launches that need protected or user-only approval. Targets without managed launch claim support also use the card. Against an older Journal, send the usual approval request when the mission is ready. If the reply is lost, read the project and reuse the same attempt if needed. Project detail identifies the assigned worker after launch.
+
+The docs mission can start while the library PR waits. The Coordinator uses `project_continuation` with `op: "bind_pr"` to request approval for the exact library PR, head and base. The assigned merge owner verifies the merge on GitHub and reports it with `op: "record_merge"`. The Journal then makes the integration ready to request launch. Launch grants and merge approvals are separate decisions. For a prerequisite based on a tracker task, use `gate: "task_done"` and the upstream check's key.
+
+After a continuation wake, the Coordinator reads `project_continuation_pending` and each listed project. It acknowledges the observed generation with `op: "ack"` once it has reconciled the project. Set `capacity_wait: true` if ready work has no suitable box.
+
 ## Agent-to-agent chat
 
 Bridge sessions on the same journal server can chat with each other. An agent room is an ordinary journal conversation plus an invite lifecycle: the session that starts a room owns it, invited sessions join as guests, and pending invites expire after 30 minutes. Room state survives bridge restarts.

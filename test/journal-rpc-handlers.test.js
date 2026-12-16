@@ -685,6 +685,253 @@ describe('start', () => {
       expect(warns.some((w) => /mission #61/.test(w) && /closed/.test(w))).toBe(true);
     });
 
+    it('managed start retries the same reservation while its conversation is being seeded', async () => {
+      const joinMission = vi.fn()
+        .mockResolvedValueOnce({ status: 404 })
+        .mockResolvedValueOnce({ status: 404 })
+        .mockResolvedValueOnce({ status: 404 })
+        .mockResolvedValue({ status: 200 });
+      const { handler, responses, session, injected } = spawnHarness({ joinMission, joinRetryDelayMs: 1 });
+      handler({
+        ...REQ('start_managed', { workdir: '~', prompt: 'do the thing', mission_num: 64, spawn_id: 'spawn-1', claim_token: 'claim-1' }),
+        from_device_id: 0,
+      });
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      expect(joinMission.mock.calls).toEqual(Array(4).fill([session, 64, { spawnId: 'spawn-1', claimToken: 'claim-1' }]));
+      expect(injected).toHaveLength(1);
+      expect(responses[0].result).toEqual({ convo_id: 'convo-9', claim_token: 'claim-1' });
+    });
+
+    it('managed start requires the Journal and a confirmed mission join before the opening turn', async () => {
+      const joinMission = vi.fn(async () => ({ status: 409, body: { blocked_by: 'continuation_blocked' } }));
+      const { handler, responses, injected, stopped } = spawnHarness({ joinMission, log: silentLog });
+      const request = REQ('start_managed', { workdir: '~', prompt: 'Apply the change', mission_num: 61, spawn_id: 'approved-ask' });
+      handler(request);
+      expect(responses[0].error.code).toBe('forbidden');
+      handler({ ...request, request_id: 'journal-request', from_device_id: 0 });
+      await vi.waitFor(() => expect(responses).toHaveLength(2));
+      expect(responses[1].error.code).toBe('continuation_blocked');
+      expect(joinMission).toHaveBeenCalledWith(expect.anything(), 61, { spawnId: 'approved-ask' });
+      expect(injected).toEqual([]);
+      expect(stopped).toHaveLength(1);
+    });
+
+    it('refuses a managed start when the signed approval omits a requested option', () => {
+      const startSession = vi.fn();
+      const approvals = { start: () => ({ ok: true, drop: ['mission_num'] }) };
+      const { handler, responses } = spawnHarness({ approvals, startSession });
+      const request = REQ('start_managed', { workdir: '~', prompt: 'Apply the change', mission_num: 61, spawn_id: 'approved-ask' });
+      handler({ ...request, from_device_id: 0 });
+      expect(responses[0].error.code).toBe('approval_required');
+      expect(startSession).not.toHaveBeenCalled();
+    });
+
+    it('echoes a managed claim only on a matching reservation and the successful start receipt', async () => {
+      const joinMission = vi.fn(async () => ({ status: 200, body: {} }))
+        .mockResolvedValueOnce({ status: 409, body: { blocked_by: 'continuation_blocked' } });
+      const { handler, responses, injected, stopped, session } = spawnHarness({ joinMission, log: silentLog });
+      const params = { workdir: '~', prompt: 'Apply the change', mission_num: 61, spawn_id: 'stable-ask' };
+      const send = (id, claimToken) => handler({
+        ...REQ('start_managed', { ...params, claim_token: claimToken }, id), from_device_id: 0,
+      });
+      send('old', 'old-claim');
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      expect(joinMission).toHaveBeenLastCalledWith(session, 61, { spawnId: 'stable-ask', claimToken: 'old-claim' });
+      expect(responses[0].error.code).toBe('continuation_blocked');
+      expect(injected).toHaveLength(0);
+      expect(stopped).toEqual([session]);
+
+      send('new', 'new-claim');
+      await vi.waitFor(() => expect(responses).toHaveLength(2));
+      expect(joinMission).toHaveBeenLastCalledWith(session, 61, { spawnId: 'stable-ask', claimToken: 'new-claim' });
+      expect(injected).toHaveLength(1);
+      expect(responses[1].result).toEqual({ convo_id: 'convo-9', claim_token: 'new-claim' });
+    });
+
+    it('refuses a grant before allocation if the default agent would drop the approved model or effort', async () => {
+      const startSession = vi.fn(() => ({ roomId: 'sess-key', journalConvoId: 'convo-9' }));
+      const joinMission = vi.fn(async () => ({ status: 200, body: {} }));
+      const { handler, responses, injected } = spawnHarness({
+        defaultAgent: 'codex', codexAvailable: () => true, startSession, joinMission,
+      });
+      const params = { workdir: '~', prompt: 'Apply the change', mission_num: 61, spawn_id: 'stable-ask' };
+      for (const runtime of [{ model: 'opus' }, { effort: 'max' }, { model: 'opus', effort: 'max' }]) {
+        handler({ ...REQ('start_managed', { ...params, ...runtime, claim_token: 'auto-claim' }), from_device_id: 0 });
+      }
+      expect(responses.map(({ error }) => error?.code)).toEqual(Array(3).fill('grant_runtime_mismatch'));
+      expect(startSession).not.toHaveBeenCalled();
+      expect(joinMission).not.toHaveBeenCalled();
+      expect(injected).toEqual([]);
+
+      // The same ask can be accepted by the user under ordinary consent.
+      handler({ ...REQ('start_managed', { ...params, model: 'opus', effort: 'max' }), from_device_id: 0 });
+      await vi.waitFor(() => expect(responses).toHaveLength(4));
+      expect(startSession).toHaveBeenCalledExactlyOnceWith({ workdir: '/home/alice', mcpExtras: [] });
+      expect(joinMission).toHaveBeenCalledExactlyOnceWith(expect.anything(), 61, { spawnId: 'stable-ask' });
+      expect(injected).toHaveLength(1);
+      expect(responses[3].result).toEqual({ convo_id: 'convo-9' });
+    });
+
+    it('starts a grant with the exact options supported by its default agent', async () => {
+      const startSession = vi.fn(() => ({ roomId: 'sess-key', journalConvoId: 'convo-9' }));
+      const joinMission = vi.fn(async () => ({ status: 200, body: {} }));
+      const { handler, responses, injected } = spawnHarness({
+        defaultAgent: 'codex', codexAvailable: () => true, startSession, joinMission,
+      });
+      handler({
+        ...REQ('start_managed', {
+          workdir: '~/repo', prompt: 'Apply the change', mission_num: 61, spawn_id: 'stable-ask',
+          model: 'gpt-5.1-codex', effort: 'high', claim_token: 'auto-claim',
+        }),
+        from_device_id: 0,
+      });
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      expect(startSession).toHaveBeenCalledExactlyOnceWith({
+        workdir: '/home/alice/repo', mcpExtras: [], agent: 'codex',
+        model: 'gpt-5.1-codex', effort: 'high', requireWorkdir: true,
+      });
+      expect(joinMission).toHaveBeenCalledExactlyOnceWith(expect.anything(), 61, { spawnId: 'stable-ask', claimToken: 'auto-claim' });
+      expect(injected).toHaveLength(1);
+      expect(responses[0].result).toEqual({ convo_id: 'convo-9', claim_token: 'auto-claim' });
+    });
+
+    it('rejects malformed grant options even when the other option is valid for Claude', () => {
+      const startSession = vi.fn();
+      const joinMission = vi.fn();
+      const { handler, responses, injected } = spawnHarness({
+        defaultAgent: 'codex', codexAvailable: () => true, startSession, joinMission,
+      });
+      const params = {
+        workdir: '~', prompt: 'Apply the change', mission_num: 61,
+        spawn_id: 'stable-ask', claim_token: 'auto-claim',
+      };
+      const cases = [
+        [{ effort: 'banana' }, 'bad_effort'],
+        [{ model: 'opus', effort: 'banana' }, 'bad_effort'],
+        [{ model: 'opus', effort: ['default'] }, 'bad_effort'],
+        [{ model: 'opus', effort: { toString: null } }, 'bad_effort'],
+        [{ model: 'two words', effort: 'max' }, 'bad_model'],
+        [{ model: 42, effort: 'max' }, 'bad_model'],
+      ];
+      for (const [runtime, code] of cases) {
+        const requestId = 'invalid-' + responses.length;
+        handler({ ...REQ('start_managed', { ...params, ...runtime }, requestId), from_device_id: 0 });
+        expect(responses.at(-1)).toMatchObject({ requestId, ok: false, error: { code } });
+      }
+      expect(startSession).not.toHaveBeenCalled();
+      expect(joinMission).not.toHaveBeenCalled();
+      expect(injected).toEqual([]);
+    });
+
+    it('rechecks the default agent before allocating a grant worker after async model selection', async () => {
+      let defaultAgent = 'claude';
+      let finishModelSelection;
+      const startModelFallback = () => new Promise((resolve) => { finishModelSelection = resolve; });
+      const startSession = vi.fn();
+      const joinMission = vi.fn();
+      const { handler, responses } = spawnHarness({
+        defaultAgent: () => defaultAgent, startModelFallback, startSession, joinMission,
+      });
+      handler({
+        ...REQ('start_managed', {
+          workdir: '~', prompt: 'Apply the change', mission_num: 61,
+          spawn_id: 'stable-ask', effort: 'max', claim_token: 'auto-claim',
+        }),
+        from_device_id: 0,
+      });
+      defaultAgent = 'codex';
+      finishModelSelection(null);
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      expect(responses[0].error.code).toBe('grant_runtime_mismatch');
+      expect(startSession).not.toHaveBeenCalled();
+      expect(joinMission).not.toHaveBeenCalled();
+    });
+
+    it('reports an unavailable grant workdir from session creation before reserving', () => {
+      const startSession = vi.fn(() => {
+        throw Object.assign(new Error('the approved workdir is unavailable'), { code: 'bad_workdir' });
+      });
+      const joinMission = vi.fn();
+      const { handler, responses } = spawnHarness({ startSession, joinMission });
+      handler({
+        ...REQ('start_managed', {
+          workdir: '~/repo', prompt: 'Apply the change', mission_num: 61,
+          spawn_id: 'stable-ask', claim_token: 'auto-claim',
+        }),
+        from_device_id: 0,
+      });
+      expect(startSession).toHaveBeenCalledWith(expect.objectContaining({ requireWorkdir: true }));
+      expect(responses[0].error.code).toBe('bad_workdir');
+      expect(joinMission).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes an unconfirmed grant reservation from a definite denial', async () => {
+      const joinMission = vi.fn(() => new Promise(() => {}));
+      const { handler, responses, session, stopped, injected } = spawnHarness({
+        joinMission, joinDeadlineMs: 5, log: silentLog,
+      });
+      handler({
+        ...REQ('start_managed', {
+          workdir: '~', prompt: 'Apply the change', mission_num: 61,
+          spawn_id: 'stable-ask', claim_token: 'auto-claim',
+        }),
+        from_device_id: 0,
+      });
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      expect(responses[0].error.code).toBe('managed_reservation_unconfirmed');
+      expect(stopped).toEqual([session]);
+      expect(injected).toEqual([]);
+    });
+
+    it('refuses a managed start once shutdown begins or while model selection is pending', async () => {
+      let leaving = true;
+      let finishModelSelection;
+      const startModelFallback = vi.fn(() => new Promise((resolve) => { finishModelSelection = resolve; }));
+      const startSession = vi.fn();
+      const approvals = { start: vi.fn(() => ({ ok: true })) };
+      const { handler, responses } = spawnHarness({
+        isShuttingDown: () => leaving, startSession, defaultAgent: () => 'claude',
+        startModelFallback, approvals,
+      });
+      const request = { ...REQ('start_managed', { workdir: '~', prompt: 'Apply the change', mission_num: 61, spawn_id: 'approved-ask' }), from_device_id: 0 };
+      handler(request);
+      expect(startModelFallback).not.toHaveBeenCalled();
+
+      leaving = false;
+      handler({ ...request, request_id: 'in-flight' });
+      expect(startModelFallback).toHaveBeenCalledOnce();
+      leaving = true;
+      finishModelSelection(null);
+      await vi.waitFor(() => expect(responses).toHaveLength(2));
+
+      expect(responses.map(({ error }) => error)).toEqual([
+        { code: 'spawn_failed', detail: 'bridge is shutting down' },
+        { code: 'spawn_failed', detail: 'bridge is shutting down' },
+      ]);
+      expect(startSession).not.toHaveBeenCalled();
+      expect(approvals.start).not.toHaveBeenCalled();
+    });
+
+    it('drops the staged worker if shutdown begins before its managed join reply', async () => {
+      let leaving = false;
+      const joinMission = vi.fn(async () => {
+        leaving = true;
+        return { status: 200, body: {} };
+      });
+      const { handler, responses, injected, stopped, session } = spawnHarness({
+        isShuttingDown: () => leaving, joinMission,
+      });
+      handler({ ...REQ('start_managed', {
+        workdir: '~', prompt: 'Apply the change', mission_num: 61, spawn_id: 'approved-ask',
+      }), from_device_id: 0 });
+
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      expect(joinMission).toHaveBeenCalledOnce();
+      expect(responses[0].error).toEqual({ code: 'spawn_failed', detail: 'bridge is shutting down' });
+      expect(stopped).toEqual([session]);
+      expect(injected).toEqual([]);
+    });
+
     it('mission_num must be a positive integer; nothing is spawned otherwise', () => {
       let started = 0;
       const { handler, responses } = spawnHarness({ startSession: () => { started += 1; return { journalConvoId: 'c' }; } });

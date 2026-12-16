@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { projectLine, formatProjectList, formatProjectDetail, formatProjectCreateAck, formatProjectStatusAck, formatProjectMergeAck, formatProjectBlocked, formatProjectJournalError } from '../lib/projects-format.js';
+import { projectLine, formatProjectList, formatProjectDetail, formatProjectCreateAck, formatProjectStatusAck, formatProjectMergeAck, formatProjectBlocked, formatProjectJournalError, formatProjectIntakeAck, formatProjectContinuationPending, formatProjectContinuationAck } from '../lib/projects-format.js';
 
 // Spec 2026-09-30 §4.2 shapes. Replace with real journal bodies (a
 // fixtures/projects-journal-shapes.json like the missions one) once the
@@ -11,6 +11,50 @@ const row = {
 };
 
 describe('projects-format', () => {
+  it('distinguishes an eligible mission, an assigned worker, and the exact gates still pending', () => {
+    const text = formatProjectDetail({ project: row, continuation: { generation: 4, ack_generation: 3, missions: [
+      { num: 61, state: 'assigned', worker_convo_id: 'box-a-convo', worker_state: 'waiting', merge: {
+        pr: 'https://github.com/example/project/pull/42', head: 'a'.repeat(40), base: 'main',
+        approval: 'pending', merge_owner_convo_id: 'box-b-convo',
+      } },
+      { num: 62, state: 'ready', attempt: 1 },
+      { num: 63, state: 'blocked', blockers: [
+        { gate: 'pr_merged', mission_num: 61 },
+        { gate: 'task_done', mission_num: 61, check_num: 83 },
+      ] },
+      { num: 64, state: 'stopped', reason: 'denied', spawn_id: 'request-1', attempt: 1 },
+    ] } });
+    expect(text).toContain('Continuation generation 4 (acknowledged 3)');
+    expect(text).toContain('Mission #61 assigned (worker box-a-convo is waiting)');
+    expect(text).toContain('Assigned merge owner conversation: box-b-convo.');
+    expect(text).toContain('Mission #62 ready (dispatch_attempt 1)');
+    expect(text).toContain('Waiting for the verified PR merge on mission #61.');
+    expect(text).toContain('Waiting for task #83 on mission #61 to be done.');
+    expect(text).toContain('Mission #64 stopped (dispatch_attempt 1, spawn request-1, denied)');
+  });
+
+  it('renders intake replay, pending work, and capacity deferral without claiming a worker started', () => {
+    expect(formatProjectIntakeAck({ project: { num: 70 }, duplicate: true, outcomes: [{ key: 'library', num: 61, checks: [{ key: 'test', num: 83 }] }] }))
+      .toContain('Already filed the outcomes for project #70');
+    expect(formatProjectContinuationPending({ projects: [{ num: 70, generation: 4 }] }))
+      .toBe('- Project #70, generation 4. Read with project_get.');
+    expect(formatProjectContinuationAck({ generation: 4, ack_generation: 3, waiting_capacity: true }, 'ack'))
+      .toBe('Project generation 4 remains pending for capacity. Last acknowledged generation 3.');
+  });
+
+  it('prints launch fields in the exact shape the Coordinator can reuse', () => {
+    const task = 'Keep  both spaces.\nNext line.';
+    const launch = { mission_num: 61, target_device_id: 7, revision: 1, workdir: '/sample/a  b', task,
+      topic: '', agent: 'codex', model: 'gpt-test', effort: 'high', link: false };
+    const detail = formatProjectDetail({ project: row, launch_proposals: [launch] });
+    const entry = detail.split('\n').find((line) => line.startsWith('- {'));
+    expect(JSON.parse(entry.slice(2))).toEqual({
+      mission: 61, device_id: 7, workdir: launch.workdir, task, agent: 'codex', model: 'gpt-test', effort: 'high',
+    });
+    expect(formatProjectDetail({ project: row })).not.toContain('Worker launch proposals');
+    expect(formatProjectContinuationAck({ proposals: [launch] }, 'propose_launches')).toContain('for user review');
+  });
+
   it('projectLine: number, title, state, mission activity, items, last activity, id', () => {
     expect(projectLine(row)).toBe('#70 Promo launch — open, 4 open missions (1 running, 2 waiting, 1 quiet), 3 closed, 5 open items (2 need you), last activity 2023-11-14T22:13:20.000Z (id pj_1)');
     expect(projectLine({ id: 'pj_2', num: 71, title: 'Old', state: 'closed', merged_into: 'pj_1', merged_into_num: 70 })).toBe('#71 Old — closed (merged into #70) (id pj_2)');

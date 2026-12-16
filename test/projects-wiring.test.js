@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createProjectsHandlers } from '../lib/projects-tools.js';
 import { formatProjectBlocked, formatProjectJournalError } from '../lib/projects-format.js';
 
-const OPS = ['list', 'get', 'create', 'update', 'status', 'close', 'merge'];
+const OPS = ['list', 'get', 'create', 'update', 'status', 'close', 'merge', 'intake', 'continuation_pending', 'continuation'];
 const TOOL_CALLS = {
   project_list: "callProjects('list', args, formatProjectList)",
   project_get: "callProjects('get', args, formatProjectDetail)",
@@ -14,14 +14,17 @@ const TOOL_CALLS = {
   project_status: "callProjects('status', args, formatProjectStatusAck)",
   project_close: "callProjects('close', args, (d) => projectLine(d.project))",
   project_merge: "callProjects('merge', args, (d) => formatProjectMergeAck(d, args))",
+  project_intake: "callProjects('intake', args, formatProjectIntakeAck)",
+  project_continuation_pending: "callProjects('continuation_pending', args, formatProjectContinuationPending)",
+  project_continuation: "callProjects('continuation', args, (d) => formatProjectContinuationAck(d, args.op))",
 };
 
 describe('projects wiring', () => {
   const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   const askUser = readFileSync(new URL('../ask-user.js', import.meta.url), 'utf8');
 
-  it('mounts exactly the seven /projects routes through the shared handler map', () => {
-    const m = index.match(/url\.pathname\.match\(\/\^\\\/projects\\\/\(([a-z|]+)\)\$\/\)/);
+  it('mounts the /projects routes through the shared handler map', () => {
+    const m = index.match(/url\.pathname\.match\(\/\^\\\/projects\\\/\(([a-z_|]+)\)\$\/\)/);
     expect(m, 'the /projects route matcher is missing from index.js').toBeTruthy();
     expect(m[1].split('|').sort()).toEqual([...OPS].sort());
     expect(index).toContain('projectsHandlers[name]');
@@ -70,7 +73,7 @@ describe('projects wiring', () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
-  it('registers the seven project tools, each pinned to its exact renderer', () => {
+  it('registers the project tools, each pinned to its exact renderer', () => {
     for (const [tool, call] of Object.entries(TOOL_CALLS)) {
       expect(askUser, `${tool} is not registered`).toContain(`'${tool}',`);
       expect(askUser, `${tool} does not go through ${call}`).toContain(call);
