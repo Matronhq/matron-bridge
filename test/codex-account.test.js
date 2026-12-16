@@ -1,4 +1,5 @@
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, getEventListeners, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { codexAccountIdentity, codexLimitLines, codexSessionOptions, createCodexAccountReader, withCodexAppServer } from '../lib/codex-account.js';
@@ -51,6 +52,79 @@ describe('Codex account stdio transport', () => {
     const harness = fakeServer(() => {});
     await expect(withCodexAppServer(() => {}, { ...harness, timeoutMs: 10 })).rejects.toThrow('timed out');
     expect(harness.child.kill).toHaveBeenCalled();
+  });
+
+  it('kills a live account subprocess and prevents its queued forced refresh from spawning', async () => {
+    const controller = new AbortController();
+    let child;
+    const spawnImpl = vi.fn((_command, _args, options) => {
+      child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], options);
+      return child;
+    });
+    const reader = createCodexAccountReader({
+      query: (callback, options) => withCodexAppServer(callback, { ...options, signal: controller.signal, spawnImpl }),
+    });
+    const pending = reader.read(process.cwd());
+    const queued = reader.read(process.cwd(), { force: true });
+    const closed = new Promise((resolve) => child.once('close', (...args) => resolve(args)));
+    try {
+      await once(child, 'spawn');
+      controller.abort();
+      for (const result of await Promise.all([pending, queued])) {
+        expect(result).toMatchObject({ limitsError: expect.any(String), limitsAuth: null });
+      }
+      expect(await closed).toEqual([null, 'SIGKILL']);
+      expect(spawnImpl).toHaveBeenCalledOnce();
+    } finally {
+      controller.abort();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32').each(['abort', 'timeout', 'success'])('stops a launcher and its native child on %s', async (mode) => {
+    const controller = new AbortController();
+    const server = `
+      if (process.argv[1] === 'success') {
+        process.on('SIGTERM', () => {});
+        require('node:readline').createInterface({ input: process.stdin }).once('line', line => {
+          console.log(JSON.stringify({ id: JSON.parse(line).id, result: {} }));
+        });
+      }
+      process.stderr.write('ready');
+      setInterval(() => {}, 1000);
+    `;
+    const launcher = `
+      require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(server)}, process.argv[1]], { stdio: 'inherit' });
+      setInterval(() => {}, 1000);
+    `;
+    let child;
+    let timer;
+    const result = withCodexAppServer(() => 'finished', {
+      signal: controller.signal,
+      timeoutMs: mode === 'timeout' ? 1000 : 4000,
+      spawnImpl: (_command, _args, options) => {
+        child = spawn(process.execPath, ['-e', launcher, mode], options);
+        return child;
+      },
+    }).catch(error => error);
+    const ready = once(child.stderr, 'data');
+    const closed = new Promise((resolve) => child.once('close', (...args) => resolve(args)));
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('launcher and native child did not stop in time')), 4000);
+    });
+    try {
+      const [marker] = await Promise.race([ready, deadline]);
+      expect(marker.toString()).toBe('ready');
+      if (mode === 'abort') controller.abort();
+      if (mode === 'success') expect(await Promise.race([result, deadline])).toBe('finished');
+      else expect(await Promise.race([result, deadline])).toHaveProperty('message',
+        mode === 'abort' ? 'Codex account query was cancelled.' : 'Codex account query timed out.');
+      // The launcher closes once the native child releases the inherited pipes.
+      expect(await Promise.race([closed, deadline])).toEqual([null, mode === 'abort' ? 'SIGKILL' : 'SIGTERM']);
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
   });
 
   it('does not leak server error data or diagnostics', async () => {
