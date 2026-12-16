@@ -3,8 +3,9 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, planQueueFlush } from '../lib/queue-flush.js';
 import { hasQueuedCompact } from '../lib/compact-priority.js';
+import { createJournalInputConsumer } from '../lib/journal-input-router.js';
 import { CodexPromptQueue } from '../lib/codex-prompts.js';
-import { queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn } from '../lib/turn-cause.js';
+import { queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn, userMessageCause } from '../lib/turn-cause.js';
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -66,6 +67,81 @@ describe('bridge send-now steering', () => {
   it('ignores an acknowledgement from a replaced session', async () => {
     const h = setup(); h.flush(); h.context.sessions.set('room', { alive: true }); h.ack(true); await settle();
     expect(h.context.finalizeSentQueue).not.toHaveBeenCalled(); expect(h.context.commitDispatchedUserTurn).not.toHaveBeenCalled();
+  });
+});
+
+describe('MCP prompt reply routing', () => {
+  it('requires the current card and its opaque choice through the Journal route', async () => {
+    const { session, context } = setup();
+    const respond = vi.fn(() => true);
+    const publish = vi.fn(() => true);
+    const notice = vi.fn();
+    const retireApproval = vi.fn();
+    session.codexPrompts = new CodexPromptQueue({ respond, publish, notice, retireApproval });
+    vm.runInContext(['noteQuestionPromptEcho', 'journalHandleInboundEvent', 'journalOnPromptReply'].map(sourceOf).join('\n'), context);
+    const log = { warn: vi.fn() };
+    Object.assign(context, {
+      findSessionByClaudeSessionId: () => session, journalPublisher: { identity: () => ({ deviceId: 7 }), flushCursor: vi.fn() },
+      userMessageCause, rearmPreReapHandoff: vi.fn(), releaseReconcilePending: () => false, console: log,
+      journalInputConsumer: createJournalInputConsumer({
+        isControlConvo: () => false, findSessionByConvoId: () => session,
+        routePromptReply: context.journalOnPromptReply, ownerName: () => 'alice', log,
+      }),
+    });
+    let seq = 0;
+    const frame = (type, payload, sender = 'user:alice', sender_device_id = 7, convo_id = 'convo') => {
+      context.journalHandleInboundEvent({ kind: 'journal', seq: ++seq, convo_id, type, payload, sender, sender_device_id });
+      return seq;
+    };
+    const request = id => ({ id, method: 'mcpServer/elicitation/request', params: {
+      mode: 'form', serverName: 'files', requestedSchema: { type: 'object', properties: {} },
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'read', tool_params: { path: 'sample.txt' },
+        tool_params_display: [{ name: 'path', value: 'sample.txt' }] },
+    } });
+    session.codexPrompts.add(request(1));
+    session.codexPrompts.add(request(2));
+    await settle();
+    const first = publish.mock.lastCall[0];
+    const tap = { choice: first.options[0].value };
+    expect(context.journalRoutePromptReply(session, tap)).toBeNull();
+    expect(context.journalRoutePromptReply(session, { ...tap, target_seq: 1 })).toBeNull();
+    frame('prompt', first, 'agent:box-a');
+    frame('prompt_reply', { target_seq: 1, choice: first.options[1].value, text: null });
+    await settle();
+    const next = publish.mock.lastCall[0];
+    const choice = next.options[0].value;
+    frame('prompt_reply', { target_seq: 1, choice });
+    frame('prompt', next, 'agent:box-b', 8);
+    frame('prompt_reply', { target_seq: 4, choice });
+    frame('prompt', { ...next, question: 'Different call' }, 'agent:box-a');
+    frame('prompt_reply', { target_seq: 6, choice });
+    frame('prompt', next, 'agent:box-a', 7, 'alias');
+    expect(session.codexPrompts.active.targetSeq).toBeUndefined();
+    const current = frame('prompt', next, 'agent:box-a');
+    frame('prompt_reply', { target_seq: current, choice }, 'user:alice', 9, 'alias');
+    frame('prompt_reply', { choice });
+    frame('prompt_reply', { target_seq: 1, choice });
+    frame('prompt_reply', { target_seq: current, choice: first.options[0].value });
+    frame('prompt_reply', { target_seq: current, text: '1' });
+    frame('prompt_reply', { target_seq: current, choice }, 'user:bob');
+    expect(respond.mock.calls).toEqual([[1, { action: 'decline', content: null }]]);
+    frame('prompt_reply', { target_seq: current, choice, text: null });
+    expect(respond).toHaveBeenLastCalledWith(2, { action: 'accept', content: {} });
+    expect(context.recordUserAnswer.mock.calls.map(([, label]) => label)).toEqual(['Deny', 'Allow once']);
+    session.codexPrompts.add(request(3));
+    await settle();
+    const replayed = frame('prompt', publish.mock.lastCall[0], 'agent:box-a', null);
+    expect(retireApproval).toHaveBeenCalledExactlyOnceWith(replayed);
+    expect(respond).toHaveBeenLastCalledWith(3, expect.objectContaining({ action: 'cancel' }));
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('reconnecting'));
+    expect(session.codexPrompts.active).toBeNull();
+    session.codexPrompts.add(request(4));
+    await settle();
+    const pending = publish.mock.lastCall[0];
+    session.codexPrompts.clear();
+    const late = frame('prompt', pending, 'agent:box-a');
+    expect(retireApproval).toHaveBeenLastCalledWith(late);
+    expect(respond).toHaveBeenLastCalledWith(4, expect.objectContaining({ action: 'cancel' }));
   });
 });
 

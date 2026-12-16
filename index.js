@@ -3934,7 +3934,10 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     publisher: journalPublisher, convoIdFor: journalConvoIdFor, runningStore: subagentRunningStore,
     stream: journalStream, activity: journalActivity, status: journalStatus,
     notice: (s, message) => journalPublishNotice(journalConvoIdFor(s), message),
-    publishPrompt: (s, payload) => s.sendButtonMessage?.(payload.question, payload.options, payload.mode, payload) ?? false,
+    // Keep approval details out of the button log and propagate publication failure.
+    publishPrompt: (s, payload) => s.codexPrompts.active?.kind === 'mcp-approval'
+      ? sessions.get(s.roomId) === s && journalPublish(s, 'publishPrompt', payload, { liveOnly: true })
+      : s.sendButtonMessage?.(payload.question, payload.options, payload.mode, payload) ?? false,
     submitAsyncAnswer: submitCodexAsyncAnswer,
     onLoginComplete: s => {
       void refreshCodexMetadata(s, { force: true });
@@ -7250,6 +7253,14 @@ function noteQuestionPromptEcho(frame) {
   if (frame?.type !== 'prompt' || !Number.isInteger(frame.seq)
     || typeof frame.sender !== 'string' || !frame.sender.startsWith('agent:')) return;
   const session = findSessionByClaudeSessionId(frame.convo_id);
+  // Only a live echo from this Bridge can bind a single-use MCP card.
+  // Replayed history has no sender device ID.
+  if (session?.codexPrompts && frame.convo_id === journalConvoIdFor(session)) {
+    const replay = frame.sender_device_id == null;
+    if (replay || frame.sender_device_id === journalPublisher.identity()?.deviceId) {
+      session.codexPrompts.noteApprovalEcho(frame.seq, frame.payload, { replay });
+    }
+  }
   const promptId = frame.payload?.prompt_id;
   const card = session?.questionPromptCards?.get(promptId);
   if (!card) return;
@@ -10357,10 +10368,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 // tool_result answer takes it as its turn seam (submitAnswer), and an answer
 // typed into a prompt the running turn is waiting on joins that turn
 // (joinHeldTurn), so what the agent asks for next is credited to the tap.
-function journalRoutePromptReply(session, { choice, text }, { causes = null } = {}) {
+function journalRoutePromptReply(session, { choice, text, target_seq }, { causes = null } = {}) {
   if (session.codexPrompts?.active) {
     const asyncQuestion = session.codexPrompts.active.kind === 'async-question';
-    const answer = session.codexPrompts.answer({ choice, text, causes });
+    const answer = session.codexPrompts.answer({ choice, text, targetSeq: target_seq, causes });
     // A synchronous answer continues the turn that asked; an async one is
     // sent as a message of its own (submitCodexAsyncAnswer) that carries
     // the reply's causes.
@@ -11095,6 +11106,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
   const causes = seq != null && replyConvoId ? [userMessageCause(replyConvoId, seq)] : null;
   let label;
   try {
+    if (session.codexPrompts?.active?.kind === 'mcp-approval' && replyConvoId !== convoId) return;
     label = journalRoutePromptReply(session, answer, { causes });
   } catch (e) {
     console.warn(`[journal-input] routing prompt_reply failed: ${e.message}`);
