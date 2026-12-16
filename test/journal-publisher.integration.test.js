@@ -360,8 +360,6 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     viewer.ws.on('message', collect(viewerFrames));
     bystander.ws.on('message', collect(bystanderFrames));
 
-    viewer.send({ op: 'viewing', convo_id: convoId });
-
     // The convo must exist (authorize() checks ownership against the
     // conversations table) before `activity` is accepted — same requirement
     // as every other agent op against a convo_id. Wait for the viewer's own
@@ -372,9 +370,14 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     pub.upsertConvo(convoId, { title: 'Activity ephemeral probe', sessionState: 'running' });
     await waitFor(() => viewerFrames.some(f => f.kind === 'journal' && f.convo_id === convoId));
 
-    pub.publishActivity(convoId, 'tool', 'rake test:run');
+    // Wait for the viewing acknowledgement before publishing. Otherwise the
+    // initial catch-up can replay the tool state and mask a missing live update.
+    const forConvo = f => f.kind === 'ephemeral' && f.convo_id === convoId;
+    viewer.send({ op: 'viewing', convo_id: convoId });
+    await waitFor(() => viewerFrames.some(f => forConvo(f) && f.activity?.state === 'idle'));
 
-    const isToolActivity = f => f.kind === 'ephemeral' && f.convo_id === convoId && f.activity?.state === 'tool';
+    pub.publishActivity(convoId, 'tool', 'rake test:run');
+    const isToolActivity = f => forConvo(f) && f.activity?.state === 'tool';
     await waitFor(() => viewerFrames.some(isToolActivity));
     await delay(300); // full hub coalesce window (200ms) + margin, so an absence assertion is meaningful
 
@@ -384,7 +387,7 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
       kind: 'ephemeral', convo_id: convoId, activity: { state: 'tool', detail: 'rake test:run' },
     });
 
-    const bystanderEphemerals = bystanderFrames.filter(isToolActivity);
+    const bystanderEphemerals = bystanderFrames.filter(forConvo);
     expect(bystanderEphemerals.length).toBe(0);
 
     pub.close();
