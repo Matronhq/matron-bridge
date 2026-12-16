@@ -219,7 +219,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -4875,7 +4875,14 @@ async function handleInteractivePrompt(session, prompt) {
         // Self-clear so a stale capture can't suppress an unrelated later message.
         session.suppressPreambleTimer = setTimeout(() => { session._suppressPreambleText = null; }, 600_000);
         if (typeof session.suppressPreambleTimer.unref === 'function') session.suppressPreambleTimer.unref();
-        session.sendCallback(preamble);
+        // The agent's own words before its question: a reply like any
+        // other, tagged with its turn's causes (see flushResponse).
+        flushingReplyCauses = replyTurnCauses(session);
+        try {
+          session.sendCallback(preamble);
+        } finally {
+          flushingReplyCauses = null;
+        }
       }
     } catch (e) { debug('extractPreamble failed:', e?.message); }
   }
@@ -6842,8 +6849,15 @@ function flushResponse(session) {
 
   if (session.sendCallback) {
     const chunks = splitMessage(text);
-    for (const chunk of chunks) {
-      session.sendCallback(chunk);
+    // The callback drives sendToRoom synchronously (see armReplyRef above),
+    // which tags each chunk's text event with these causes.
+    flushingReplyCauses = replyTurnCauses(session);
+    try {
+      for (const chunk of chunks) {
+        session.sendCallback(chunk);
+      }
+    } finally {
+      flushingReplyCauses = null;
     }
   }
   // Remember which ref this reply's text event carried (session._lastReplyRef)
@@ -7976,6 +7990,10 @@ function deduplicateFilename(dir, filename) {
 // exactly the re-publish loop the return path must avoid (the journal
 // already has the user's own row for that content), so with the flag set
 // sendToRoom publishes nothing.
+// The causes of the reply flushResponse is sending right now (null
+// otherwise): set around its synchronous sendCallback loop.
+let flushingReplyCauses = null;
+
 async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null } = {}) {
   // Journal mirror: every session reply and bridge notice that flows through
   // here is fine to mirror as-is (v1 doesn't distinguish the two). Rooms with
@@ -7984,6 +8002,12 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
     const journalSession = sessions.get(roomId);
     if (journalSession) {
       const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}) };
+      // An agent reply names what started its turn, so a client can show the
+      // replies to the user's own messages apart from the rest. Only a reply
+      // flushResponse is sending carries them (bridge lines that come through
+      // here without a notice tag do not), and they are the causes of the
+      // session that produced it, read when it flushed.
+      if (!notice && flushingReplyCauses) payload.turn_causes = flushingReplyCauses;
       // Thread the streaming overlay's ref into the durable message so a
       // viewing client retires its overlay by ref (payload.message_ref is the
       // only channel the server exposes to a client — the durable event shape

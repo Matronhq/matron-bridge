@@ -53,7 +53,7 @@ it('redacts complete multiline values before an assistant message is split', () 
   const session = { responseBuffer: 'token="first-line\n' + 'fixture-data\n'.repeat(1000) + 'last-line"', sendCallback: body => received.push(body) };
   const context = vm.createContext({ claudePublish: guard(), briefContextReport: () => null,
     recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
-    armReplyRef, settleReplyRef, splitMessage: text => text.match(/.{1,80}/gs),
+    armReplyRef, settleReplyRef, replyTurnCauses: () => null, splitMessage: text => text.match(/.{1,80}/gs),
   });
   vm.runInContext(sourceOf('flushResponse'), context);
   context.flushResponse(session);

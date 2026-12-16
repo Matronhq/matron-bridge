@@ -175,3 +175,17 @@ describe('a user\'s answer or plan approval carries its causes', () => {
     expect(onItem).toContain('approvePlanBuild(session, { sendReply: cmdCtx.sendReply, causes: buildCause ? [buildCause] : null })');
   });
 });
+
+describe('replies carry their turn causes into the journal', () => {
+  it('a reply names its turn causes; a notice never does', () => {
+    const body = fnBody('async function sendToRoom(');
+    expect(body).toContain('if (!notice && flushingReplyCauses) payload.turn_causes = flushingReplyCauses;');
+    // Set only while flushResponse sends a reply, from the flushing session.
+    const flush = fnBody('function flushResponse(');
+    expect(flush).toContain('flushingReplyCauses = replyTurnCauses(session);');
+    expect(flush).toContain('flushingReplyCauses = null;');
+    // flushResponse and the interactive prompt's preamble: set and cleared.
+    expect(index.match(/flushingReplyCauses = replyTurnCauses\(session\);/g)).toHaveLength(2);
+    expect(index.match(/^\s+flushingReplyCauses = null;/gm)).toHaveLength(2);
+  });
+});
