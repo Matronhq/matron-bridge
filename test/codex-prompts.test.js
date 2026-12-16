@@ -130,7 +130,7 @@ describe('asynchronous Codex question cards', () => {
     expect(h.submitAsync).not.toHaveBeenCalled();
     expect(h.queue.answer({ choice: oldChoice })).toBeNull();
     await settle();
-    expect(h.publish).toHaveBeenLastCalledWith({ question: '(2/2) Any details?', options: [], mode: 'pick_one' });
+    expect(h.publish).toHaveBeenLastCalledWith({ prompt_id: expect.any(String), question: '(2/2) Any details?', options: [], mode: 'pick_one' });
     expect(h.queue.answer({ text: 'Show all models' })).toBe('Show all models');
     expect(h.submitAsync).toHaveBeenCalledWith('Which feature?\nModels\n\nAny details?\nShow all models', null);
     expect(h.respond).not.toHaveBeenCalled();

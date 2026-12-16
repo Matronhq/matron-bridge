@@ -7251,6 +7251,12 @@ function noteQuestionPromptEcho(frame) {
     || typeof frame.sender !== 'string' || !frame.sender.startsWith('agent:')) return;
   const session = findSessionByClaudeSessionId(frame.convo_id);
   const promptId = frame.payload?.prompt_id;
+  const codexCard = session?.codexPrompts?.active?.card;
+  if (codexCard && codexCard.id === promptId) {
+    codexCard.seq = frame.seq;
+    codexCard.convoId = frame.convo_id;
+    return;
+  }
   const card = session?.questionPromptCards?.get(promptId);
   if (!card) return;
   card.seq = frame.seq;
@@ -10109,7 +10115,7 @@ function armOperatorCompact(session, text) {
 // causes: what started the turn this text starts (lib/turn-cause.js), or
 // null when nothing identifiable did; a queued message keeps them on its
 // queue entry for the flush.
-async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, bridgeOrigin = false } = {}) {
+async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, bridgeOrigin = false, seq, convoId } = {}) {
   const trimmed = (body || '').trim();
   if (!trimmed) return;
   // The user is back in the loop, so restart_session gets a fresh budget.
@@ -10117,6 +10123,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
   // self-restart queues flows through there, so a session would refresh its
   // own budget every time and the cap would never bind.
   if (!keepRestartBudget) session._agentRestartCount = 0;
+  // Command dispatch yields. Keep the specific card, since a single
+  // request can advance through several questions while we wait.
+  const codexCard = session.codexPrompts?.active?.card;
   if (session.codex?.transport === 'app-server' && await runCodexControl(session, trimmed)) return;
 
   // Bridge-intercepted !/ commands run FIRST, before any prompt/menu
@@ -10143,7 +10152,12 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
   });
   if (dispatchedCommand) return;
 
-  if (session.codexPrompts?.active && !/^!(esc|escape)$/i.test(trimmed)) {
+  if ((codexCard || session.codexPrompts?.active) && !/^!(esc|escape)$/i.test(trimmed)) {
+    if (!codexCard || codexCard !== session.codexPrompts?.active?.card || codexCard.convoId !== convoId
+        || !Number.isSafeInteger(codexCard.seq) || !Number.isSafeInteger(seq) || seq <= codexCard.seq) {
+      journalPublishNotice(journalConvoIdFor(session), 'Your message was not sent to Codex. Reply to the current question or resend your message after the questions are finished.');
+      return;
+    }
     const asyncQuestion = session.codexPrompts.active.kind === 'async-question';
     const answer = session.codexPrompts.answer({ text: trimmed, causes });
     if (answer && !asyncQuestion) joinHeldTurn(session, causes);
@@ -10357,8 +10371,12 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 // tool_result answer takes it as its turn seam (submitAnswer), and an answer
 // typed into a prompt the running turn is waiting on joins that turn
 // (joinHeldTurn), so what the agent asks for next is credited to the tap.
-function journalRoutePromptReply(session, { choice, text }, { causes = null } = {}) {
+function journalRoutePromptReply(session, { choice, text, target_seq }, { causes = null } = {}) {
   if (session.codexPrompts?.active) {
+    // An untargeted button still has its opaque question-specific value.
+    // Free text needs an exact target, even before the next card echoes.
+    const card = session.codexPrompts.active.card;
+    if (target_seq == null ? choice == null : target_seq !== card.seq) return null;
     const asyncQuestion = session.codexPrompts.active.kind === 'async-question';
     const answer = session.codexPrompts.answer({ choice, text, causes });
     // A synchronous answer continues the turn that asked; an async one is
@@ -10468,7 +10486,7 @@ function journalOnText(session, body, { seq, convoId }) {
   // thrown/rejected dispatch can never crash the consumer.
   // The message itself is what starts the turn (lib/turn-cause.js).
   const causes = seq != null && convoId ? [userMessageCause(convoId, seq)] : null;
-  journalRouteTextToSession(session, body, { causes }).catch((e) => {
+  journalRouteTextToSession(session, body, { causes, seq, convoId }).catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
     journalPublishNotice(journalConvoIdFor(session), `⚠️ Could not deliver your message: ${e.message}`);
   });

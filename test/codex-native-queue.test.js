@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, planQueueFlush } from '../lib/queue-flush.js';
 import { hasQueuedCompact } from '../lib/compact-priority.js';
 import { CodexPromptQueue } from '../lib/codex-prompts.js';
-import { queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn } from '../lib/turn-cause.js';
+import { createJournalInputConsumer } from '../lib/journal-input-router.js';
+import { handleCodexControl } from '../lib/codex-controls.js';
+import { dispatchJournalBridgeCommand } from '../lib/command-dispatch.js';
+import { userMessageCause, queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn } from '../lib/turn-cause.js';
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -132,5 +135,115 @@ describe('asynchronous question answer delivery', () => {
     expect(h.session.codex.steer).not.toHaveBeenCalled();
     expect(h.session.queuedMessages).toEqual([[{ type: 'text', text: 'Which feature?\nTokens' }]]);
     expect(h.session.queueNotifications).toEqual([{}]);
+  });
+});
+
+describe('Journal ordering for Codex answers', () => {
+  async function questions(request) {
+    const { session, context } = setup();
+    const publish = vi.fn(() => true);
+    const respond = vi.fn(() => true);
+    const queue = session.codexPrompts = new CodexPromptQueue({ publish, respond });
+    const findSessionByConvoId = id => id === 'convo' ? session : null;
+    Object.assign(context, { findSessionByClaudeSessionId: findSessionByConvoId,
+      userMessageCause, dispatchJournalBridgeCommand, rearmPreReapHandoff: vi.fn(),
+      runCodexControl: (s, body) => handleCodexControl(s, body) });
+    vm.runInContext([sourceOf('journalOnText'), sourceOf('noteQuestionPromptEcho'),
+      'async ' + sourceOf('journalRouteTextToSession')].join('\n'), context);
+    const stale = vi.fn();
+    const consume = createJournalInputConsumer({ isControlConvo: () => false, findSessionByConvoId,
+      routeTextToSession: context.journalOnText, routePromptReply: context.journalRoutePromptReply,
+      ownerName: () => 'alice', noticeStalePromptReply: stale });
+    function frame(seq, type, payload, sender = 'user:alice') {
+      const row = { seq, type, payload, sender, convo_id: 'convo' };
+      context.noteQuestionPromptEcho(row);
+      consume(row);
+    }
+    queue.add(request ?? { id: 1, method: 'item/tool/requestUserInput', params: { questions: [
+      { id: 'color', question: 'Which color?' }, { id: 'size', question: 'Which size?' },
+    ] } });
+    await settle();
+    return { context, queue, respond, publish, stale, notice: context.journalPublishNotice,
+      echo: (seq, index) => frame(seq, 'prompt', publish.mock.calls[index][0], 'agent:bridge'),
+      text: (seq, body) => frame(seq, 'text', { body }),
+      reply: (seq, target_seq, text) => frame(seq, 'prompt_reply', { target_seq, text }) };
+  }
+
+  it('does not spend a second message on the next unpublished question', async () => {
+    const h = await questions();
+    h.echo(40, 0);
+    h.text(41, 'blue');
+    h.text(42, 'How is the project going?');
+    await settle();
+    expect(h.respond).not.toHaveBeenCalled();
+    expect(h.notice).toHaveBeenCalledTimes(1);
+    expect(h.publish.mock.calls[1][0].question).toContain('Which size?');
+    h.echo(43, 1);
+    h.text(44, 'large');
+    await settle();
+    expect(h.respond).toHaveBeenCalledExactlyOnceWith(1, { answers: {
+      color: { answers: ['blue'] }, size: { answers: ['large'] },
+    } });
+  });
+
+  it('refuses delayed text at or before publication and accepts a newer answer', async () => {
+    const h = await questions();
+    h.echo(42, 0);
+    h.text(41, 'older');
+    await settle();
+    expect(h.queue.active.index).toBe(0);
+    h.text(42, 'equal');
+    await settle();
+    expect(h.notice).toHaveBeenCalledTimes(2);
+    h.text(43, 'blue');
+    await settle();
+    expect(h.queue.active.answers).toEqual({ color: { answers: ['blue'] } });
+    h.queue.clear();
+  });
+
+  it('requires an echoed card and newer text even for an approval label', async () => {
+    const h = await questions({ id: 2, method: 'item/commandExecution/requestApproval', params: {} });
+    h.text(41, 'Allow once');
+    await settle();
+    h.echo(42, 0);
+    h.text(40, '1');
+    await settle();
+    expect(h.notice).toHaveBeenCalledTimes(2);
+    expect(h.respond).not.toHaveBeenCalled();
+    h.text(43, 'Deny');
+    await settle();
+    expect(h.respond).toHaveBeenCalledExactlyOnceWith(2, { decision: 'decline' });
+  });
+
+  it('keeps the original question across awaits even if the new card predates the text', async () => {
+    const h = await questions();
+    h.echo(40, 0);
+    const gate = Promise.withResolvers();
+    h.context.runCodexControl = () => gate.promise;
+    h.text(50, 'unrelated');
+    h.reply(41, 40, 'blue');
+    await settle();
+    h.echo(43, 1);
+    gate.resolve(false);
+    await settle();
+    expect(h.respond).not.toHaveBeenCalled();
+    expect(h.notice).toHaveBeenCalledOnce();
+    h.queue.clear();
+  });
+
+  it('refuses stale free-text replies before and after the next echo', async () => {
+    const h = await questions();
+    h.echo(40, 0);
+    h.reply(41, 40, 'blue');
+    h.reply(42, 40, 'old card');
+    await settle();
+    expect(h.respond).not.toHaveBeenCalled();
+    h.echo(43, 1);
+    h.reply(44, 40, 'stale');
+    expect(h.stale).toHaveBeenCalledOnce();
+    h.reply(45, 43, 'small');
+    expect(h.respond).toHaveBeenCalledExactlyOnceWith(1, { answers: {
+      color: { answers: ['blue'] }, size: { answers: ['small'] },
+    } });
   });
 });
