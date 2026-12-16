@@ -25,7 +25,7 @@ function flushWith(session, { splitMessage = (text) => [text] } = {}) {
     briefContextReport: () => null,
     recordConversationMessage: (s, role, text) => s.chatHistory.push({ role, text }),
     applyFallbackTitle: () => {}, SERVER_LABEL: 'bridge', updateRoomName: () => {},
-    splitMessage, armReplyRef, settleReplyRef,
+    splitMessage, armReplyRef, settleReplyRef, replyTurnCauses: () => null,
   });
   vm.runInContext(src.slice(start, end), context);
   context.flushResponse(session);

@@ -179,8 +179,11 @@ describe('a user\'s answer or plan approval carries its causes', () => {
 describe('replies carry their turn causes into the journal', () => {
   it('a reply names its turn causes; a notice never does', () => {
     const body = fnBody('async function sendToRoom(');
-    expect(body).toContain('if (!notice) {');
-    expect(body).toContain('const turnCauses = replyTurnCauses(journalSession);');
-    expect(body).toContain('if (turnCauses) payload.turn_causes = turnCauses;');
+    expect(body).toContain('if (!notice && flushingReplyCauses) payload.turn_causes = flushingReplyCauses;');
+    // Set only while flushResponse sends a reply, from the flushing session.
+    const flush = fnBody('function flushResponse(');
+    expect(flush).toContain('flushingReplyCauses = replyTurnCauses(session);');
+    expect(flush).toContain('flushingReplyCauses = null;');
+    expect(index.match(/flushingReplyCauses = /g)).toHaveLength(3);
   });
 });

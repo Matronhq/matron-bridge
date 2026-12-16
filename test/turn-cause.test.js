@@ -469,4 +469,13 @@ describe('replyTurnCauses', () => {
       { kind: 'alert' },
     ]);
   });
+
+  it('a reply flushed just after its turn ended keeps that turn; a new turn replaces it', () => {
+    const session = {};
+    beginTurn(session, [userMessageCause('c1', 42)]);
+    endTurn(session);
+    expect(replyTurnCauses(session)).toEqual([{ kind: 'user_message', ref: 'c1:42' }]);
+    beginTurn(session, [plainCause('alert')]);
+    expect(replyTurnCauses(session)).toEqual([{ kind: 'alert' }]);
+  });
 });
