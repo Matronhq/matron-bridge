@@ -89,7 +89,7 @@ describe('projects handlers', () => {
       convo_id: 'c1', op: 'propose_launches', launches: [{ ...launch, model: 'sonnet' }],
     });
     client.continuation.mockResolvedValueOnce({ status: 400, data: { error: 'invalid_operation' } });
-    expect((await h.continuation(action)).body.error).toContain('Use the usual consent request');
+    expect((await h.continuation(action)).body.error).toContain('dispatch_attempt');
   });
 
   it('session guards: 400 no roomId, 404 unknown session, 409 no convo yet', async () => {
