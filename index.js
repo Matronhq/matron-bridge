@@ -2324,6 +2324,7 @@ function journalPublish(session, method, payload, options) {
     }
     return journalPublisher[method](convoId, payload, options) !== false;
   }
+  if (options?.liveOnly) return false;
   journalBufferPush(session, method, payload, options);
   return true;
 }

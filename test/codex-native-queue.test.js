@@ -71,6 +71,16 @@ describe('bridge send-now steering', () => {
 });
 
 describe('MCP prompt reply routing', () => {
+  it('never buffers a live-only card while waiting for a conversation ID', () => {
+    const { session, context } = setup();
+    Object.assign(context, { JOURNAL_ENABLED: true, journalConvoIdFor: () => null, journalBufferPush: vi.fn() });
+    vm.runInContext(sourceOf('journalPublish'), context);
+    expect(context.journalPublish(session, 'publishPrompt', {}, { liveOnly: true })).toBe(false);
+    expect(context.journalBufferPush).not.toHaveBeenCalled();
+    expect(context.journalPublish(session, 'publishPrompt', {})).toBe(true);
+    expect(context.journalBufferPush).toHaveBeenCalledOnce();
+  });
+
   it('requires the current card and its opaque choice through the Journal route', async () => {
     const { session, context } = setup();
     const respond = vi.fn(() => true);
