@@ -184,6 +184,8 @@ describe('replies carry their turn causes into the journal', () => {
     const flush = fnBody('function flushResponse(');
     expect(flush).toContain('flushingReplyCauses = replyTurnCauses(session);');
     expect(flush).toContain('flushingReplyCauses = null;');
-    expect(index.match(/flushingReplyCauses = /g)).toHaveLength(3);
+    // flushResponse and the interactive prompt's preamble: set and cleared.
+    expect(index.match(/flushingReplyCauses = replyTurnCauses\(session\);/g)).toHaveLength(2);
+    expect(index.match(/^\s+flushingReplyCauses = null;/gm)).toHaveLength(2);
   });
 });

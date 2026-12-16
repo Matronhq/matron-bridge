@@ -4875,7 +4875,14 @@ async function handleInteractivePrompt(session, prompt) {
         // Self-clear so a stale capture can't suppress an unrelated later message.
         session.suppressPreambleTimer = setTimeout(() => { session._suppressPreambleText = null; }, 600_000);
         if (typeof session.suppressPreambleTimer.unref === 'function') session.suppressPreambleTimer.unref();
-        session.sendCallback(preamble);
+        // The agent's own words before its question: a reply like any
+        // other, tagged with its turn's causes (see flushResponse).
+        flushingReplyCauses = replyTurnCauses(session);
+        try {
+          session.sendCallback(preamble);
+        } finally {
+          flushingReplyCauses = null;
+        }
       }
     } catch (e) { debug('extractPreamble failed:', e?.message); }
   }
