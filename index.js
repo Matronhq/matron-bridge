@@ -7163,7 +7163,7 @@ function requeueSteeredMessages(session, entries) {
   for (const entry of entries.flatMap(entry => entry.queuedEntries
     ? entry.queuedEntries.map(blocks => ({ blocks, causes: blocks.cause, at: entry.at,
       historyText: blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'),
-      source: blocks.steerSource, bridgeOrigin: isBridgeOrigin(blocks) }))
+      source: blocks.steerSource, noSteer: blocks.noSteer === true, bridgeOrigin: isBridgeOrigin(blocks) }))
     : [entry])) {
     if (!Array.isArray(entry.blocks) || !entry.blocks.length) continue;
     // Raw steer entries can carry origin on their blocks instead of the entry.
@@ -7175,6 +7175,9 @@ function requeueSteeredMessages(session, entries) {
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
     if (bridgeOrigin) markBridgeOrigin(queued);
     if (entry.source) queued.steerSource = entry.source;
+    // A reply that must never steer (attachments, a handover) keeps that
+    // mark when it goes back on the queue.
+    if (entry.noSteer || entry.blocks?.noSteer) queued.noSteer = true;
     const at = Number.isFinite(entry.at) ? entry.at : 0;
     requeuedSteerAt.set(queued, at);
     const lockstep = notifs.length === queue.length;

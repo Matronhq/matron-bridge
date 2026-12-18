@@ -614,6 +614,15 @@ describe('default switches: item replies steer, typed messages queue', () => {
     expect(h.session.queuedMessages).toHaveLength(1);
   });
 
+  it('keeps noSteer on a steered item turn that goes back on the queue', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    const attached = Object.assign(entry('see attached', itemReply), { noSteer: true, steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
+    h.context.requeueSteeredMessages(h.session, [{ at: 1, historyText: 'see attached', queuedEntries: [attached] }]);
+    expect(h.session.queuedMessages).toHaveLength(1);
+    expect(h.session.queuedMessages[0].noSteer).toBe(true);
+    expect(h.context.claudeSteerEligible(h.session, h.session.queuedMessages)).toBe(false);
+  });
+
   it('does not tell the journal about an item reply settled without a start', () => {
     const h = setup({ chatSteer: false, itemSteer: true });
     const reply = Object.assign(entry('Yes', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
