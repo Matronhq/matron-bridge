@@ -71,6 +71,7 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     planItems: { opened: vi.fn(), resolved: vi.fn() },
     journalPublisher: {
       flushCursor: vi.fn(),
+      itemTaken: vi.fn(),
       publishPromptReply: vi.fn((convoId, payload) => frames.push({ convo_id: convoId, type: 'prompt_reply', payload })),
     },
     findSessionByClaudeSessionId: (convoId) => convoId === 'convo' ? session : null,
@@ -587,6 +588,22 @@ describe('default switches: item replies steer, typed messages queue', () => {
     h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
     expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
     expect(h.session.queuedMessages).toHaveLength(2);
+  });
+
+  it('tells the journal an item reply was taken in once the CLI starts it, not before', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    const reply = Object.assign(entry('Yes, ship it', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
+    expect(h.context.trySteerEntry(h.session, reply)).toBe(true);
+    expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(h.context.journalPublisher.itemTaken).toHaveBeenCalledWith('convo', 'it_1', 'cm_1');
+  });
+
+  it('says nothing to the journal for a steered typed message', () => {
+    const h = setup();
+    expect(h.context.trySteerEntry(h.session, entry('typed', userCause))).toBe(true);
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
   });
 
   it('item switch off: item replies queue too', () => {

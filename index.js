@@ -7128,6 +7128,16 @@ function sendTextToSession(session, text, opts) {
 // when it runs as its own turn).
 function commitSteeredMessage(session, entry) {
   commitDispatchedUserTurn(session, entry?.historyText || '', null);
+  // Claude now has any item replies in this message: tell the journal, so
+  // the item stops saying the reply waits behind the turn.
+  const convoId = journalConvoIdFor(session);
+  if (!convoId) return;
+  for (const queued of entry?.queuedEntries || []) {
+    const src = queued?.steerSource;
+    if (typeof src?.item_id === 'string' && typeof src?.comment_id === 'string') {
+      journalPublisher.itemTaken?.(convoId, src.item_id, src.comment_id);
+    }
+  }
 }
 
 // Requeued steers, by queue entry, with the time they were first written —
@@ -10609,6 +10619,9 @@ async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fu
   // Bridge-composed text queues silently: the card is for text a person wrote.
   if (bridgeOrigin) markBridgeOrigin(entry);
   attachQueuedCleanup(entry, cleanup);
+  // An item reply keeps its item and comment, so a later steer of the queue
+  // can tell the journal which reply went into the turn.
+  if (!bridgeOrigin && source?.item_id && source?.comment_id) entry.steerSource = source;
   session.queuedMessages.push(entry);
   const ctx = journalSessionCommandCtx(session);
   // The queued tile is cosmetic: the entry above IS queued and will flush at
