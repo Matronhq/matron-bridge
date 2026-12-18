@@ -138,3 +138,20 @@ describe('agent-facing docs', () => {
     expect(bullet).toMatch(/multiline/);
   });
 });
+
+describe('request_secret link_file wiring', () => {
+  const index = read('index.js');
+  const route = index.slice(index.indexOf("url.pathname === '/secret'"), index.indexOf("url.pathname === '/permission-check'"));
+
+  it('returns the link file path from the /secret route, never the link', () => {
+    expect(route).toMatch(/const \{ secretId, itemNum, itemError, linkFile \} = created/);
+    expect(route).not.toMatch(/created\.link\b|\{[^}]*\blink\b[^}]*\} = created/);
+  });
+
+  it('writes link files 0600, exclusively, beside the request id', () => {
+    const start = index.indexOf('linkFiles: {');
+    const wiring = index.slice(start, index.indexOf('items: itemsClient,', start));
+    expect(wiring).toContain("`${secretId}.link`");
+    expect(wiring).toContain("mode: 0o600, flag: 'wx'");
+  });
+});

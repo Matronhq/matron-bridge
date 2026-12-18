@@ -13711,6 +13711,32 @@ const secretRequests = createSecretRequests({
       return [];
     }
   },
+  // link_file requests: the form link as `<uuid>.link`, 0600 in the 0700
+  // SECRETS_DIR, for a tool the agent hands its own form to. Agent reads hide
+  // viewer links, so this file is the agent's only copy.
+  linkFiles: {
+    write: (secretId, link) => {
+      const filePath = path.join(SECRETS_DIR, `${secretId}.link`);
+      try {
+        fs.writeFileSync(filePath, `${link}\n`, { mode: 0o600, flag: 'wx' });
+      } catch (e) {
+        if (e?.code !== 'EEXIST') throw e;
+        fs.unlinkSync(filePath);
+        fs.writeFileSync(filePath, `${link}\n`, { mode: 0o600, flag: 'wx' });
+      }
+      return filePath;
+    },
+    remove: (secretId) => { fs.unlink(path.join(SECRETS_DIR, `${secretId}.link`), () => {}); },
+    list: () => {
+      try {
+        return fs.readdirSync(SECRETS_DIR)
+          .map((name) => /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.link$/i.exec(name)?.[1])
+          .filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
+  },
   items: itemsClient,
   generateLink: (secretId, { label, context, convoId, roomId, multiline, ttlMs }) =>
     generateSecretLink(secretId, label, roomId, { ttlMs, multiline, context, convoId }),
@@ -14769,9 +14795,11 @@ const apiServer = createServer(async (req, res) => {
           return;
         }
 
-        const { secretId, itemNum, itemError } = created;
+        // linkFile is a path, never the link: the requesting agent passes it
+        // to the tool that fills its form (a credential-delivery script).
+        const { secretId, itemNum, itemError, linkFile } = created;
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ secretId, itemNum, itemError }));
+        res.end(JSON.stringify({ secretId, itemNum, itemError, ...(linkFile ? { linkFile } : {}) }));
         return;
       } else if (url.pathname === '/permission-check') {
         // The gated-session PreToolUse hook (hooks/permission-gate.mjs) asks
