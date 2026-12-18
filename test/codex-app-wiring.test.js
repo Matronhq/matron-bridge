@@ -12,6 +12,70 @@ function setup(extraOptions = {}) {
   return { codex, session, publisher, ...options };
 }
 describe('Codex journal publication', () => {
+  it('publishes single-use MCP choices and retires them when Codex resolves a request', async () => {
+    const h = setup();
+    h.codex.config = { mcp_servers: { 'ask-user': { enabled: true } } };
+    const request = { id: 1, method: 'mcpServer/elicitation/request', params: {
+      threadId: 'parent', mode: 'form', serverName: 'ask-user', message: 'private-message',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'project_list', persist: ['session', 'always'],
+        tool_params: { project: 'demo' },
+        tool_params_display: [{ name: 'project', value: 'demo', display_name: 'private-label' }] },
+    } };
+    h.codex.emit('request', request);
+    h.codex.emit('request', { ...request, id: 2 });
+    await settle();
+    const card = h.publishPrompt.mock.lastCall[1];
+    expect(card.question).toContain('project: demo');
+    expect(JSON.stringify(card)).not.toContain('private-');
+    expect(card.options.map(option => option.label)).toEqual(['Allow once', 'Deny']);
+    h.publisher.publishPromptReply = vi.fn();
+    h.session.codexPrompts.noteApprovalEcho(1, card);
+    h.codex.emit('request-resolved', 1);
+    expect(h.publisher.publishPromptReply).toHaveBeenCalledWith('convo', {
+      target_seq: 1, choice: null, text: 'This MCP approval is no longer pending.',
+    });
+    await settle();
+    const next = h.publishPrompt.mock.lastCall[1];
+    h.session.codexPrompts.noteApprovalEcho(2, next);
+    expect(h.session.codexPrompts.answer({ choice: card.options[0].value, targetSeq: 2 })).toBeNull();
+    expect(h.session.codexPrompts.answer({ choice: next.options[0].value, targetSeq: 2 })).toBe('Allow once');
+    expect(h.codex.client.respond).toHaveBeenCalledExactlyOnceWith(2, { action: 'accept', content: {} });
+    expect(h.publisher.publishPromptReply).toHaveBeenCalledTimes(1);
+  });
+  it('keeps trusted MCP approvals and refuses approval prompts in guest and plan turns', async () => {
+    const h = setup();
+    h.codex.config = { mcp_servers: {
+      'ask-user': { default_tools_approval_mode: 'approve' },
+      'show-file': { default_tools_approval_mode: 'approve' },
+    } };
+    const request = (id, serverName, threadId = 'parent') => ({ id, method: 'mcpServer/elicitation/request', params: {
+      threadId, mode: 'form', serverName, message: 'Allow the tool?',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'read', tool_params: { project: 'demo' },
+        tool_params_display: [{ name: 'project', value: 'demo' }] },
+    } });
+    h.codex.emit('request', request(1, 'ask-user'));
+    h.codex.guestActive = true;
+    h.codex.emit('request', request(2, 'ask-user'));
+    h.codex.emit('request', request(3, 'show-file'));
+    h.codex.emit('request', request(4, 'third-party'));
+    h.codex.emit('request', request(5, 'ask-user', 'foreign'));
+    h.codex.planMode = true;
+    h.codex.emit('request', request(6, 'ask-user'));
+    h.codex.emit('request', request(7, 'show-file'));
+    h.codex.guestActive = false;
+    h.codex.emit('request', request(8, 'ask-user'));
+
+    await settle();
+    const accepted = { action: 'accept', content: {} };
+    const cancelled = { action: 'cancel', content: null, _meta: { codex_approval_cancellation_reason: 'interrupted' } };
+    expect(h.codex.client.respond.mock.calls).toEqual([
+      [1, accepted], [2, accepted], [3, cancelled], [4, cancelled], [6, accepted], [7, cancelled], [8, cancelled],
+    ]);
+    expect(h.codex.client.rejectRequest).toHaveBeenCalledExactlyOnceWith(5);
+    expect(h.publishPrompt).not.toHaveBeenCalled();
+  });
   it('only completes the current login and refreshes state once', () => {
     const onLoginComplete = vi.fn(); const h = setup({ onLoginComplete });
     h.session._codexLoginId = 'current'; h.session._codexMetadata = { old: true };
