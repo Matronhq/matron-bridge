@@ -152,6 +152,8 @@ describe('request_secret link_file wiring', () => {
     const start = index.indexOf('linkFiles: {');
     const wiring = index.slice(start, index.indexOf('items: itemsClient,', start));
     expect(wiring).toContain("`${secretId}.link`");
-    expect(wiring).toContain("mode: 0o600, flag: 'wx'");
+    expect(wiring).toContain("fs.openSync(filePath, 'wx', 0o600)");
+    // A failed write removes the partial file it created.
+    expect(wiring).toMatch(/catch \(e\) \{\s*try \{ fs\.unlinkSync\(filePath\); \}/);
   });
 });

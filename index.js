@@ -13717,16 +13717,33 @@ const secretRequests = createSecretRequests({
   linkFiles: {
     write: (secretId, link) => {
       const filePath = path.join(SECRETS_DIR, `${secretId}.link`);
+      // Exclusive create; a write that fails after the create removes the
+      // partial file it made, never one that was already there.
+      const writeOwned = () => {
+        const fd = fs.openSync(filePath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, `${link}\n`);
+        } catch (e) {
+          try { fs.unlinkSync(filePath); } catch { /* the request is refused either way */ }
+          throw e;
+        } finally {
+          fs.closeSync(fd);
+        }
+      };
       try {
-        fs.writeFileSync(filePath, `${link}\n`, { mode: 0o600, flag: 'wx' });
+        writeOwned();
       } catch (e) {
         if (e?.code !== 'EEXIST') throw e;
         fs.unlinkSync(filePath);
-        fs.writeFileSync(filePath, `${link}\n`, { mode: 0o600, flag: 'wx' });
+        writeOwned();
       }
       return filePath;
     },
-    remove: (secretId) => { fs.unlink(path.join(SECRETS_DIR, `${secretId}.link`), () => {}); },
+    // Synchronous, so a failure reaches the store's warning instead of
+    // vanishing in a callback. Already gone is fine.
+    remove: (secretId) => {
+      try { fs.unlinkSync(path.join(SECRETS_DIR, `${secretId}.link`)); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+    },
     list: () => {
       try {
         return fs.readdirSync(SECRETS_DIR)

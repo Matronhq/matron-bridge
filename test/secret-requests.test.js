@@ -1207,6 +1207,18 @@ describe('createSecretRequests link file', () => {
     expect(h.removedLinks).toEqual(['sec-1']);
   });
 
+  it('returns no path when the form was submitted while its item was still being filed', async () => {
+    let h;
+    const items = makeItems();
+    const create = items.create;
+    items.create = async (body) => { await h.store.submit('sec-1', DUMMY); return create(body); };
+    h = makeHarness({ items });
+    const res = await ask(h);
+    expect(res.alreadySubmitted).toBe(true);
+    expect(res.linkFile).toBeUndefined();
+    expect(h.removedLinks).toEqual(['sec-1']);
+  });
+
   it('removes the file when the request expires', async () => {
     const h = makeHarness();
     await ask(h);
