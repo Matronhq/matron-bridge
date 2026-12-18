@@ -116,7 +116,7 @@ describe('planSessionControl', () => {
     expect(planSessionControl({ params: P('compact'), session: { alive: false } })).toMatchObject({ kind: 'error', code: 'gone' });
   });
   it('drains compact first (it must shrink the context before the next turn), then alert, then routine, then carry_on, then set_model', () => {
-    expect(CONTROL_KINDS).toEqual(['compact', 'alert', 'routine', 'carry_on', 'set_model']);
+    expect(CONTROL_KINDS).toEqual(['compact', 'alert', 'project_continuation', 'routine', 'carry_on', 'set_model']);
   });
 });
 
@@ -203,6 +203,19 @@ describe('alert (journal-originated)', () => {
     expect(mergeParkedSlot({ kind: 'carry_on', params: P('carry_on', { message: 'old', when: 'now' }) }, c)).toBe(c);
     const a = { kind: 'alert', params: p2 };
     expect(mergeParkedSlot(undefined, a)).toBe(a);
+  });
+  it('coalesces repeated Projects wakes separately from infrastructure alerts and keeps an alert cause', () => {
+    const message = 'Follow the Continue project work procedure. List pending projects and check each current generation before acting.';
+    const control = validateControlParams(A({ message, from_name: 'Projects' })).params;
+    const plan = planSessionControl({ params: control, session: idle({ busy: true }) });
+    expect(plan).toEqual({ kind: 'park', slot: { kind: 'project_continuation', params: control } });
+    const other = planSessionControl({ params: validateControlParams(A()).params, session: idle({ busy: true }) });
+    expect(other.slot.kind).toBe('alert');
+    expect(mergeParkedSlot(plan.slot, plan.slot)).toEqual(plan.slot);
+    expect(planSessionControl({ params: control, session: idle() })).toEqual({
+      kind: 'apply', steps: [{ op: 'carry_on', text: `[alert from Projects, relayed by the journal] ${message}`, cause: C('alert') }],
+    });
+    expect(authorizeControl({ params: control, fromDeviceId: 7, coordinatorConvoId: 'coord' })).toMatchObject({ code: 'forbidden' });
   });
   it('authorizes: only from the journal (device 0), only at the current Coordinator', () => {
     const params = validateControlParams(A()).params;

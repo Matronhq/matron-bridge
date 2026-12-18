@@ -94,6 +94,26 @@ describe('createAgentSpawnHandlers', () => {
   describe('sessionStart', () => {
     const good = { roomId: 'sess-1', device_id: 2, workdir: '/w', task: 'do the thing', topic: 'T' };
 
+    it('sends the same managed attempt on replay and keeps a terminal ask distinct from a new start', async () => {
+      const { handlers, sent, notices } = mk();
+      expect((await handlers.sessionStart({ ...good, dispatch_attempt: 1 })).status).toBe(400);
+      expect((await handlers.sessionStart({ ...good, mission: 42, dispatch_attempt: 0 })).status).toBe(400);
+      expect(sent).toHaveLength(0);
+      const first = handlers.sessionStart({ ...good, mission: 42, dispatch_attempt: 1 });
+      expect(sent[0]).toMatchObject({ op: 'project_spawn_request', mission_num: 42, dispatch_attempt: 1 });
+      const pending = { kind: 'spawn', event: 'pending', spawn_id: 'ask-1' };
+      handlers.onSpawnFrame({ ...pending, request_id: sent[0].request_id, spawn_state: 'awaiting_user' });
+      expect((await first).body).toMatchObject({ dispatch_attempt: 1, spawn_id: 'ask-1', spawn_state: 'awaiting_user' });
+      const declined = { kind: 'spawn', event: 'outcome', request_id: 'ask-1', outcome: 'declined' };
+      handlers.onSpawnFrame(declined);
+      const repeat = handlers.sessionStart({ ...good, mission: 42, dispatch_attempt: 1 });
+      expect(sent[1]).toMatchObject({ op: 'project_spawn_request', mission_num: 42, dispatch_attempt: 1 });
+      handlers.onSpawnFrame({ ...pending, request_id: sent[1].request_id, spawn_state: 'denied', replayed: true });
+      expect((await repeat).body).toMatchObject({ spawn_id: 'ask-1', spawn_state: 'denied', replayed: true });
+      handlers.onSpawnFrame(declined);
+      expect(notices).toHaveLength(1);
+    });
+
     it('happy path — sends spawn_request, resolves pending status on ack', async () => {
       const { handlers, sent } = mk();
       const p = handlers.sessionStart(good);
