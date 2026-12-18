@@ -301,7 +301,7 @@ import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
   canSteerClaude, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
-  steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
+  claudeItemSteerEnabled, steerCauseKinds, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
 } from './lib/claude-steer.js';
 import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
@@ -553,12 +553,20 @@ const RESUME_READY_HARDCAP_MS = parseInt(process.env.RESUME_READY_HARDCAP_MS || 
 const MAX_MSG_LENGTH = 32768;  // practical size limit for one chat message
 const DEBUG = process.env.DEBUG === '1';
 const INTERACTIVE_MODE = process.env.MATRON_INTERACTIVE_MODE === '1';
-// Mid-turn steering for print-mode Claude (lib/claude-steer.js): a message typed
-// while a turn runs is written into the running turn through flushQueue (the
-// same send-into-turn path Codex steering uses) instead of waiting in the busy
-// queue. Off by default: messages queue in Matron unless
-// MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off.
-const CLAUDE_STEER_ENABLED = claudeSteerEnabled(process.env);
+// Mid-turn steering for print-mode Claude (lib/claude-steer.js): a message
+// that arrives while a turn runs is written into the running turn through
+// flushQueue (the same send-into-turn path Codex steering uses) instead of
+// waiting in the busy queue. Two switches, one per kind of message:
+//   - typed in a conversation: off by default, messages queue in Matron unless
+//     MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off;
+//   - a reply or tap on a tracker item: on by default, unless
+//     MATRON_CLAUDE_QUEUE_ITEM_REPLIES=1|true|on.
+// CLAUDE_STEER_ENABLED is true when either is on: it turns on the stdin
+// bookkeeping every steered write needs (lifecycle uuids, steer holds).
+const CLAUDE_CHAT_STEER_ENABLED = claudeSteerEnabled(process.env);
+const CLAUDE_ITEM_STEER_ENABLED = claudeItemSteerEnabled(process.env);
+const CLAUDE_STEER_ENABLED = CLAUDE_CHAT_STEER_ENABLED || CLAUDE_ITEM_STEER_ENABLED;
+const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABLED, items: CLAUDE_ITEM_STEER_ENABLED });
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
 const SESSIONS_FILE = path.join(os.homedir(), '.claude-matrix-sessions.json');
@@ -7710,15 +7718,15 @@ function steerableBatchText(queued) {
 }
 
 // True when `queued` can be written into the session's running print-mode
-// Claude turn right now: the flag is on, every entry is the user's own text
-// (judged by the causes it carries, lib/claude-steer.js), and canSteerClaude
-// agrees about the session's state.
+// Claude turn right now: every entry is the user's own text of a kind whose
+// switch is on (judged by the causes it carries, lib/claude-steer.js), and
+// canSteerClaude agrees about the session's state.
 function claudeSteerEligible(session, queued) {
   if (!CLAUDE_STEER_ENABLED || session?.agent !== AGENT_CLAUDE || !session.busy) return false;
   const text = steerableBatchText(queued);
   if (text === null) return false;
   return canSteerClaude(session, {
-    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued), text,
+    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS), text,
     inputHeld: effortFlowHoldsInput(session), batch: queued,
   }).ok;
 }
