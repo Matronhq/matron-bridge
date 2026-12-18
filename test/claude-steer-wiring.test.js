@@ -606,6 +606,22 @@ describe('default switches: item replies steer, typed messages queue', () => {
     expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
   });
 
+  it('keeps a queued item reply marked noSteer (attachments, handover) queued when the turn opens', () => {
+    const h = setup({ session: { _turnInitSeen: false }, chatSteer: false, itemSteer: true });
+    h.session.queuedMessages = [Object.assign(entry('see attached', itemReply), { noSteer: true })];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(1);
+  });
+
+  it('does not tell the journal about an item reply settled without a start', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    const reply = Object.assign(entry('Yes', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
+    h.context.settleDroppedSteers(h.session, [{ historyText: 'Yes', queuedEntries: [reply] }]);
+    expect(h.context.commitDispatchedUserTurn).toHaveBeenCalledWith(h.session, 'Yes', null);
+    expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+  });
+
   it('item switch off: item replies queue too', () => {
     const h = setup({ chatSteer: true, itemSteer: false });
     expect(h.context.claudeSteerEligible(h.session, [entry('Yes', itemReply)])).toBe(false);

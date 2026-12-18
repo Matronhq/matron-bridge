@@ -7126,10 +7126,13 @@ function sendTextToSession(session, text, opts) {
 // The CLI started a steered message: record it in chat history now, so the
 // history order matches what the model saw (after the previous turn's reply
 // when it runs as its own turn).
-function commitSteeredMessage(session, entry) {
+function commitSteeredMessage(session, entry, { started = true } = {}) {
   commitDispatchedUserTurn(session, entry?.historyText || '', null);
   // Claude now has any item replies in this message: tell the journal, so
-  // the item stops saying the reply waits behind the turn.
+  // the item stops saying the reply waits behind the turn. Only on a real
+  // start: a message settled without one (a backstop, an interrupt wedge)
+  // goes into history but is not acknowledged.
+  if (!started) return;
   const convoId = journalConvoIdFor(session);
   if (!convoId) return;
   for (const queued of entry?.queuedEntries || []) {
@@ -7209,7 +7212,7 @@ function requeueSteeredMessages(session, entries) {
 // again would deliver them twice. Record them in chat history (as a start
 // would) and let them go.
 function settleDroppedSteers(session, entries) {
-  for (const entry of entries) commitSteeredMessage(session, entry);
+  for (const entry of entries) commitSteeredMessage(session, entry, { started: false });
 }
 
 // Busy force-cleared while the process lives (interrupt wedge): settle what
@@ -7721,7 +7724,7 @@ function steerableBatchText(queued) {
   if (!Array.isArray(queued) || !queued.length) return null;
   const parts = [];
   for (const entry of queued) {
-    if (!Array.isArray(entry) || entry.length !== 1 || entry[0]?.type !== 'text' || typeof entry[0].text !== 'string') return null;
+    if (!Array.isArray(entry) || entry.noSteer || entry.length !== 1 || entry[0]?.type !== 'text' || typeof entry[0].text !== 'string') return null;
     parts.push(entry[0].text);
   }
   return parts.join('\n\n');
@@ -10612,7 +10615,7 @@ const journalMediaRouter = createJournalMediaRouter({
 // it never re-mirrors. Async: notifyQueuedMessage awaits the tile send, exactly
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
-async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false }) {
+async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false, noSteer = false }) {
   if (!session.queuedMessages) session.queuedMessages = [];
   const entry = tagCauses([...blocks], cause);
   if (!mirrorToJournal) markJournalOrigin(entry);
@@ -10622,6 +10625,9 @@ async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fu
   // An item reply keeps its item and comment, so a later steer of the queue
   // can tell the journal which reply went into the turn.
   if (!bridgeOrigin && source?.item_id && source?.comment_id) entry.steerSource = source;
+  // An item turn the router would not steer (one with attachments, a
+  // handover) must not steer later either, when the queue goes into a turn.
+  if (noSteer) entry.noSteer = true;
   session.queuedMessages.push(entry);
   const ctx = journalSessionCommandCtx(session);
   // The queued tile is cosmetic: the entry above IS queued and will flush at
@@ -10699,7 +10705,7 @@ const itemTurnRouter = createItemTurnRouter({
     entry.steerSource = source;
     return trySteerEntry(session, entry);
   },
-  queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false }) => journalQueueMedia(session, {
+  queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
     blocks: [{ type: 'text', text }],
     mirrorToJournal: false,
     preview,
@@ -10707,6 +10713,7 @@ const itemTurnRouter = createItemTurnRouter({
     source,
     cause,
     bridgeOrigin,
+    noSteer,
   }),
   publishNotice: journalPublishNotice,
   // The journal strips any client-supplied transcript, so a voice note on an
