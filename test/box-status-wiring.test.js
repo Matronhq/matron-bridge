@@ -86,7 +86,8 @@ describe('box status wiring', () => {
   it('re-reads stale limits (bounded) before the shutdown report, except on a restart', () => {
     const shutdownStart = index.indexOf('async function gracefulShutdown(');
     const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
-    expect(shutdown).toMatch(/await refreshLimitsBeforeShutdown\(signal\);\n\s*publishBoxStatus\('shutdown'\);/);
+    expect(index).toMatch(/withCodexAppServer\(callback, \{ \.\.\.options, signal: codexAccountQueries\.signal \}\)/);
+    expect(shutdown).toMatch(/await refreshLimitsBeforeShutdown\(signal\);[\s\S]*?codexAccountQueries\.abort\(\);\n\s*publishBoxStatus\('shutdown'\);/);
     const fnStart = index.indexOf('async function refreshLimitsBeforeShutdown(');
     const fn = index.slice(fnStart, index.indexOf('\n}\n', fnStart) + 2);
     // The signal decides the wait: 0 on a restart (box-status.test.js).
@@ -97,6 +98,8 @@ describe('box status wiring', () => {
     expect(fn).toMatch(/now - usageLimitsCache\.okAt >= LIMITS_REFRESH_MS/);
     expect(fn).toMatch(/refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\)/);
     expect(fn).toMatch(/codexLimits\.refresh\(\{ force: true \}\)/);
+    expect(fn.indexOf('codexLimits.refresh({ force: true })'))
+      .toBeLessThan(fn.indexOf('refreshUsageLimits(DEFAULT_WORKDIR, { force: true })'));
     expect(fn).toMatch(/Promise\.race\(\[Promise\.all\(pending\), deadline\]\)/);
     // A read still running when the wait runs out is killed, not orphaned.
     expect(fn).toMatch(/if \(timedOut\) killUsageFetches\(\);/);
