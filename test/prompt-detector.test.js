@@ -487,7 +487,7 @@ describe('classifyScreen — /login select under an effort-badge border', () => 
 
   it('collapses cursor-forward gaps in labels so buttons read cleanly', () => {
     const r = classifyScreen(screen.replace('Anthropic Console', 'Anthropic     Console'));
-    expect(r.options[1].label).toBe('Anthropic Console account · API usage billing');
+    expect(r.options[1].label).toBe('Anthropic Console account');
   });
 
   it('stops the question at the badge border, leaving the slash picker out', () => {
@@ -1549,6 +1549,8 @@ describe('isIdleReadyScreen', () => {
     // the 120s hardcap while the user's retries bounced off "still resuming".
     expect(isIdleReadyScreen('❯ \n──────\nNot logged in · Please run /login')).toBe(true);
     expect(isIdleReadyScreen('❯ \n──────\nNot logged in · Run /login')).toBe(true);
+    // A login past its maximum age shows its own footer.
+    expect(isIdleReadyScreen('❯ \n──────\nLogin reached its time limit · Please run /login')).toBe(true);
     // Letter-spaced render of the same state must also match.
     expect(isIdleReadyScreen('N o t   l o g g e d   i n  ·  Run /login')).toBe(true);
   });
@@ -1740,6 +1742,23 @@ describe('classifyScreen — /login method select is a complete, answerable prom
 
   it('keeps a look-alike with an unknown option blocked', () => {
     const r = classifyScreen(stripAnsi(raw).replace('3rd-party platform', 'Run the deploy script'));
+    expect(r.questionComplete).toBe(false);
+  });
+
+  it('names each method exactly on its button, even when a redraw skipped letters', () => {
+    // Claude Code repaints only the cells that changed, so a letter already on
+    // screen at that spot never reaches the byte stream and reads as a space.
+    const screen = stripAnsi(raw)
+      .replace('Claude account with subscription · Individual, Team, or Enterprise', 'Claude acc unt with subscription · Individual, Team, or E terprise')
+      .replace('Select login method:', 'Select l gin method:');
+    const r = classifyScreen(screen);
+    expect(r.questionComplete).toBe(true);
+    expect(r.options.map(o => o.label)).toEqual(['Claude account with subscription', 'Anthropic Console account', '3rd-party platform']);
+    expect(r.options.map(o => o.key)).toEqual(['1', '2', '3']);
+  });
+
+  it('keeps an option blocked when more than a couple of letters are missing', () => {
+    const r = classifyScreen(stripAnsi(raw).replace('Anthropic Console account', 'An       ole account'));
     expect(r.questionComplete).toBe(false);
   });
 
