@@ -1,6 +1,7 @@
 import { describe, it, test, expect } from 'vitest';
 import fs from 'node:fs';
 import { formatTuiCueMessage } from '../lib/tui-cue-message.js';
+import { promptButtons, promptResponseForButton } from '../lib/prompt-buttons.js';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { classifyScreen, stripAnsi, stripInputBox, isIdleReadyScreen, PromptDetector, looksLikeUnclassifiedMenu, extractPreamble, preambleMatchesText, stripQueuedWidget, loginSuccessNearAutoEnterCue, extractUrls, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf } from '../lib/prompt-detector.js';
@@ -1690,5 +1691,60 @@ describe('loginSuccessNearAutoEnterCue (wrapped cue)', () => {
       'to dismiss',
     ].join('\n');
     expect(loginSuccessNearAutoEnterCue(screen)).toBe(false);
+  });
+});
+
+describe('classifyScreen — /login method select is a complete, answerable prompt', () => {
+  // The login select is a fixed Claude Code screen: a "Login" heading, one
+  // sentence, "Select login method:" and three methods. Everything above it
+  // (the slash-command picker that launched /login, the input-box border and
+  // a resumed conversation) is a different screen region. Marking the select
+  // incomplete because of that left /login from chat stuck behind "Claude is
+  // waiting for a prompt that the bridge cannot show in full".
+  const raw = fs.readFileSync(path.join(__dir, 'fixtures', 'login-select-raw.txt'), 'utf-8');
+  const bordered = fs.readFileSync(path.join(__dir, 'fixtures', 'login-select-effort-border.txt'), 'utf-8');
+  const history = Array.from({ length: 300 }, (_, i) => `● Earlier reply line ${i} from the resumed conversation`).join('\r\n') + '\r\n';
+
+  it('marks the captured /login select complete and keeps only the login panel as its question', () => {
+    for (const screen of [stripAnsi(raw), bordered]) {
+      const r = classifyScreen(screen);
+      expect(r.kind).toBe('numbered');
+      expect(r.questionComplete).toBe(true);
+      expect(r.question).toMatch(/^Login Claude Code can be used with your Claude subscription/);
+      expect(r.question).toMatch(/Select login method:$/);
+      expect(r.question).not.toMatch(/design-login|\/effort|Sign in with your Anthropic account/);
+      expect(r.options.map(o => o.key)).toEqual(['1', '2', '3']);
+    }
+  });
+
+  it('stays complete below a long resumed conversation and a truncated buffer', () => {
+    const r = classifyScreen(stripAnsi(history + raw), { bufferTruncated: true });
+    expect(r.questionComplete).toBe(true);
+    expect(r.question).toMatch(/^Login .*Select login method:$/);
+  });
+
+  it('PromptDetector emits it as answerable after a long resume repaint', async () => {
+    const det = new PromptDetector({ idleMs: 30, bufferLimit: 4000 });
+    const prompts = [];
+    det.on('prompt', p => prompts.push(p));
+    det.feed(history);
+    det.feed(raw);
+    await new Promise(r => setTimeout(r, 120));
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].questionComplete).toBe(true);
+    expect(prompts[0].options[0].label).toMatch(/^Claude account with subscription/);
+    // Matron gets one button per sign-in method, and a tap on the first types "1".
+    expect(promptButtons(prompts[0]).buttons).toHaveLength(3);
+    expect(promptResponseForButton(prompts[0], 0)).toEqual({ kind: 'numbered', key: '1' });
+  });
+
+  it('keeps a look-alike with an unknown option blocked', () => {
+    const r = classifyScreen(stripAnsi(raw).replace('3rd-party platform', 'Run the deploy script'));
+    expect(r.questionComplete).toBe(false);
+  });
+
+  it('keeps the known options blocked under a different question', () => {
+    const r = classifyScreen(stripAnsi(raw).replace('Select login method:', 'Approve this command:'));
+    expect(r.questionComplete).toBe(false);
   });
 });
