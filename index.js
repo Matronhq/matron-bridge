@@ -322,7 +322,7 @@ import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContext
 import { stallFromAssistantEvent, stallResetsAt } from './lib/stall-detector.js';
 import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fable-fallback.js';
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
-import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind } from './lib/system-notice.js';
+import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
 import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
@@ -551,6 +551,17 @@ const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_
 // Kill a bridge whose main thread has run no JavaScript for this long
 // (lib/stall-watchdog.js); 0 switches it off.
 const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
+// Notice kinds published as silent events: shown in the chat, but no push
+// and never counted unread. MATRON_SILENT_NOTICE_KINDS, when set, decides.
+// Otherwise, only with MATRON_DISPLAY_MODE_NOTICES=1, the user's display mode
+// (hello_ok's settings and live settings frames, wired in the publisher's
+// onSettings) picks them. With neither, nothing is silent.
+// Applied in one place, noticeSilent(). See lib/system-notice.js.
+const silentNotices = createSilentNotices({
+  envValue: process.env.MATRON_SILENT_NOTICE_KINDS,
+  displayModeNotices: displayModeNoticesEnabled(process.env.MATRON_DISPLAY_MODE_NOTICES),
+  warn: (m) => console.warn(`[notice] ${m}`),
+});
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -1701,7 +1712,13 @@ const journalPublisher = createJournalPublisher({
   helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE] }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
-  onSettings: (settings, { hello }) => { if (hello) userSettings.onHello(settings); else userSettings.apply(settings); },
+  // The display mode in them can pick the silent notice kinds (noticeSilent).
+  onSettings: (settings, { hello }) => {
+    if (hello) userSettings.onHello(settings); else userSettings.apply(settings);
+    if (silentNotices.onSettings(settings, { hello })) {
+      console.log(`[notice] display mode: ${silentNotices.mode()}${silentNotices.overridden() ? ' (MATRON_SILENT_NOTICE_KINDS overrides it)' : ''}`);
+    }
+  },
   // Send-completion retry trigger (the mandatory one): re-publishes an
   // overflow-evicted release frame on a healthy socket that never reconnects.
   onSendCapacity: () => { republishPendingReleases(); sessionStateLatch.onCapacity(); },
@@ -8055,7 +8072,7 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
   if (!skipJournalMirror) {
     const journalSession = sessions.get(roomId);
     if (journalSession) {
-      const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}) };
+      const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}), ...(noticeSilent(notice) ? { silent: true } : {}) };
       // An agent reply names what started its turn, so a client can show the
       // replies to the user's own messages apart from the rest. Only a reply
       // flushResponse is sending carries them (bridge lines that come through
@@ -10044,10 +10061,18 @@ function journalPublishNotice(convoId, body, notice = null, { silent = false } =
   // An empty body is no notice (a retried resume note's later attempts ask for none).
   if (!JOURNAL_ENABLED || !convoId || !body) return;
   try {
-    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent ? { silent: true } : {}) });
+    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent || noticeSilent(notice) ? { silent: true } : {}) });
   } catch (e) {
     try { console.warn(`[journal-input] notice publish failed: ${e.message}`); } catch { /* logging must never throw */ }
   }
+}
+
+// Whether a tagged bridge notice goes out silent (MATRON_SILENT_NOTICE_KINDS,
+// or the display mode when MATRON_DISPLAY_MODE_NOTICES is on). The one place
+// that decides it: journalPublishNotice and sendToRoom, the two paths a tagged
+// notice is published through, both ask here.
+function noticeSilent(notice) {
+  return silentNotices.isSilent(notice);
 }
 
 // Publish a picker card into a convo that has NO live session — the restart
