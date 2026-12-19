@@ -345,8 +345,8 @@ sometimes for an hour, before it aborts. Two checks keep that short:
 - **Heap guard.** Every 30 s the bridge reads how much of its heap limit is
   in use. Over 75% for five minutes, it restarts at the first moment no
   session holds work (the same test as a restart onto new code). Over 90%
-  for a minute, it restarts at once; interrupted chats get a "Carry on"
-  card. Either way it exits with 75 for the supervisor to relaunch it.
+  for a minute, it restarts at once; interrupted chats may get a "Carry
+  on" card. Either way it exits with 75 for the supervisor to relaunch it.
 - **Stall watchdog.** A worker thread kills the bridge with SIGKILL when the
   main thread has run no JavaScript for two minutes, and the supervisor
   starts it again. A machine that slept does not trip it.

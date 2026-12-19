@@ -1881,7 +1881,7 @@ function loadPersistedSessions() {
     if (fs.existsSync(SESSIONS_FILE)) {
       const text = fs.readFileSync(SESSIONS_FILE, 'utf-8');
       const data = JSON.parse(text);
-      sessionsFileStats = { bytes: text.length, records: Object.keys(data || {}).length };
+      sessionsFileStats = { bytes: Buffer.byteLength(text, 'utf8'), records: Object.keys(data || {}).length };
       return data;
     }
   } catch (e) {
@@ -1906,7 +1906,7 @@ function savePersistedSessions(data) {
     compactIdleRecords(data, { isLive: (roomId) => { try { return sessions.has(roomId); } catch { return true; } } });
     const text = JSON.stringify(data, null, 2);
     atomicWriteFileSync(SESSIONS_FILE, text);
-    sessionsFileStats = { bytes: text.length, records: Object.keys(data).length };
+    sessionsFileStats = { bytes: Buffer.byteLength(text, 'utf8'), records: Object.keys(data).length };
   } catch (e) {
     console.error('Failed to save sessions file:', e.message);
   }

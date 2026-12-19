@@ -128,6 +128,7 @@ export async function summarizeHeapSnapshot(file, { chunkSize = 1 << 20 } = {}) 
         if (field === fieldCount) { finishNode(); field = 0; cur = { type: 0, name: 0, size: 0 }; }
       }
       if (c === 93) { // ] ends the nodes array
+        if (field !== 0) throw new Error('the nodes array ends mid-record: not a complete V8 heap snapshot');
         mode = 'skip';
         return j + 1;
       }
@@ -161,6 +162,9 @@ export async function summarizeHeapSnapshot(file, { chunkSize = 1 << 20 } = {}) 
   }
 
   if (!meta) throw new Error('not a V8 heap snapshot');
+  // A write that failed part way leaves a file that ends inside the nodes
+  // or strings array: partial totals would read as a real summary.
+  if (mode !== 'done') throw new Error('the file ends before the snapshot does: not a complete V8 heap snapshot');
   const rows = [...byKey.values()].map((a) => ({
     label: a.nameIndex === null ? `(${a.kind})` : `${wanted.get(a.nameIndex) || '(anonymous)'} [${a.kind}]`,
     size: a.size,

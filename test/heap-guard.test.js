@@ -93,6 +93,19 @@ describe('heap guard', () => {
     expect(h.warns.at(-1)).toMatch(/over 90% for \d+s: restarting now \(1 session\(s\) holding work are cut off\)/);
   });
 
+  it('compares the exact share with the lines, so 89.6% is under a 90% line', () => {
+    const h = harness({ busy: 1 });
+    h.pct = 89.6;
+    expect(h.run(DEFAULT_HARD_SUSTAIN_MS * 5)).not.toContain('hard');
+    expect(h.restarts).toEqual([]);
+    expect(h.logs.at(-1)).toMatch(/\(90%\)/);
+
+    const s = harness();
+    s.pct = 74.6;
+    expect(s.run(DEFAULT_SOFT_SUSTAIN_MS * 2)).not.toContain('soft');
+    expect(s.restarts).toEqual([]);
+  });
+
   it('restarts only once, however many samples follow', () => {
     const h = harness();
     h.pct = 95;

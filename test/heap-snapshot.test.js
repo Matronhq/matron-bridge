@@ -50,6 +50,24 @@ describe('writePrivateHeapSnapshot', () => {
     expect(calls).toEqual(['pause', 'resume']);
   });
 
+  it('removes a partial file when the write fails, so retention never keeps it over a good snapshot', () => {
+    const dir = tmpDir();
+    let n = 0;
+    const opts = {
+      dir,
+      now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, n++)),
+      heapStats: () => ({ used_heap_size: 1, heap_size_limit: 100 }),
+    };
+    writePrivateHeapSnapshot({ ...opts, write: (f) => fs.writeFileSync(f, 'good') });
+    expect(() => writePrivateHeapSnapshot({
+      ...opts,
+      write: (f) => { fs.writeFileSync(f, 'half'); throw new Error('EFBIG'); },
+    })).toThrow('EFBIG');
+    const left = fs.readdirSync(dir);
+    expect(left).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, left[0]), 'utf8')).toBe('good');
+  });
+
   it.skipIf(process.platform === 'win32')('refuses a folder that is a symlink, and touches nothing behind it', () => {
     const base = tmpDir();
     const target = path.join(base, 'elsewhere');
@@ -109,6 +127,21 @@ describe('heap-snapshot-summary', () => {
     expect(out).toMatch(/^\d+\.\d MB in \d+ objects\n/);
     expect(out).toMatch(/ 20000 {2}LeakyThing \[object\]/);
     expect(out).not.toContain('planted-');
+  }, 30_000);
+
+  it('rejects a snapshot cut short inside the nodes or strings array', async () => {
+    const dir = tmpDir();
+    const file = path.join(dir, 'whole.heapsnapshot');
+    execFileSync(process.execPath, ['-e', `require('v8').writeHeapSnapshot(${JSON.stringify(file)})`]);
+    const text = fs.readFileSync(file, 'utf8');
+    const inNodes = text.indexOf('"nodes":[') + 200;
+    const inStrings = text.indexOf('"strings":[') + 200;
+    for (const [name, end] of [['nodes', inNodes], ['strings', inStrings]]) {
+      const cut = path.join(dir, `cut-${name}.heapsnapshot`);
+      fs.writeFileSync(cut, text.slice(0, end));
+      await expect(summarizeHeapSnapshot(cut, { chunkSize: 4096 })).rejects.toThrow(/not a complete V8 heap snapshot/);
+    }
+    await expect(summarizeHeapSnapshot(file)).resolves.toHaveProperty('totalCount');
   }, 30_000);
 
   it('rejects a file that is not a heap snapshot', async () => {
