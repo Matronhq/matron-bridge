@@ -8274,6 +8274,7 @@ const { maybeSummarizeAtTurnEnd } = createTitleSummary({
   journalUpsertConvo,
   journalPublish,
   debug,
+  isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
 });
 
 // Path of a session's on-disk transcript. Extraction + bounded reading live
