@@ -93,6 +93,15 @@ describe('writePrivateHeapSnapshot', () => {
     expect(r.ok).toBe(false);
     expect(r.reason).toMatch(/heap at 60% of its limit/);
   });
+
+  it('compares the exact share with the refusal line, so 59.6% is still allowed', () => {
+    const r = writePrivateHeapSnapshot({
+      dir: tmpDir(),
+      heapStats: () => ({ used_heap_size: REFUSE_PCT - 0.4, heap_size_limit: 100 }),
+      write: (f) => fs.writeFileSync(f, 'ok'),
+    });
+    expect(r.ok).toBe(true);
+  });
 });
 
 describe('heap-snapshot-summary', () => {
