@@ -13711,6 +13711,49 @@ const secretRequests = createSecretRequests({
       return [];
     }
   },
+  // link_file requests: the form link as `<uuid>.link`, 0600 in the 0700
+  // SECRETS_DIR, for a tool the agent hands its own form to. Agent reads hide
+  // viewer links, so this file is the agent's only copy.
+  linkFiles: {
+    write: (secretId, link) => {
+      const filePath = path.join(SECRETS_DIR, `${secretId}.link`);
+      // Exclusive create; a write that fails after the create removes the
+      // partial file it made, never one that was already there.
+      const writeOwned = () => {
+        const fd = fs.openSync(filePath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, `${link}\n`);
+        } catch (e) {
+          try { fs.unlinkSync(filePath); } catch { /* the request is refused either way */ }
+          throw e;
+        } finally {
+          fs.closeSync(fd);
+        }
+      };
+      try {
+        writeOwned();
+      } catch (e) {
+        if (e?.code !== 'EEXIST') throw e;
+        fs.unlinkSync(filePath);
+        writeOwned();
+      }
+      return filePath;
+    },
+    // Synchronous, so a failure reaches the store's warning instead of
+    // vanishing in a callback. Already gone is fine.
+    remove: (secretId) => {
+      try { fs.unlinkSync(path.join(SECRETS_DIR, `${secretId}.link`)); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+    },
+    list: () => {
+      try {
+        return fs.readdirSync(SECRETS_DIR)
+          .map((name) => /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.link$/i.exec(name)?.[1])
+          .filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
+  },
   items: itemsClient,
   generateLink: (secretId, { label, context, convoId, roomId, multiline, ttlMs }) =>
     generateSecretLink(secretId, label, roomId, { ttlMs, multiline, context, convoId }),
@@ -14769,9 +14812,11 @@ const apiServer = createServer(async (req, res) => {
           return;
         }
 
-        const { secretId, itemNum, itemError } = created;
+        // linkFile is a path, never the link: the requesting agent passes it
+        // to the tool that fills its form (a credential-delivery script).
+        const { secretId, itemNum, itemError, linkFile } = created;
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ secretId, itemNum, itemError }));
+        res.end(JSON.stringify({ secretId, itemNum, itemError, ...(linkFile ? { linkFile } : {}) }));
         return;
       } else if (url.pathname === '/permission-check') {
         // The gated-session PreToolUse hook (hooks/permission-gate.mjs) asks
