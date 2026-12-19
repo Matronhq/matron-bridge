@@ -357,7 +357,7 @@ import { bridgeRestartResponse } from './lib/bridge-restart.js';
 import { createApiAuth, viewerApiKey, apiAuthRefusal, namedSessionRoom, operatorHeaderPath } from './lib/api-auth.js';
 import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
-import { trimChatHistory } from './lib/chat-history-cap.js';
+import { trimChatHistory, compactIdleRecords } from './lib/chat-history-cap.js';
 import { codexMcpPlan } from './lib/codex-mcp.js';
 import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
@@ -583,6 +583,9 @@ const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABL
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
 const SESSIONS_FILE = path.join(os.homedir(), '.claude-matrix-sessions.json');
+// Size of the sessions file at its last read or write, for the [heap] log
+// lines. Declared up here: the file is first read during module load.
+let sessionsFileStats = null;
 // One-time "Bridge online" marker — see lib/announce-once.js.
 const ANNOUNCE_MARKER_FILE = path.join(os.homedir(), '.claude-matrix-announced.json');
 // Durable folder history for the picker (`recent_folders` RPC) — outlives
@@ -1875,7 +1878,10 @@ function debug(...args) {
 function loadPersistedSessions() {
   try {
     if (fs.existsSync(SESSIONS_FILE)) {
-      return JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf-8'));
+      const text = fs.readFileSync(SESSIONS_FILE, 'utf-8');
+      const data = JSON.parse(text);
+      sessionsFileStats = { bytes: text.length, records: Object.keys(data || {}).length };
+      return data;
     }
   } catch (e) {
     console.error('Failed to load sessions file:', e.message);
@@ -1889,7 +1895,15 @@ function savePersistedSessions(data) {
     // message, and loadPersistedSessions treats a corrupt file as {} — so a
     // truncating in-place write that dies mid-rewrite silently drops every
     // persisted session, and the next persist overwrites the evidence.
-    atomicWriteFileSync(SESSIONS_FILE, JSON.stringify(data, null, 2));
+    // Idle conversations keep only the history anything still reads
+    // (lib/chat-history-cap.js compactIdleRecords): the file is parsed and
+    // rewritten whole on every message, so it must not grow without end.
+    // `sessions` is declared further down; a save before it exists treats
+    // every record as live, i.e. cuts nothing.
+    compactIdleRecords(data, { isLive: (roomId) => { try { return !!sessions.get(roomId)?.alive; } catch { return true; } } });
+    const text = JSON.stringify(data, null, 2);
+    atomicWriteFileSync(SESSIONS_FILE, text);
+    sessionsFileStats = { bytes: text.length, records: Object.keys(data).length };
   } catch (e) {
     console.error('Failed to save sessions file:', e.message);
   }
@@ -11942,7 +11956,16 @@ function startCodeUpdateWatcher() {
 function heapCensus() {
   let alive = 0;
   for (const s of sessions.values()) if (s.alive) alive++;
-  return `sessions ${sessions.size} (${alive} live)`;
+  const parts = [`sessions ${sessions.size} (${alive} live)`];
+  if (sessionsFileStats) parts.push(`sessions file ${Math.round(sessionsFileStats.bytes / (1024 * 1024))} MB, ${sessionsFileStats.records} records`);
+  let threadItems = 0;
+  for (const items of codexThreadLists.values()) threadItems += Array.isArray(items) ? items.length : 0;
+  if (codexThreadLists.size) parts.push(`codex thread lists ${codexThreadLists.size} (${threadItems} items)`);
+  try {
+    const q = journalPublisher.queueStats();
+    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}`);
+  } catch { /* the census must never break the check */ }
+  return parts.join(', ');
 }
 
 // Restart before the heap runs out — lib/heap-guard.js has the policy and
