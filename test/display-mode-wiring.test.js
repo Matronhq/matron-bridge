@@ -75,7 +75,7 @@ describe('display mode wiring', () => {
     expect(silentKinds(silent)).toEqual(['queue', 'routine']);
 
     ws.emit('message', JSON.stringify({ kind: 'control', op: 'settings', settings: { notices: true, display_mode: 'quiet' } }));
-    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn', 'unseen']);
+    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn']);
 
     // A reconnect re-reads the mode from its hello_ok.
     ws.emit('message', JSON.stringify({ op: 'hello_ok', settings: { notices: true, display_mode: 'standard' } }));
@@ -84,7 +84,7 @@ describe('display mode wiring', () => {
     // A hello_ok without the field reads as quiet.
     ws.emit('message', JSON.stringify({ op: 'hello_ok' }));
     expect(silent.mode()).toBe('quiet');
-    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn', 'unseen']);
+    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn']);
 
     publisher.close();
   });

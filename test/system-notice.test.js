@@ -170,7 +170,7 @@ describe('MATRON_SILENT_NOTICE_KINDS', () => {
 
 const ON = { displayModeNotices: true };
 const silentKinds = (silent) => NOTICE_KINDS.filter((kind) => silent.isSilent({ kind })).sort();
-const QUIET = ['control', 'invite', 'queue', 'room', 'routine', 'spawn', 'unseen'];
+const QUIET = ['control', 'invite', 'queue', 'room', 'routine', 'spawn'];
 
 describe('MATRON_DISPLAY_MODE_NOTICES', () => {
   it('is on for 1 or true only', () => {
@@ -190,6 +190,14 @@ describe('MATRON_DISPLAY_MODE_NOTICES', () => {
     expect(silent.onSettings(null, { hello: true })).toBe(false);
     expect(silentKinds(silent)).toEqual([]);
     expect(createSilentNotices({ displayModeNotices: false, envValue: '' }).isSilent({ kind: 'queue' })).toBe(false);
+  });
+
+  it('the unseen nudge interrupts in every mode', () => {
+    for (const mode of DISPLAY_MODES) {
+      const silent = createSilentNotices(ON);
+      silent.onSettings({ display_mode: mode }, { hello: true });
+      expect(silent.isSilent({ kind: 'unseen' })).toBe(false);
+    }
   });
 
   it('flag off: the env list alone decides, as it does without the flag', () => {
