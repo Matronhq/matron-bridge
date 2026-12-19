@@ -52,12 +52,13 @@ describe('stallCheck', () => {
     expect(SLEEP_GAP_FACTOR).toBeGreaterThan(1);
   });
 
-  it('parses the setting: 0 turns it off, tiny values are raised to 10 s', () => {
+  it('parses the setting: 0 turns it off, short values are raised to a minute', () => {
     expect(parseStallMs(undefined)).toBe(DEFAULT_STALL_MS);
     expect(parseStallMs('')).toBe(DEFAULT_STALL_MS);
     expect(parseStallMs('0')).toBe(0);
     expect(parseStallMs('300000')).toBe(300_000);
-    expect(parseStallMs('50')).toBe(10_000);
+    expect(parseStallMs('50')).toBe(60_000);
+    expect(parseStallMs('15000')).toBe(60_000);
     expect(parseStallMs('2m')).toBe(DEFAULT_STALL_MS);
   });
 });

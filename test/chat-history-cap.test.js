@@ -180,10 +180,10 @@ describe('compactIdleRecords', () => {
     expect(old.a.lastSummaryMsgCount).toBeUndefined();
   });
 
-  it('runs on every save of the sessions file, with live sessions exempt', () => {
+  it('runs on every save of the sessions file, with every mapped session exempt', () => {
     const src = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
     const save = src.slice(src.indexOf('function savePersistedSessions('), src.indexOf('function savePersistedSessions(') + 1500);
-    expect(save).toMatch(/compactIdleRecords\(data, \{ isLive:[^\n]*sessions\.get\(roomId\)\?\.alive/);
+    expect(save).toMatch(/compactIdleRecords\(data, \{ isLive:[^\n]*sessions\.has\(roomId\)/);
     expect(save.indexOf('compactIdleRecords(')).toBeLessThan(save.indexOf('JSON.stringify(data'));
   });
 });

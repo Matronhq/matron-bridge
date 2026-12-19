@@ -1899,9 +1899,11 @@ function savePersistedSessions(data) {
     // Idle conversations keep only the history anything still reads
     // (lib/chat-history-cap.js compactIdleRecords): the file is parsed and
     // rewritten whole on every message, so it must not grow without end.
-    // `sessions` is declared further down; a save before it exists treats
-    // every record as live, i.e. cuts nothing.
-    compactIdleRecords(data, { isLive: (roomId) => { try { return !!sessions.get(roomId)?.alive; } catch { return true; } } });
+    // Any session still in the map counts as live, stopped ones too: a later
+    // save merges its in-memory cursors back into the record, and those must
+    // keep matching the history. `sessions` is declared further down; a save
+    // before it exists treats every record as live, i.e. cuts nothing.
+    compactIdleRecords(data, { isLive: (roomId) => { try { return sessions.has(roomId); } catch { return true; } } });
     const text = JSON.stringify(data, null, 2);
     atomicWriteFileSync(SESSIONS_FILE, text);
     sessionsFileStats = { bytes: text.length, records: Object.keys(data).length };
@@ -11989,7 +11991,7 @@ function startHeapGuard() {
     warn: (m) => console.warn(m),
     restart: (info) => {
       if (shuttingDown) return;
-      try { journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, `⚠️ The bridge is restarting because it is using ${info.pct}% of its memory limit (${info.usedMb} of ${info.limitMb} MB)${info.forced && info.busy ? `; ${info.busy} running session(s) were cut off and get a Carry on card` : ''}.`); } catch { /* a notice must never block the restart */ }
+      try { journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, `⚠️ The bridge is restarting because it is using ${info.pct}% of its memory limit (${info.usedMb} of ${info.limitMb} MB)${info.forced && info.busy ? `; ${info.busy} session(s) with work in flight were cut off` : ''}.`); } catch { /* a notice must never block the restart */ }
       void gracefulShutdown('heap', { exitCode: CODE_UPDATE_EXIT_CODE });
     },
   });

@@ -14,10 +14,13 @@
 // it as a stream and keeps only counters, plus the names it will print.
 // Snapshots come from `kill -USR2 <bridge pid>` (see lib/heap-snapshot.js).
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 // Node kinds whose name is a code identifier (constructor or function name)
-// and so safe to print. Every other kind is summed under its kind alone.
-const NAMED_KINDS = new Set(['object', 'closure', 'native', 'regexp']);
+// and so safe to print. Every other kind is summed under its kind alone;
+// that includes regexps, whose name is their pattern, which can be built
+// from runtime text.
+const NAMED_KINDS = new Set(['object', 'closure', 'native']);
 
 export async function summarizeHeapSnapshot(file, { chunkSize = 1 << 20 } = {}) {
   const stream = fs.createReadStream(file, { encoding: 'utf8', highWaterMark: chunkSize });
@@ -186,6 +189,17 @@ async function main(argv) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run directly (not imported by a test)? Compared as real paths, so a
+// symlink, a space or a Windows path still counts.
+function runDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (runDirectly()) {
   main(process.argv.slice(2)).catch((e) => { console.error(e.message); process.exit(1); });
 }

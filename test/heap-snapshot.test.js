@@ -68,6 +68,7 @@ describe('heap-snapshot-summary', () => {
     execFileSync(process.execPath, ['-e', `
       class LeakyThing { constructor(i) { this.i = i; this.s = 'planted-secret-' + i; } }
       globalThis.keep = Array.from({ length: 20000 }, (_, i) => new LeakyThing(i));
+      globalThis.re = new RegExp('planted-' + 'pattern-' + Date.now());
       require('v8').writeHeapSnapshot(${JSON.stringify(file)});
     `]);
     // A small read size splits numbers, names and markers across chunks.
@@ -78,6 +79,20 @@ describe('heap-snapshot-summary', () => {
     expect(rows.reduce((n, r) => n + r.size, 0)).toBe(totalSize);
     expect(rows.some((r) => r.label === '(string)' || r.label === '(concatenated string)')).toBe(true);
     expect(JSON.stringify(rows)).not.toContain('planted-secret');
+    expect(JSON.stringify(rows)).not.toContain('planted-pattern');
+
+    // The command line, run through a symlinked path with a space in it.
+    let script = path.resolve('scripts/heap-snapshot-summary.mjs');
+    if (process.platform !== 'win32') {
+      const link = path.join(dir, 'with space', 'summary.mjs');
+      fs.mkdirSync(path.dirname(link));
+      fs.symlinkSync(script, link);
+      script = link;
+    }
+    const out = execFileSync(process.execPath, [script, file, '--top', '200'], { encoding: 'utf8' });
+    expect(out).toMatch(/^\d+\.\d MB in \d+ objects\n/);
+    expect(out).toMatch(/ 20000 {2}LeakyThing \[object\]/);
+    expect(out).not.toContain('planted-');
   }, 30_000);
 
   it('rejects a file that is not a heap snapshot', async () => {
