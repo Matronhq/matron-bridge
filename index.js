@@ -66,6 +66,9 @@ import { prepareInlineImage, appendInlineImageBlocks } from './lib/inline-image.
 import { createSendAttachmentHandler, checkLocalUpload, resolveAndUploadLocalFile } from './lib/send-attachment.js';
 import { createPageLinkHandler } from './lib/page-link.js';
 import { pinSessionRoots } from './lib/session-roots.js';
+import v8 from 'node:v8';
+import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
+import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
 import { createItemsClient } from './lib/items-client.js';
@@ -537,6 +540,16 @@ const CODE_UPDATE_FORCE_AFTER_MS = parseCodeUpdateMsOrOff(process.env.MATRON_COD
 // them. MATRON_CODE_UPDATE_AUTO_CARRY_ON=0 keeps the tap.
 const CODE_UPDATE_AUTO_CARRY_ON = codeUpdateAutoCarryOnEnabled(process.env.MATRON_CODE_UPDATE_AUTO_CARRY_ON);
 const SELF_RESTART_STAMP_FILE = path.join(os.homedir(), '.matron-bridge-self-restart.json');
+// Restart before the heap runs out (lib/heap-guard.js): over
+// MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
+// the first moment no session holds work; over MATRON_HEAP_FORCE_PCT for a
+// minute, restart at once. MATRON_HEAP_GUARD=0 switches it off.
+const HEAP_GUARD = !/^(0|false|off|no)$/i.test(String(process.env.MATRON_HEAP_GUARD ?? '').trim());
+const HEAP_SOFT_PCT = parseHeapPct(process.env.MATRON_HEAP_RESTART_PCT, HEAP_SOFT_DEFAULT_PCT);
+const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_DEFAULT_PCT);
+// Kill a bridge whose main thread has run no JavaScript for this long
+// (lib/stall-watchdog.js); 0 switches it off.
+const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -11924,6 +11937,44 @@ function startCodeUpdateWatcher() {
   return timer;
 }
 
+// Counts of what the bridge holds in memory, for the [heap] log lines: when
+// the heap grows, these show which part grew.
+function heapCensus() {
+  let alive = 0;
+  for (const s of sessions.values()) if (s.alive) alive++;
+  return `sessions ${sessions.size} (${alive} live)`;
+}
+
+// Restart before the heap runs out — lib/heap-guard.js has the policy and
+// the why. The restart is the same graceful exit as a restart onto new code,
+// with the same exit code, so every supervisor starts the bridge again.
+function startHeapGuard() {
+  if (!HEAP_GUARD) {
+    console.log('[heap] restart near the heap limit: OFF (MATRON_HEAP_GUARD)');
+    return null;
+  }
+  const guard = createHeapGuard({
+    heapStats: () => v8.getHeapStatistics(),
+    busySessions: () => sessionsHoldingRestart().holders.length,
+    census: heapCensus,
+    softPct: HEAP_SOFT_PCT,
+    hardPct: HEAP_HARD_PCT,
+    log: (m) => console.log(m),
+    warn: (m) => console.warn(m),
+    restart: (info) => {
+      if (shuttingDown) return;
+      try { journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, `⚠️ The bridge is restarting because it is using ${info.pct}% of its memory limit (${info.usedMb} of ${info.limitMb} MB)${info.forced && info.busy ? `; ${info.busy} running session(s) were cut off and get a Carry on card` : ''}.`); } catch { /* a notice must never block the restart */ }
+      void gracefulShutdown('heap', { exitCode: CODE_UPDATE_EXIT_CODE });
+    },
+  });
+  console.log(`[heap] restart near the heap limit: ON (when idle over ${HEAP_SOFT_PCT}%, at once over ${Math.max(HEAP_SOFT_PCT, HEAP_HARD_PCT)}%)`);
+  const timer = setInterval(() => {
+    try { guard.tick(); } catch (e) { try { console.warn(`[heap] check failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ } }
+  }, HEAP_SAMPLE_MS);
+  if (typeof timer.unref === 'function') timer.unref();
+  return timer;
+}
+
 // A session that was waiting for its limit to reset has just been moved to
 // another model: the reason to wait is gone, so the armed carry-on fires at
 // the next sweep instead of at the old reset time (Bugbot: it would
@@ -16888,6 +16939,15 @@ function publishRestartCarryOnCards() {
 }
 
 async function main() {
+  // First, so a bridge that wedges during boot is restarted too.
+  const stallWatchdog = startStallWatchdog({
+    stallMs: STALL_EXIT_MS,
+    onError: (e) => { try { console.warn(`[stall-watchdog] could not start: ${e?.message ?? e}`); } catch { /* logging must never throw */ } },
+  });
+  console.log(stallWatchdog
+    ? `[stall-watchdog] kill the bridge after ${STALL_EXIT_MS}ms without JavaScript running: ON`
+    : `[stall-watchdog] OFF (${STALL_EXIT_MS > 0 ? 'could not start' : 'MATRON_STALL_EXIT_MS=0'})`);
+
   // Ensure secrets directory exists with restricted permissions, an
   // existing one included.
   try {
@@ -16979,6 +17039,7 @@ async function main() {
   // After the carry-on cards: a self-restart for new code must never land
   // before the previous process's interruptions have been surfaced.
   startCodeUpdateWatcher();
+  startHeapGuard();
 }
 
 main().catch(err => {

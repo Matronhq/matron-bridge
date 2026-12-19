@@ -1,0 +1,97 @@
+import { describe, it, expect } from 'vitest';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { stallCheck, parseStallMs, SLEEP_GAP_FACTOR, DEFAULT_STALL_MS } from '../lib/stall-watchdog.js';
+
+const CHECK = 5_000;
+const STALL = 120_000;
+
+function runChecks(beats, { start = 0, step = CHECK } = {}) {
+  let state = null;
+  let t = start;
+  const out = [];
+  for (const beat of beats) {
+    const r = stallCheck(state, { beat, now: t, checkMs: CHECK, stallMs: STALL });
+    state = r.state;
+    out.push(r.kill);
+    t += step;
+  }
+  return out;
+}
+
+describe('stallCheck', () => {
+  it('never kills while the heartbeat moves', () => {
+    const beats = Array.from({ length: 200 }, (_, i) => i * 5);
+    expect(runChecks(beats).some(Boolean)).toBe(false);
+  });
+
+  it('kills once the heartbeat has stood still for the stall time', () => {
+    const n = STALL / CHECK;
+    const kills = runChecks([1, ...Array(n + 1).fill(2)]);
+    expect(kills.slice(0, n)).not.toContain(true);
+    expect(kills.at(-1)).toBe(true);
+  });
+
+  it('starts counting again when the heartbeat moves', () => {
+    const half = STALL / CHECK / 2;
+    const beats = [...Array(half + 2).fill(1), ...Array(half + 2).fill(2)];
+    expect(runChecks(beats).some(Boolean)).toBe(false);
+  });
+
+  it('treats a check that comes far too late as a sleeping machine, not a stall', () => {
+    // Both threads froze for an hour; on waking the heartbeat has not moved
+    // yet because the main thread has not run either.
+    let r = stallCheck(null, { beat: 7, now: 0, checkMs: CHECK, stallMs: STALL });
+    r = stallCheck(r.state, { beat: 7, now: CHECK, checkMs: CHECK, stallMs: STALL });
+    r = stallCheck(r.state, { beat: 7, now: CHECK + 3_600_000, checkMs: CHECK, stallMs: STALL });
+    expect(r.kill).toBe(false);
+    // The count restarts from the wake-up.
+    r = stallCheck(r.state, { beat: 7, now: CHECK + 3_600_000 + CHECK, checkMs: CHECK, stallMs: STALL });
+    expect(r.kill).toBe(false);
+    expect(SLEEP_GAP_FACTOR).toBeGreaterThan(1);
+  });
+
+  it('parses the setting: 0 turns it off, tiny values are raised to 10 s', () => {
+    expect(parseStallMs(undefined)).toBe(DEFAULT_STALL_MS);
+    expect(parseStallMs('')).toBe(DEFAULT_STALL_MS);
+    expect(parseStallMs('0')).toBe(0);
+    expect(parseStallMs('300000')).toBe(300_000);
+    expect(parseStallMs('50')).toBe(10_000);
+    expect(parseStallMs('2m')).toBe(DEFAULT_STALL_MS);
+  });
+});
+
+// A real process: the worker must see a blocked main thread and kill it,
+// and must leave a healthy one alone.
+function runChild(body) {
+  const lib = pathToFileURL(path.resolve('lib/stall-watchdog.js')).href;
+  const script = `import { startStallWatchdog } from ${JSON.stringify(lib)};
+startStallWatchdog({ stallMs: 1500, checkMs: 100, beatMs: 50 });
+${body}`;
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('exit', (code, signal) => resolve({ code, signal, stdout, stderr }));
+  });
+}
+
+describe('startStallWatchdog in a real process', () => {
+  it('kills a process whose main thread is stuck', async () => {
+    const r = await runChild(`setTimeout(() => { const t = Date.now(); while (Date.now() - t < 20000) { /* stuck */ } console.log('survived'); }, 300);`);
+    expect(r.stdout).not.toContain('survived');
+    expect(r.stderr).toContain('[stall-watchdog] the main thread has run no JavaScript');
+    if (process.platform !== 'win32') expect(r.signal).toBe('SIGKILL');
+    else expect(r.code).not.toBe(0);
+  }, 15_000);
+
+  it('leaves a healthy process alone, and does not keep it alive', async () => {
+    const r = await runChild(`const iv = setInterval(() => {}, 50); setTimeout(() => { clearInterval(iv); console.log('done'); }, 2500);`);
+    expect(r.stdout).toContain('done');
+    expect(r.code).toBe(0);
+    expect(r.stderr).not.toContain('stall-watchdog');
+  }, 15_000);
+});
