@@ -336,6 +336,40 @@ viewer signs its calls to the bridge cannot leave secret forms and one-time
 links failing until the machine reboots. `MATRON_CODE_UPDATE_RESTART=0` in
 the viewer's environment turns it off.
 
+### When the bridge runs low on memory
+
+A bridge whose heap grows to Node's limit does not crash cleanly: V8 spends
+its time on garbage collection and the bridge stops logging and answering,
+sometimes for an hour, before it aborts. Two checks keep that short:
+
+- **Heap guard.** Every 30 s the bridge reads how much of its heap limit is
+  in use. Over 75% for five minutes, it restarts at the first moment no
+  session holds work (the same test as a restart onto new code). Over 90%
+  for a minute, it restarts at once; interrupted chats may get a "Carry
+  on" card. Either way it exits with 75 for the supervisor to relaunch it.
+- **Stall watchdog.** A worker thread kills the bridge with SIGKILL when the
+  main thread has run no JavaScript for two minutes, and the supervisor
+  starts it again. A machine that slept does not trip it.
+
+The bridge logs a `[heap]` line every hour, and whenever usage crosses
+another tenth of the limit. The line gives heap use, RSS and external memory,
+sessions, the size of the sessions file, the Codex thread-list cache and the
+journal send queue. To see what fills the heap, send the bridge `SIGUSR2`
+(`kill -USR2 <pid>`, not on Windows). It writes a heap snapshot into
+`~/.matron-bridge-heap/` (mode 0700, the newest two kept) and logs the path.
+It refuses when the heap is already over 60% of its limit, because the
+snapshot needs about as much memory again. A snapshot holds everything in
+memory, tokens and conversation text included, so keep it on the box and
+summarise it there:
+
+```
+node --max-old-space-size=4096 scripts/heap-snapshot-summary.mjs ~/.matron-bridge-heap/<file>.heapsnapshot
+```
+
+The summary lists total size and count by kind of object (constructor and
+function names, never contents). Compare two snapshots taken hours apart to
+see what grew.
+
 ### Asking for a bridge restart
 
 A bridge restart can also be requested without any code change, for example
@@ -381,6 +415,10 @@ that POST instead of restarting at once.
 | `MATRON_CODE_UPDATE_WARN_EVERY_MS` | How often the bridge logs that it is still waiting for a running turn before it can restart onto new code | `1800000` (30 minutes) |
 | `MATRON_CODE_UPDATE_FORCE_AFTER_MS` | Opt-in: after this long waiting for a running turn, restart anyway (the turn is cut off and carries on by itself, see the next row). `0` never forces. | `0` (never) |
 | `MATRON_CODE_UPDATE_AUTO_CARRY_ON` | After a forced self-restart (`MATRON_CODE_UPDATE_FORCE_AFTER_MS`) that cut turns off, resume those chats automatically with an `[auto-continue after bridge update]` turn instead of publishing a "Carry on" card. `0`/`false`/`off` keeps the card. | on |
+| `MATRON_HEAP_GUARD` | `0`/`false`/`off` turns off the restart near the heap limit (see "When the bridge runs low on memory"). | on |
+| `MATRON_HEAP_RESTART_PCT` | Share of the V8 heap limit (1-99) that, held for five minutes, restarts the bridge once no session holds work | `75` |
+| `MATRON_HEAP_FORCE_PCT` | Share of the heap limit (1-99) that, held for a minute, restarts the bridge at once; never below `MATRON_HEAP_RESTART_PCT` | `90` |
+| `MATRON_STALL_EXIT_MS` | How long the main thread may run no JavaScript before the stall watchdog kills the bridge for its supervisor to restart. `0` turns it off; less than `60000` counts as `60000`. | `120000` (2 minutes) |
 | `BASH_DEFAULT_TIMEOUT_MS` | Default timeout for a bridge-spawned Claude session's Bash tool call when the model sets none. Raises Claude Code's 120000 (2 min) built-in so long Codex reviews / test suites aren't SIGTERM'd mid-run. Positive integer ms; out-of-range (>`3600000` = 1h) is clamped, malformed is ignored. Applies at session spawn — restart to take effect. | `1200000` (20 min) |
 | `BASH_MAX_TIMEOUT_MS` | Ceiling for an explicit per-call Bash timeout in a bridge-spawned Claude session. Same parsing/clamping/restart semantics as `BASH_DEFAULT_TIMEOUT_MS`; raised to the resolved default if set lower. | `1800000` (30 min) |
 | `USAGE_FETCH_TIMEOUT_MS` | How long the `claude -p /usage` one-shot behind the account meters (status frame, `/limits`) may run before it is killed. It scans the box's local session transcripts, so it slows on boxes with many sessions. Whole milliseconds, at least `1000`; anything else uses the default. | `180000` (3 minutes) |

@@ -66,6 +66,10 @@ import { prepareInlineImage, appendInlineImageBlocks } from './lib/inline-image.
 import { createSendAttachmentHandler, checkLocalUpload, resolveAndUploadLocalFile } from './lib/send-attachment.js';
 import { createPageLinkHandler } from './lib/page-link.js';
 import { pinSessionRoots } from './lib/session-roots.js';
+import v8 from 'node:v8';
+import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
+import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
+import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
 import { createItemsClient } from './lib/items-client.js';
@@ -354,7 +358,7 @@ import { bridgeRestartResponse } from './lib/bridge-restart.js';
 import { createApiAuth, viewerApiKey, apiAuthRefusal, namedSessionRoom, operatorHeaderPath } from './lib/api-auth.js';
 import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
-import { trimChatHistory } from './lib/chat-history-cap.js';
+import { trimChatHistory, compactIdleRecords } from './lib/chat-history-cap.js';
 import { codexMcpPlan } from './lib/codex-mcp.js';
 import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
@@ -537,6 +541,16 @@ const CODE_UPDATE_FORCE_AFTER_MS = parseCodeUpdateMsOrOff(process.env.MATRON_COD
 // them. MATRON_CODE_UPDATE_AUTO_CARRY_ON=0 keeps the tap.
 const CODE_UPDATE_AUTO_CARRY_ON = codeUpdateAutoCarryOnEnabled(process.env.MATRON_CODE_UPDATE_AUTO_CARRY_ON);
 const SELF_RESTART_STAMP_FILE = path.join(os.homedir(), '.matron-bridge-self-restart.json');
+// Restart before the heap runs out (lib/heap-guard.js): over
+// MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
+// the first moment no session holds work; over MATRON_HEAP_FORCE_PCT for a
+// minute, restart at once. MATRON_HEAP_GUARD=0 switches it off.
+const HEAP_GUARD = !/^(0|false|off|no)$/i.test(String(process.env.MATRON_HEAP_GUARD ?? '').trim());
+const HEAP_SOFT_PCT = parseHeapPct(process.env.MATRON_HEAP_RESTART_PCT, HEAP_SOFT_DEFAULT_PCT);
+const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_DEFAULT_PCT);
+// Kill a bridge whose main thread has run no JavaScript for this long
+// (lib/stall-watchdog.js); 0 switches it off.
+const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -570,6 +584,9 @@ const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABL
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
 const SESSIONS_FILE = path.join(os.homedir(), '.claude-matrix-sessions.json');
+// Size of the sessions file at its last read or write, for the [heap] log
+// lines. Declared up here: the file is first read during module load.
+let sessionsFileStats = null;
 // One-time "Bridge online" marker — see lib/announce-once.js.
 const ANNOUNCE_MARKER_FILE = path.join(os.homedir(), '.claude-matrix-announced.json');
 // Durable folder history for the picker (`recent_folders` RPC) — outlives
@@ -1862,7 +1879,10 @@ function debug(...args) {
 function loadPersistedSessions() {
   try {
     if (fs.existsSync(SESSIONS_FILE)) {
-      return JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf-8'));
+      const text = fs.readFileSync(SESSIONS_FILE, 'utf-8');
+      const data = JSON.parse(text);
+      sessionsFileStats = { bytes: Buffer.byteLength(text, 'utf8'), records: Object.keys(data || {}).length };
+      return data;
     }
   } catch (e) {
     console.error('Failed to load sessions file:', e.message);
@@ -1876,7 +1896,17 @@ function savePersistedSessions(data) {
     // message, and loadPersistedSessions treats a corrupt file as {} — so a
     // truncating in-place write that dies mid-rewrite silently drops every
     // persisted session, and the next persist overwrites the evidence.
-    atomicWriteFileSync(SESSIONS_FILE, JSON.stringify(data, null, 2));
+    // Idle conversations keep only the history anything still reads
+    // (lib/chat-history-cap.js compactIdleRecords): the file is parsed and
+    // rewritten whole on every message, so it must not grow without end.
+    // Any session still in the map counts as live, stopped ones too: a later
+    // save merges its in-memory cursors back into the record, and those must
+    // keep matching the history. `sessions` is declared further down; a save
+    // before it exists treats every record as live, i.e. cuts nothing.
+    compactIdleRecords(data, { isLive: (roomId) => { try { return sessions.has(roomId); } catch { return true; } } });
+    const text = JSON.stringify(data, null, 2);
+    atomicWriteFileSync(SESSIONS_FILE, text);
+    sessionsFileStats = { bytes: Buffer.byteLength(text, 'utf8'), records: Object.keys(data).length };
   } catch (e) {
     console.error('Failed to save sessions file:', e.message);
   }
@@ -11924,6 +11954,55 @@ function startCodeUpdateWatcher() {
   return timer;
 }
 
+// Counts of what the bridge holds in memory, for the [heap] log lines: when
+// the heap grows, these show which part grew.
+function heapCensus() {
+  let alive = 0;
+  for (const s of sessions.values()) if (s.alive) alive++;
+  const mem = process.memoryUsage();
+  const toMb = (b) => Math.round(b / (1024 * 1024));
+  const parts = [`rss ${toMb(mem.rss)} MB, external ${toMb(mem.external)} MB (buffers ${toMb(mem.arrayBuffers)} MB)`, `sessions ${sessions.size} (${alive} live)`];
+  if (sessionsFileStats) parts.push(`sessions file ${Math.round(sessionsFileStats.bytes / (1024 * 1024))} MB, ${sessionsFileStats.records} records`);
+  let threadItems = 0;
+  for (const items of codexThreadLists.values()) threadItems += Array.isArray(items) ? items.length : 0;
+  if (codexThreadLists.size) parts.push(`codex thread lists ${codexThreadLists.size} (${threadItems} items)`);
+  try {
+    const q = journalPublisher.queueStats();
+    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}`);
+  } catch { /* the census must never break the check */ }
+  return parts.join(', ');
+}
+
+// Restart before the heap runs out — lib/heap-guard.js has the policy and
+// the why. The restart is the same graceful exit as a restart onto new code,
+// with the same exit code, so every supervisor starts the bridge again.
+function startHeapGuard() {
+  if (!HEAP_GUARD) {
+    console.log('[heap] restart near the heap limit: OFF (MATRON_HEAP_GUARD)');
+    return null;
+  }
+  const guard = createHeapGuard({
+    heapStats: () => v8.getHeapStatistics(),
+    busySessions: () => sessionsHoldingRestart().holders.length,
+    census: heapCensus,
+    softPct: HEAP_SOFT_PCT,
+    hardPct: HEAP_HARD_PCT,
+    log: (m) => console.log(m),
+    warn: (m) => console.warn(m),
+    restart: (info) => {
+      if (shuttingDown) return;
+      try { journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, `⚠️ The bridge is restarting because it is using ${info.pct}% of its memory limit (${info.usedMb} of ${info.limitMb} MB)${info.forced && info.busy ? `; ${info.busy} session(s) with work in flight were cut off` : ''}.`); } catch { /* a notice must never block the restart */ }
+      void gracefulShutdown('heap', { exitCode: CODE_UPDATE_EXIT_CODE });
+    },
+  });
+  console.log(`[heap] restart near the heap limit: ON (when idle over ${HEAP_SOFT_PCT}%, at once over ${Math.max(HEAP_SOFT_PCT, HEAP_HARD_PCT)}%)`);
+  const timer = setInterval(() => {
+    try { guard.tick(); } catch (e) { try { console.warn(`[heap] check failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ } }
+  }, HEAP_SAMPLE_MS);
+  if (typeof timer.unref === 'function') timer.unref();
+  return timer;
+}
+
 // A session that was waiting for its limit to reset has just been moved to
 // another model: the reason to wait is gone, so the armed carry-on fires at
 // the next sweep instead of at the old reset time (Bugbot: it would
@@ -16888,6 +16967,33 @@ function publishRestartCarryOnCards() {
 }
 
 async function main() {
+  // First, so a bridge that wedges during boot is restarted too.
+  const stallWatchdog = startStallWatchdog({
+    stallMs: STALL_EXIT_MS,
+    onError: (e) => { try { console.warn(`[stall-watchdog] could not start: ${e?.message ?? e}`); } catch { /* logging must never throw */ } },
+  });
+  console.log(stallWatchdog
+    ? `[stall-watchdog] kill the bridge after ${STALL_EXIT_MS}ms without JavaScript running: ON`
+    : `[stall-watchdog] OFF (${STALL_EXIT_MS > 0 ? 'could not start' : 'MATRON_STALL_EXIT_MS=0'})`);
+  // `kill -USR2 <pid>`: a private heap snapshot for finding what grows the
+  // heap (lib/heap-snapshot.js). Windows has no SIGUSR2.
+  if (process.platform !== 'win32') {
+    process.on('SIGUSR2', () => {
+      try {
+        const r = writePrivateHeapSnapshot({
+          dir: path.join(os.homedir(), '.matron-bridge-heap'),
+          pauseWatchdog: (ms) => stallWatchdog?.pause(ms),
+          resumeWatchdog: () => stallWatchdog?.resume(),
+        });
+        console.log(r.ok
+          ? `[heap] wrote a heap snapshot to ${r.file}; summarise it on this box with scripts/heap-snapshot-summary.mjs`
+          : `[heap] no heap snapshot: ${r.reason}`);
+      } catch (e) {
+        console.warn(`[heap] heap snapshot failed: ${e?.message ?? e}`);
+      }
+    });
+  }
+
   // Ensure secrets directory exists with restricted permissions, an
   // existing one included.
   try {
@@ -16979,6 +17085,7 @@ async function main() {
   // After the carry-on cards: a self-restart for new code must never land
   // before the previous process's interruptions have been surfaced.
   startCodeUpdateWatcher();
+  startHeapGuard();
 }
 
 main().catch(err => {
