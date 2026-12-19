@@ -349,7 +349,9 @@ sometimes for an hour, before it aborts. Two checks keep that short:
   on" card. Either way it exits with 75 for the supervisor to relaunch it.
 - **Stall watchdog.** A worker thread kills the bridge with SIGKILL when the
   main thread has run no JavaScript for two minutes, and the supervisor
-  starts it again. A machine that slept does not trip it.
+  starts it again. A machine that slept does not trip it. Before the kill it
+  logs a `[stall-watchdog]` line naming the functions on the stuck main
+  thread's stack (names and file:line only), so the cause can be found.
 
 The bridge logs a `[heap]` line every hour, and whenever usage crosses
 another tenth of the limit. The line gives heap use, RSS and external memory,
