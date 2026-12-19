@@ -101,6 +101,14 @@ describe('formatStack', () => {
     expect(line).toBe('parseAll (lib/x.js:10:5) <- (anonymous) (index.js:100:5) <- listOnTimeout (node:internal/timers:585:5) <- vendored (pkg/y.js:1:1)');
   });
 
+  it('shortens plain paths too (CommonJS scripts report no file: URL)', () => {
+    const line = formatStack([
+      { functionName: 'inBridge', url: path.join(root, 'lib', 'z.cjs'), location: { lineNumber: 1, columnNumber: 0 } },
+      { functionName: 'elsewhere', url: path.resolve('/opt/other/pkg/w.cjs'), location: { lineNumber: 2, columnNumber: 0 } },
+    ], { root });
+    expect(line).toBe('inBridge (lib/z.cjs:2:1) <- elsewhere (pkg/w.cjs:3:1)');
+  });
+
   it('caps the frames and says how many it left out', () => {
     const frames = Array.from({ length: STACK_FRAMES + 3 }, (_, i) => frame(`f${i}`, path.join(root, 'a.js'), i));
     const line = formatStack(frames, { root });
