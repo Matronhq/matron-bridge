@@ -50,6 +50,22 @@ describe('writePrivateHeapSnapshot', () => {
     expect(calls).toEqual(['pause', 'resume']);
   });
 
+  it.skipIf(process.platform === 'win32')('refuses a folder that is a symlink, and touches nothing behind it', () => {
+    const base = tmpDir();
+    const target = path.join(base, 'elsewhere');
+    fs.mkdirSync(target, { mode: 0o755 });
+    fs.writeFileSync(path.join(target, 'other.heapsnapshot'), 'keep me');
+    const link = path.join(base, 'heap');
+    fs.symlinkSync(target, link);
+    expect(() => writePrivateHeapSnapshot({
+      dir: link,
+      heapStats: () => ({ used_heap_size: 1, heap_size_limit: 100 }),
+      write: () => { throw new Error('must not write'); },
+    })).toThrow(/is not a directory/);
+    expect(fs.readdirSync(target)).toEqual(['other.heapsnapshot']);
+    expect(fs.statSync(target).mode & 0o777).toBe(0o755);
+  });
+
   it('refuses when the heap is already near its limit', () => {
     const r = writePrivateHeapSnapshot({
       dir: tmpDir(),
