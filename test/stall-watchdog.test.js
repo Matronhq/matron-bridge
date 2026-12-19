@@ -67,14 +67,14 @@ describe('stallCheck', () => {
 
 // A real process: the worker must see a blocked main thread and kill it,
 // and must leave a healthy one alone.
-function runChild(body, { stackWaitMs } = {}) {
+function runChild(body, { stackWaitMs, stackLimits, nodeArgs = [] } = {}) {
   const lib = pathToFileURL(path.resolve('lib/stall-watchdog.js')).href;
-  const extra = stackWaitMs ? `, stackWaitMs: ${stackWaitMs}` : '';
+  const extra = (stackWaitMs ? `, stackWaitMs: ${stackWaitMs}` : '') + (stackLimits ? `, stackLimits: ${JSON.stringify(stackLimits)}` : '');
   const script = `import { startStallWatchdog } from ${JSON.stringify(lib)};
 startStallWatchdog({ stallMs: 1500, checkMs: 100, beatMs: 50${extra} });
 ${body}`;
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [...nodeArgs, '--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });
@@ -177,6 +177,23 @@ setTimeout(() => { execFileSync('sleep', ['8']); console.log('survived'); }, 300
     expect(r.stdout).not.toContain('survived');
     expect(r.stderr).toContain('main thread stack: not available');
     expect(r.signal).toBe('SIGKILL');
+  }, 15_000);
+
+  // V8 sends the whole stack before anything trims it. A stack too big for
+  // the stack worker's heap must cost only the line, never the kill.
+  it('still kills when the stack worker runs out of heap on a deep stack', async () => {
+    const r = await runChild(`function deep(n) { if (n === 0) { for (;;) {} } return deep(n - 1) + 1; }
+setTimeout(() => deep(6000), 300);`, { stackWaitMs: 2000, stackLimits: { maxOldGenerationSizeMb: 4, maxYoungGenerationSizeMb: 1 }, nodeArgs: ['--stack-size=4000'] });
+    expect(r.stderr).toContain('main thread stack: not available');
+    if (process.platform !== 'win32') expect(r.signal).toBe('SIGKILL');
+    else expect(r.code).not.toBe(0);
+  }, 15_000);
+
+  it('names the innermost frames of a deep stack and counts the rest', async () => {
+    const r = await runChild(`function deep(n) { if (n === 0) { for (;;) {} } return deep(n - 1) + 1; }
+setTimeout(() => deep(1000), 300);`);
+    expect(r.stderr).toMatch(/main thread stack: deep \([^)]*\) <- deep/);
+    expect(r.stderr).toMatch(/<- … \d+ more/);
   }, 15_000);
 
   it('leaves a healthy process alone, and does not keep it alive', async () => {
