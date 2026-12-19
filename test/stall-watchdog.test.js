@@ -95,3 +95,21 @@ describe('startStallWatchdog in a real process', () => {
     expect(r.stderr).not.toContain('stall-watchdog');
   }, 15_000);
 });
+
+describe('stallCheck pause', () => {
+  it('does not count a pause (a heap snapshot being written) as a stall', () => {
+    let r = stallCheck(null, { beat: 1, now: 0, checkMs: CHECK, stallMs: STALL });
+    for (let t = CHECK; t <= STALL * 2; t += CHECK) {
+      r = stallCheck(r.state, { beat: 1, now: t, checkMs: CHECK, stallMs: STALL, pausedUntil: STALL * 3 });
+      expect(r.kill).toBe(false);
+    }
+    // Once the pause ends, the full stall time runs again from there.
+    const end = STALL * 3;
+    for (let t = end; t < end + STALL; t += CHECK) {
+      r = stallCheck(r.state, { beat: 1, now: t, checkMs: CHECK, stallMs: STALL, pausedUntil: end });
+      expect(r.kill).toBe(false);
+    }
+    r = stallCheck(r.state, { beat: 1, now: end + STALL, checkMs: CHECK, stallMs: STALL, pausedUntil: end });
+    expect(r.kill).toBe(true);
+  });
+});

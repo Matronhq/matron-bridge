@@ -1,0 +1,88 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { writePrivateHeapSnapshot, KEEP, REFUSE_PCT, PAUSE_MS } from '../lib/heap-snapshot.js';
+import { summarizeHeapSnapshot } from '../scripts/heap-snapshot-summary.mjs';
+
+const tmp = [];
+function tmpDir() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'heap-snap-'));
+  tmp.push(d);
+  return d;
+}
+afterEach(() => { for (const d of tmp.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+
+describe('writePrivateHeapSnapshot', () => {
+  it('writes into a private folder, pauses the watchdog around the write, and keeps the newest few', () => {
+    const dir = path.join(tmpDir(), 'heap');
+    const calls = [];
+    let n = 0;
+    const opts = {
+      dir,
+      now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, n++)),
+      heapStats: () => ({ used_heap_size: 10, heap_size_limit: 100 }),
+      write: (file) => { calls.push('write'); fs.writeFileSync(file, '{}'); },
+      pauseWatchdog: (ms) => calls.push(`pause ${ms}`),
+      resumeWatchdog: () => calls.push('resume'),
+    };
+    for (let i = 0; i < KEEP + 2; i++) expect(writePrivateHeapSnapshot(opts).ok).toBe(true);
+    expect(calls.slice(0, 3)).toEqual([`pause ${PAUSE_MS}`, 'write', 'resume']);
+    const left = fs.readdirSync(dir).sort();
+    expect(left.length).toBe(KEEP);
+    expect(left.at(-1)).toBe('bridge-2026-01-01T00-00-03-000Z.heapsnapshot');
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(path.join(dir, left[0])).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it('resumes the watchdog when the write throws', () => {
+    const calls = [];
+    expect(() => writePrivateHeapSnapshot({
+      dir: tmpDir(),
+      heapStats: () => ({ used_heap_size: 1, heap_size_limit: 100 }),
+      write: () => { throw new Error('disk full'); },
+      pauseWatchdog: () => calls.push('pause'),
+      resumeWatchdog: () => calls.push('resume'),
+    })).toThrow('disk full');
+    expect(calls).toEqual(['pause', 'resume']);
+  });
+
+  it('refuses when the heap is already near its limit', () => {
+    const r = writePrivateHeapSnapshot({
+      dir: tmpDir(),
+      heapStats: () => ({ used_heap_size: REFUSE_PCT, heap_size_limit: 100 }),
+      write: () => { throw new Error('must not write'); },
+    });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toMatch(/heap at 60% of its limit/);
+  });
+});
+
+describe('heap-snapshot-summary', () => {
+  it('sums a real snapshot by kind, names constructors, and never prints string contents', async () => {
+    const dir = tmpDir();
+    const file = path.join(dir, 'a.heapsnapshot');
+    execFileSync(process.execPath, ['-e', `
+      class LeakyThing { constructor(i) { this.i = i; this.s = 'planted-secret-' + i; } }
+      globalThis.keep = Array.from({ length: 20000 }, (_, i) => new LeakyThing(i));
+      require('v8').writeHeapSnapshot(${JSON.stringify(file)});
+    `]);
+    // A small read size splits numbers, names and markers across chunks.
+    const { totalSize, totalCount, rows } = await summarizeHeapSnapshot(file, { chunkSize: 4096 });
+    expect(totalCount).toBeGreaterThan(20000);
+    const leaky = rows.find((r) => r.label === 'LeakyThing [object]');
+    expect(leaky.count).toBe(20000);
+    expect(rows.reduce((n, r) => n + r.size, 0)).toBe(totalSize);
+    expect(rows.some((r) => r.label === '(string)' || r.label === '(concatenated string)')).toBe(true);
+    expect(JSON.stringify(rows)).not.toContain('planted-secret');
+  }, 30_000);
+
+  it('rejects a file that is not a heap snapshot', async () => {
+    const file = path.join(tmpDir(), 'x.heapsnapshot');
+    fs.writeFileSync(file, '{"hello": 1}');
+    await expect(summarizeHeapSnapshot(file)).rejects.toThrow(/not a V8 heap snapshot/);
+  });
+});

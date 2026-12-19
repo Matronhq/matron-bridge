@@ -69,6 +69,7 @@ import { pinSessionRoots } from './lib/session-roots.js';
 import v8 from 'node:v8';
 import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
 import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
+import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
 import { createItemsClient } from './lib/items-client.js';
@@ -11956,7 +11957,9 @@ function startCodeUpdateWatcher() {
 function heapCensus() {
   let alive = 0;
   for (const s of sessions.values()) if (s.alive) alive++;
-  const parts = [`sessions ${sessions.size} (${alive} live)`];
+  const mem = process.memoryUsage();
+  const toMb = (b) => Math.round(b / (1024 * 1024));
+  const parts = [`rss ${toMb(mem.rss)} MB, external ${toMb(mem.external)} MB (buffers ${toMb(mem.arrayBuffers)} MB)`, `sessions ${sessions.size} (${alive} live)`];
   if (sessionsFileStats) parts.push(`sessions file ${Math.round(sessionsFileStats.bytes / (1024 * 1024))} MB, ${sessionsFileStats.records} records`);
   let threadItems = 0;
   for (const items of codexThreadLists.values()) threadItems += Array.isArray(items) ? items.length : 0;
@@ -16970,6 +16973,24 @@ async function main() {
   console.log(stallWatchdog
     ? `[stall-watchdog] kill the bridge after ${STALL_EXIT_MS}ms without JavaScript running: ON`
     : `[stall-watchdog] OFF (${STALL_EXIT_MS > 0 ? 'could not start' : 'MATRON_STALL_EXIT_MS=0'})`);
+  // `kill -USR2 <pid>`: a private heap snapshot for finding what grows the
+  // heap (lib/heap-snapshot.js). Windows has no SIGUSR2.
+  if (process.platform !== 'win32') {
+    process.on('SIGUSR2', () => {
+      try {
+        const r = writePrivateHeapSnapshot({
+          dir: path.join(os.homedir(), '.matron-bridge-heap'),
+          pauseWatchdog: (ms) => stallWatchdog?.pause(ms),
+          resumeWatchdog: () => stallWatchdog?.resume(),
+        });
+        console.log(r.ok
+          ? `[heap] wrote a heap snapshot to ${r.file}; summarise it on this box with scripts/heap-snapshot-summary.mjs`
+          : `[heap] no heap snapshot: ${r.reason}`);
+      } catch (e) {
+        console.warn(`[heap] heap snapshot failed: ${e?.message ?? e}`);
+      }
+    });
+  }
 
   // Ensure secrets directory exists with restricted permissions, an
   // existing one included.
