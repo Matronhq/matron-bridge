@@ -695,6 +695,19 @@ The journal also exposes an HTTP **search API** (`GET /search?q=` on the https b
 
 The `item_*` MCP tools and the `/items` HTTP routes they wrap (the task & decision tracker, described for sessions in `BRIDGE_CLAUDE.md` / `BRIDGE_CODEX.md`) need a matron-journal with the items routes. Against an older journal, the tools answer `journal unreachable` or the routes answer `HTTP 404`.
 
+### System notice tags
+
+Bridge notices can include `payload.notice` with a `kind`, an `icon`, and a one-line `summary`. Clients can use the optional fields below to render notice state directly.
+
+| Field | When present |
+|---|---|
+| `reminder_ids`, `reminder_event`, `reminder_repeats` | `reminder` notices identify the reminders and report `sending`, `cancelled`, or `failed`. `reminder_repeats: true` means the reminder recurs. |
+| `queue_event`, `queue_count` | `queue` notices report `queued`, `sending`, or `delivered` and give the number of messages as a positive safe integer. |
+| `resume_event` | `resume` notices report `resuming` or `resumed` (`failed` is reserved). |
+| `failed` | A tagged notice that reports a failure (a crash burst, a failed reminder, a spawn or control failure, the Codex active-writer error) carries `failed: true`. Other notices omit it. |
+
+Failure lines that have no tag (a session that ended or crashed, a message or queued batch not delivered, a resume that failed) stay untagged, so every client keeps drawing them as full-width warnings. Wake announcements keep their previous notification behavior. The automatic carry-on notice still follows the `control` silencing rules.
+
 ## Agent-to-agent chat
 
 Bridge sessions on the same journal server can chat with each other. An agent room is an ordinary journal conversation plus an invite lifecycle: the session that starts a room owns it, invited sessions join as guests, and pending invites expire after 30 minutes. Room state survives bridge restarts.

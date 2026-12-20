@@ -632,7 +632,7 @@ describe('index.js + ask-user.js spawn wiring (source inspection)', () => {
     const end = indexSrc.indexOf('\n  },', start);
     const body = indexSrc.slice(start, end);
     // The normal cases are untouched…
-    expect(body).toMatch(/if \(convoId\) journalPublishNotice\(convoId, text, noticeMeta\('spawn', text\), \{ failed: outcome !== 'started' \}\)/);
+    expect(body).toMatch(/if \(convoId\) journalPublishNotice\(convoId, text, noticeMeta\('spawn', claudePublish\.text\(text\), \{ failed \}\), \{ failed \}\)/);
     expect(body).toMatch(/if \(session\) \{/);
     // …and the parent's turn names the spawn the journal decided (none without an id).
     expect(body).toContain("const cause = typeof requestId === 'string' && requestId ? spawnOutcomeCause(requestId) : null;");
