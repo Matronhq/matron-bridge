@@ -20,4 +20,18 @@ describe('journal auto-resume notice wiring', () => {
     expect(fn).not.toBeNull();
     expect(fn[0]).toMatch(/if \(typeof noticeText !== 'string'\) noticeText = JOURNAL_RESUME_NOTICE;/);
   });
+  it('tags idle and secret submission wakes through the shared resume path', () => {
+    const secrets = readFileSync(new URL('../lib/secret-requests.js', import.meta.url), 'utf8');
+    expect(secrets).toContain('resumeNotice: RESUME_NOTICE_SUBMITTED');
+    expect(indexSrc).toContain('resumeSession: (roomId, notice) => journalResumeRoom(roomId, notice)');
+    expect(indexSrc).toMatch(/noticeOptions\('resume', noticeText, \{ resumeEvent: 'resuming' \}\)/);
+    expect(indexSrc).toMatch(/journalPublishNotice\(noticeConvoId, noticeText, notice, options\)/);
+  });
+
+  it('tags the carry-on and preserves its silencing policy; failed resumes stay untagged', () => {
+    expect(indexSrc).toMatch(/'resume', \{ resumeEvent: 'resumed', silenceKind: 'control' \}/);
+    expect(indexSrc).not.toMatch(/resumeEvent: 'failed'/);
+    expect(indexSrc).toMatch(/function noticeOptions[\s\S]*?silenceKind: null/);
+  });
+
 });
