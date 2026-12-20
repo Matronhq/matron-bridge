@@ -15,6 +15,36 @@ describe('reminders wiring', () => {
   const codexMd = readFileSync(new URL('../BRIDGE_CODEX.md', import.meta.url), 'utf8');
   const coordinatorMd = readFileSync(new URL('../BRIDGE_COORDINATOR.md', import.meta.url), 'utf8');
 
+  it('tags reminder notices with the ids and what happened, so a client can retire the card', () => {
+    const fire = index.slice(index.indexOf('async function fireTimer'), index.indexOf('// Keep KEEPAWAKE_FILE in step'));
+    // A one-shot that comes due but cannot be delivered.
+    // Redacted before the summary is cut, marked repeating when it is, and a
+    // failure the display mode never silences.
+    expect(fire).toMatch(/const failedLine = claudePublish\.text\(/);
+    expect(fire).toMatch(/journalPublishNotice\(record\.convoId, failedLine,\s*noticeMeta\('reminder', failedLine, \{ reminderIds: \[record\.id\], reminderEvent: 'failed', reminderRepeats: !!record\.repeat \}\),\s*\{ failed: true \}\)/);
+    // Both delivery paths say sending (posted before routing), from redacted lines.
+    expect(fire.match(/reminderIds: \[record\.id\], reminderEvent: 'sending', reminderRepeats: !!record\.repeat/g)).toHaveLength(2);
+    expect(fire).toMatch(/const reminderLine = claudePublish\.text\(/);
+    expect(fire).toMatch(/const timerLine = claudePublish\.text\(/);
+    // A notice tag published without a session is redacted like the body.
+    const publish = index.slice(index.indexOf('function journalPublishNotice'), index.indexOf('function journalPublishNotice') + 900);
+    expect(publish).toContain('if (notice) notice = claudePublish.fields(notice);');
+    // The typed /timer cancel and the Cancel button both confirm through the tagged helper.
+    expect(index).toMatch(/await sendReminderCancelled\(roomId, sendReply, cancelled, cancelled\.length === 1/);
+    expect(index).toMatch(/sendReminderCancelled\(session\?\.roomId, sendReply,\s*cancelled,/);
+    const helper = index.slice(index.indexOf('function sendReminderCancelled'), index.indexOf('function sendReminderCancelled') + 600);
+    expect(helper).toContain('const text = claudePublish.text(rawText);');
+    expect(helper).toContain("noticeMeta('reminder', text, { reminderIds: cancelled.map((r) => r.id), reminderEvent: 'cancelled' })");
+    expect(helper).toContain('return sendToRoom(roomId, text, { notice: meta }).catch(() => sendReply(text));');
+    expect(helper).toContain('return sendReply(text);');
+  });
+
+  it('the agent\'s reminder_cancel posts a tagged cancel into the chat', () => {
+    expect(index).toMatch(/createReminderHandlers\(\{[\s\S]*?announceCancel: announceAgentReminderCancel,/);
+    const fn = index.slice(index.indexOf('async function announceAgentReminderCancel'), index.indexOf('async function announceAgentReminderCancel') + 600);
+    expect(fn).toContain('await sendReminderCancelled(session?.roomId,');
+  });
+
   it('mounts the three /reminders routes through the shared handler map', () => {
     const m = index.match(/url\.pathname\.match\(\/\^\\\/reminders\\\/\(([a-z|]+)\)\$\/\)/);
     expect(m, 'the /reminders route matcher is missing from index.js').toBeTruthy();
@@ -41,7 +71,7 @@ describe('reminders wiring', () => {
   });
 
   it('fires an agent reminder as a turn the model can tell from user input', () => {
-    const fire = index.slice(index.indexOf('async function fireTimer'), index.indexOf('async function fireTimer') + 1600);
+    const fire = index.slice(index.indexOf('async function fireTimer'), index.indexOf('async function fireTimer') + 2400);
     expect(fire).toMatch(/record\.source === 'agent'/);
     expect(fire).toMatch(/⏰ Reminder #\$\{record\.id\}/);
     // A later line of the reminder's text cannot start like a line the bridge writes.

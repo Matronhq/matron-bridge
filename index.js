@@ -9908,7 +9908,7 @@ async function handleCommand(roomId, text, sendReply) {
         // here, so `cancel all` names them rather than folding them into a
         // count the user may read as one-shot timers.
         const daily = cancelled.filter(t => t.repeat).length;
-        await sendReply(cancelled.length === 1
+        await sendReminderCancelled(roomId, sendReply, cancelled, cancelled.length === 1
           ? `🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`
           : `🚫 Cancelled ${cancelled.length} timers${daily ? ` (including ${daily} daily check-in${daily === 1 ? '' : 's'})` : ''}.`);
         break;
@@ -10064,6 +10064,8 @@ function journalPublishNotice(convoId, body, notice = null, { silent = false, fa
   // An empty body is no notice (a retried resume note's later attempts ask for none).
   if (!JOURNAL_ENABLED || !convoId || !body) return;
   try {
+    // The tag's fields are redacted like the body (they are cut from it).
+    if (notice) notice = claudePublish.fields(notice);
     journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent || noticeSilent(notice, { failed }) ? { silent: true } : {}) });
   } catch (e) {
     try { console.warn(`[journal-input] notice publish failed: ${e.message}`); } catch { /* logging must never throw */ }
@@ -11384,16 +11386,20 @@ async function fireTimer(record) {
   let session = findSessionByClaudeSessionId(record.convoId);
   if (!session || !session.alive) session = journalResumeConvo(record.convoId);
   if (!session) {
-    journalPublishNotice(record.convoId,
-      `⏰ Timer #${record.id} fired, but this conversation's session can't be found or resumed — "${record.text}" was not delivered.`);
+    // Redacted before the notice's summary is cut from it, so a cap can never
+    // split a secret the redactor would have caught whole.
+    const failedLine = claudePublish.text(`⏰ Timer #${record.id} fired, but this conversation's session can't be found or resumed — "${record.text}" was not delivered.`);
+    journalPublishNotice(record.convoId, failedLine,
+      noticeMeta('reminder', failedLine, { reminderIds: [record.id], reminderEvent: 'failed', reminderRepeats: !!record.repeat }),
+      { failed: true });
     return;
   }
   if (record.source === 'agent') {
     // Set by the agent through reminder_create: the delivered turn says so,
     // or the model reads its own reminder as something the user just typed.
     const repeats = record.repeat ? `, ${formatRepeat(record.repeat)}` : '';
-    const reminderLine = `⏰ Reminder #${record.id} (set by the agent${repeats}): "${record.text}"`;
-    journalPublishNotice(journalConvoIdFor(session), reminderLine, noticeMeta('reminder', reminderLine));
+    const reminderLine = claudePublish.text(`⏰ Reminder #${record.id} (set by the agent${repeats}): "${record.text}"`);
+    journalPublishNotice(journalConvoIdFor(session), reminderLine, noticeMeta('reminder', reminderLine, { reminderIds: [record.id], reminderEvent: 'sending', reminderRepeats: !!record.repeat }));
     // A reminder turn, naming the turn that set it (lib/reminder-tools.js).
     // A later line of the text cannot open a frame of its own.
     await journalRouteTextToSession(session,
@@ -11401,8 +11407,8 @@ async function fireTimer(record) {
       { bridgeOrigin: true, causes: mergeCauses([plainCause('reminder'), record.causes]) });
     return;
   }
-  const timerLine = `⏰ Timer #${record.id}: sending "${record.text}"`;
-  journalPublishNotice(journalConvoIdFor(session), timerLine, noticeMeta('reminder', timerLine));
+  const timerLine = claudePublish.text(`⏰ Timer #${record.id}: sending "${record.text}"`);
+  journalPublishNotice(journalConvoIdFor(session), timerLine, noticeMeta('reminder', timerLine, { reminderIds: [record.id], reminderEvent: 'sending', reminderRepeats: !!record.repeat }));
   await journalRouteTextToSession(session, record.text, { bridgeOrigin: true, causes: [plainCause('reminder')] });
 }
 
@@ -11575,6 +11581,15 @@ async function announceAgentReminder(session, record) {
   }
 }
 
+// reminder_cancel (the agent, through /reminders/cancel): the chat says so,
+// tagged like a typed /timer cancel so the cards' buttons retire.
+async function announceAgentReminderCancel(session, cancelled) {
+  const text = cancelled.length === 1
+    ? `🚫 The agent cancelled reminder #${cancelled[0].id} ("${cancelled[0].text}").`
+    : `🚫 The agent cancelled ${cancelled.length} reminders.`;
+  await sendReminderCancelled(session?.roomId, (t) => journalPublishNotice(journalConvoIdFor(session), t), cancelled, text);
+}
+
 // One boot identity per bridge process — the whole of restart-carry-on
 // detection is "this marker carries a bootId that isn't mine, so the run that
 // wrote it is gone" (see lib/inflight-marker.js).
@@ -11621,7 +11636,23 @@ function cancelTimerFromButton(session, timerId, sendReply) {
     sendReply(`No timer #${timerId} in this conversation — it may have already fired or been cancelled. /timer lists the active ones.`);
     return;
   }
-  sendReply(`🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`);
+  sendReminderCancelled(session?.roomId, sendReply,
+    cancelled, `🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`);
+}
+
+// The confirmation of a cancel, tagged as a reminder notice naming the
+// cancelled ids (reminder_event 'cancelled'), so a client retires those
+// reminder cards' buttons. A live journal session sends it through
+// sendToRoom with the tag; anything else falls back to the plain reply.
+function sendReminderCancelled(roomId, sendReply, cancelled, rawText) {
+  // Redact first: the notice's summary is cut from this text.
+  const text = claudePublish.text(rawText);
+  const meta = noticeMeta('reminder', text, { reminderIds: cancelled.map((r) => r.id), reminderEvent: 'cancelled' });
+  if (meta && roomId && sessions.get(roomId)) {
+    // sendToRoom is async: a failure comes back as a rejection, never a throw.
+    return sendToRoom(roomId, text, { notice: meta }).catch(() => sendReply(text));
+  }
+  return sendReply(text);
 }
 
 // A tap on the same card's Send-now button (value timer:send:<id>): deliver
@@ -14384,6 +14415,7 @@ const reminderHandlers = createReminderHandlers({
   journalConvoIdFor,
   timerStore,
   announce: announceAgentReminder,
+  announceCancel: announceAgentReminderCancel,
   restartNotes,
 });
 
