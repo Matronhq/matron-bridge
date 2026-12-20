@@ -322,7 +322,7 @@ import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContext
 import { stallFromAssistantEvent, stallResetsAt } from './lib/stall-detector.js';
 import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fable-fallback.js';
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
-import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind } from './lib/system-notice.js';
+import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
 import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
@@ -551,6 +551,17 @@ const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_
 // Kill a bridge whose main thread has run no JavaScript for this long
 // (lib/stall-watchdog.js); 0 switches it off.
 const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
+// Notice kinds published as silent events: shown in the chat, but no push
+// and never counted unread. MATRON_SILENT_NOTICE_KINDS, when set, decides.
+// Otherwise, only with MATRON_DISPLAY_MODE_NOTICES=1, the user's display mode
+// (hello_ok's settings and live settings frames, wired in the publisher's
+// onSettings) picks them. With neither, nothing is silent.
+// Applied in one place, noticeSilent(). See lib/system-notice.js.
+const silentNotices = createSilentNotices({
+  envValue: process.env.MATRON_SILENT_NOTICE_KINDS,
+  displayModeNotices: displayModeNoticesEnabled(process.env.MATRON_DISPLAY_MODE_NOTICES),
+  warn: (m) => console.warn(`[notice] ${m}`),
+});
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -1701,7 +1712,13 @@ const journalPublisher = createJournalPublisher({
   helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE] }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
-  onSettings: (settings, { hello }) => { if (hello) userSettings.onHello(settings); else userSettings.apply(settings); },
+  // The display mode in them can pick the silent notice kinds (noticeSilent).
+  onSettings: (settings, { hello }) => {
+    if (hello) userSettings.onHello(settings); else userSettings.apply(settings);
+    if (silentNotices.onSettings(settings, { hello })) {
+      console.log(`[notice] display mode: ${silentNotices.mode()}${silentNotices.overridden() ? ' (MATRON_SILENT_NOTICE_KINDS overrides it)' : ''}`);
+    }
+  },
   // Send-completion retry trigger (the mandatory one): re-publishes an
   // overflow-evicted release frame on a healthy socket that never reconnects.
   onSendCapacity: () => { republishPendingReleases(); sessionStateLatch.onCapacity(); },
@@ -8048,14 +8065,14 @@ function deduplicateFilename(dir, filename) {
 // otherwise): set around its synchronous sendCallback loop.
 let flushingReplyCauses = null;
 
-async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null } = {}) {
+async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null, failed = false } = {}) {
   // Journal mirror: every session reply and bridge notice that flows through
   // here is fine to mirror as-is (v1 doesn't distinguish the two). Rooms with
   // no active session (control-room chatter) are silently skipped.
   if (!skipJournalMirror) {
     const journalSession = sessions.get(roomId);
     if (journalSession) {
-      const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}) };
+      const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}), ...(noticeSilent(notice, { failed }) ? { silent: true } : {}) };
       // An agent reply names what started its turn, so a client can show the
       // replies to the user's own messages apart from the rest. Only a reply
       // flushResponse is sending carries them (bridge lines that come through
@@ -10037,17 +10054,28 @@ async function handleCommand(roomId, text, sendReply) {
 // session at all). Fails open like every other journal call.
 // `notice` ({kind, icon, summary}, lib/system-notice.js) marks a notice the
 // apps may show as one compact row that expands to `body`.
+// `failed` marks a notice that reports a failure: the display mode never
+// silences it (an explicit MATRON_SILENT_NOTICE_KINDS still can).
 // `silent` marks a line that is only a record (see timerCardPayload): the
 // journal and the apps show it and tell nobody.
-function journalPublishNotice(convoId, body, notice = null, { silent = false } = {}) {
+function journalPublishNotice(convoId, body, notice = null, { silent = false, failed = false } = {}) {
   body = claudePublish.text(body);
   // An empty body is no notice (a retried resume note's later attempts ask for none).
   if (!JOURNAL_ENABLED || !convoId || !body) return;
   try {
-    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent ? { silent: true } : {}) });
+    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent || noticeSilent(notice, { failed }) ? { silent: true } : {}) });
   } catch (e) {
     try { console.warn(`[journal-input] notice publish failed: ${e.message}`); } catch { /* logging must never throw */ }
   }
+}
+
+// Whether a tagged bridge notice goes out silent (MATRON_SILENT_NOTICE_KINDS,
+// or the display mode when MATRON_DISPLAY_MODE_NOTICES is on). The one place
+// that decides it: journalPublishNotice and sendToRoom, the two paths a tagged
+// notice is published through, both ask here.
+// `failed`: the notice reports a failure, which the display mode keeps loud.
+function noticeSilent(notice, { failed = false } = {}) {
+  return silentNotices.isSilent(notice, { failed });
 }
 
 // Publish a picker card into a convo that has NO live session — the restart
@@ -12113,16 +12141,17 @@ function boxLabelForControl() {
   try { return journalPublisher.identity?.()?.name || SERVER_LABEL || os.hostname(); } catch { return SERVER_LABEL || 'this box'; }
 }
 
-function postControlNotice(session, text, kind = null) {
+// `failed`: the notice reports a failure, so the display mode keeps it loud.
+function postControlNotice(session, text, kind = null, { failed = false } = {}) {
   // A tagged notice takes sendCallback's own path (sendToRoom), with the tag.
   const meta = kind ? noticeMeta(kind, text) : null;
   if (meta && session?.roomId && typeof session.sendCallback === 'function' && sessions.get(session.roomId) === session) {
-    try { sendToRoom(session.roomId, text, { notice: meta }); return; } catch { /* fall through */ }
+    try { sendToRoom(session.roomId, text, { notice: meta, failed }); return; } catch { /* fall through */ }
   }
   if (session && typeof session.sendCallback === 'function') {
     try { session.sendCallback(text); return; } catch { /* fall through */ }
   }
-  journalPublishNotice(journalConvoIdFor(session), text, meta);
+  journalPublishNotice(journalConvoIdFor(session), text, meta, { failed });
 }
 
 function persistControlState(session) {
@@ -12158,7 +12187,7 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
   const plan = planSessionControl({ params, session, canSwitch: canSwitchAgent });
   switch (plan.kind) {
     case 'error':
-      postControlNotice(session, controlNotice(params, { error: plan.detail || plan.code, agent: session.agent }), controlNoticeKind(params.action));
+      postControlNotice(session, controlNotice(params, { error: plan.detail || plan.code, agent: session.agent }), controlNoticeKind(params.action), { failed: true });
       return { ok: false, error: { code: plan.code, ...(plan.detail ? { detail: plan.detail } : {}) } };
     case 'park':
       // The id is what the drain settles by: a print-mode recreate rebuilds
@@ -12179,7 +12208,7 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
       postControlNotice(session, controlNotice(params, { phase: 'now', agent: session.agent }), controlNoticeKind(params.action));
       const r = await applyControlSteps(session, plan.steps);
       if (!r.ok) {
-        postControlNotice(sessions.get(session.roomId) || session, controlNotice(params, { error: r.error.detail || r.error.code, agent: session.agent }), controlNoticeKind(params.action));
+        postControlNotice(sessions.get(session.roomId) || session, controlNotice(params, { error: r.error.detail || r.error.code, agent: session.agent }), controlNoticeKind(params.action), { failed: true });
         return { ok: false, error: r.error };
       }
       return { ok: true, result: { applied: 'now', box, ...(r.detail ? { detail: r.detail } : {}) } };
@@ -12325,14 +12354,14 @@ function drainDeferredControls(session) {
           const r = await applyControlSteps(current, plan.steps);
           current = sessions.get(current.roomId) || current;
           settle(current, kind);
-          if (!r.ok) postControlNotice(current, controlNotice(params, { error: r.error.detail || r.error.code, agent: current.agent }), controlNoticeKind(params.action));
+          if (!r.ok) postControlNotice(current, controlNotice(params, { error: r.error.detail || r.error.code, agent: current.agent }), controlNoticeKind(params.action), { failed: true });
           else if (r.startedTurn || plan.steps.some((st) => TURN_STARTING_OPS.has(st.op))) startedTurn = true;
         } else if (plan.kind === 'park') {
           // Still not free for this one (an agent switch needs a fully idle
           // session): it simply stays in its slot for the next seam.
         } else if (plan.kind === 'error') {
           settle(current, kind);
-          postControlNotice(current, controlNotice(params, { error: plan.detail || plan.code, agent: current.agent }), controlNoticeKind(params.action));
+          postControlNotice(current, controlNotice(params, { error: plan.detail || plan.code, agent: current.agent }), controlNoticeKind(params.action), { failed: true });
         } else if (plan.kind === 'schedule') {
           current._autoResume = { at: plan.at, text: plan.text, kind: 'usage_limit', source: 'coordinator', ...(plan.carryOnId ? { carryOnId: plan.carryOnId } : {}) };
           settle(current, kind);
@@ -14362,7 +14391,7 @@ sessionControlHandlers = createSessionControlHandlers({
   // Same test as the consent tools: the spawn-time flag, or the journal's
   // current role holder.
   isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
-  notify: (convoId, text) => journalPublishNotice(convoId, text, noticeMeta('control', text)),
+  notify: (convoId, text, { failed = false } = {}) => journalPublishNotice(convoId, text, noticeMeta('control', text), { failed }),
   compactSelf: (d) => selfCompactHandler(d),
   log: console,
 });
@@ -14397,8 +14426,9 @@ agentSpawnHandlers = createAgentSpawnHandlers({
   // always exists (upserted at boot when JOURNAL_ENABLED), so the notice
   // lands somewhere the user can actually read it instead of being dropped
   // on the floor.
-  notifyParent: ({ session, convoId, text, requestId }) => {
-    if (convoId) journalPublishNotice(convoId, text, noticeMeta('spawn', text));
+  notifyParent: ({ session, convoId, text, requestId, outcome }) => {
+    // Every outcome but 'started' is one the user may need to act on: loud.
+    if (convoId) journalPublishNotice(convoId, text, noticeMeta('spawn', text), { failed: outcome !== 'started' });
     if (session) {
       // The turn names the spawn the journal decided; the 'spawn' bucket is
       // no real room, so with no request id there is no cause at all.
