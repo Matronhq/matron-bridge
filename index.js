@@ -295,7 +295,7 @@ import { quotedField, peerField, frameSafeBody, PEER_NAME_MAX } from './lib/peer
 import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
-import { beginInflightInput } from './lib/inflight-input.js';
+import { beginInflightInput, hasInflightInput } from './lib/inflight-input.js';
 import { createItemTurnRouter } from './lib/items-turn.js';
 import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-text.js';
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
@@ -11898,7 +11898,7 @@ function sessionsHoldingRestart() {
     const last = handoffIdleSince(s);
     const awaitingAnswer = !!(s.pendingInteractivePrompt || s.pendingUnclassifiedPrompt || s.waitingForAnswer);
     const queuedInput = (s.queuedMessages?.length > 0) || (s._resumeOutbox?.length > 0) || !!s._awaitingInputReady
-      || (s._inflightInputs > 0);
+      || hasInflightInput(s);
     // A quiet tool call can outlast the age cap without ending its turn.
     // Subagent tracking and queued input survive a failed ps read.
     const hold = s.busy

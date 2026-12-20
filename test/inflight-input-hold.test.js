@@ -23,12 +23,16 @@ const sessionWorkHold = new Function('workHold', 'liveWorkChildren', 'sessionChi
 `)(workHold, liveWorkChildren, () => null, []);
 
 function holders(session, unreadable = false) {
+  return holdersIn(new Map([['room', session]]), unreadable);
+}
+
+function holdersIn(sessions, unreadable = false) {
   const table = unreadable ? Object.assign([], { unreadable: true }) : [];
-  const make = new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', `
+  const make = new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', 'hasInflightInput', `
     ${functionSource('sessionsHoldingRestart')}
     return sessionsHoldingRestart();
   `);
-  return make(new Map([['room', session]]), () => table, handoffIdleSince, sessionWorkHold, workHold, () => {}, { now: () => now }).holders;
+  return make(sessions, () => table, handoffIdleSince, sessionWorkHold, workHold, () => {}, { now: () => now }, hasInflightInput).holders;
 }
 
 describe('in-flight input counter', () => {
@@ -95,5 +99,60 @@ describe('the input paths count themselves in flight', () => {
     expect(seenDuring).toBe(true);
     expect(hasInflightInput(session)).toBe(false);
     expect(holders(session)).toEqual([]);
+  });
+});
+
+describe('the hold survives a session replaced under the same room', () => {
+  const reasons = (sessions) => holdersIn(sessions).map((h) => h.reason);
+
+  it('an item input in flight still holds after its session is replaced', () => {
+    const old = { alive: true, busy: false, lastActivityAt: now, roomId: '!r:s' };
+    const finish = beginInflightInput(old);
+    const replacement = { alive: true, busy: false, lastActivityAt: now, roomId: '!r:s' };
+    expect(reasons(new Map([['!r:s', replacement]]))).toEqual(['input queued for delivery']);
+    finish();
+    expect(reasons(new Map([['!r:s', replacement]]))).toEqual([]);
+  });
+
+  it('counts per room and ignores other rooms', () => {
+    const a = { roomId: '!a:s' };
+    const b = { roomId: '!b:s' };
+    const finishA = beginInflightInput(a);
+    expect(hasInflightInput(b)).toBe(false);
+    const finishA2 = beginInflightInput({ roomId: '!a:s' });
+    finishA();
+    expect(hasInflightInput(a)).toBe(true);
+    finishA2();
+    expect(hasInflightInput(a)).toBe(false);
+  });
+
+  it('a media batch that adopts the replacement session holds until it finalises', async () => {
+    const mk = () => ({ alive: true, busy: false, lastActivityAt: now, claudeSessionId: 'c2', roomId: '!batch:s' });
+    const old = mk();
+    const replacement = mk();
+    const injected = [];
+    const route = createJournalMediaRouter({
+      isCanonicalSession: () => true,
+      beginInput: beginInflightInput,
+      fetchMedia: vi.fn(async () => ({ buffer: Buffer.from('x'), contentType: 'application/pdf' })),
+      buildSavedBlocks: (_s, { name }) => [{ type: 'text', text: `saved:${name}` }],
+      injectBlocks: (s, blocks) => { injected.push({ s, blocks }); return true; },
+      queueMedia: async () => {},
+      publishNotice: () => {},
+      log: { warn() {}, error() {} },
+    });
+    const frame = (index) => ({ type: 'file', blobRef: `b${index}`, contentType: 'application/pdf', name: `f${index}.pdf`, batch: { id: 'batch-1', total: 3, index } });
+    const live = new Map([['!batch:s', old]]);
+    await route(old, frame(1), {});
+    expect(reasons(live)).toEqual(['input queued for delivery']);
+    // The session is replaced; the next frame arrives on the new object.
+    live.set('!batch:s', replacement);
+    await route(replacement, frame(2), {});
+    expect(injected).toEqual([]);
+    expect(reasons(live)).toEqual(['input queued for delivery']);
+    await route(replacement, frame(3), {});
+    expect(injected.length).toBe(1);
+    expect(hasInflightInput(replacement)).toBe(false);
+    expect(reasons(live)).toEqual([]);
   });
 });
