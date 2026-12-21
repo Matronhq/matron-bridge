@@ -289,7 +289,7 @@ describe('transfer sender', () => {
     sender.start(startArgs(fx));
     await sender.idle();
     const text = onCreated.mock.calls[0][0].text;
-    expect(text).toMatch(/approval card is held for a few minutes so the Coordinator can answer it first/);
+    expect(text).toMatch(/held its approval card for a few minutes so the Coordinator could answer it first/);
     expect(text).not.toMatch(/could not be filed|did not confirm/);
   });
 
@@ -300,6 +300,23 @@ describe('transfer sender', () => {
     await sender.idle();
     const text = onCreated.mock.calls[0][0].text;
     expect(text).toMatch(/the journal says its approval card could not be filed/);
+  });
+
+  it('a "nocard" notice an older bridge saved is replayed as unconfirmed, not as not filed', async () => {
+    const fx = fixture();
+    const onCreated = vi.fn();
+    // The state an older bridge left: created, the notice still owed.
+    writeFileSync(fx.stateFile, JSON.stringify({ jobs: { j1: {
+      transferId: 'tr-1', absPath: fx.absPath, size: fx.size, mtimeMs: fx.mtimeMs, sha256: sha(fx.bytes), roomId: 'room-1', fromConvoId: 'convo-own',
+      sessionKey: '!s1', name: 'notes.txt', chunkBytes: 4, noticeKind: 'nocard', startedAt: 1, lastProgressAt: 1, stalls: 0,
+    } } }));
+    const resumed = createTransferSender({ client: fakeClient(), scan: cleanScan, stateFile: fx.stateFile, log: silent, onCreated, chunkBytes: 4 });
+    await resumed.resumeAll();
+    await resumed.idle();
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    const text = onCreated.mock.calls[0][0].text;
+    expect(text).toMatch(/did not confirm its approval card/);
+    expect(text).not.toMatch(/could not be filed/);
   });
 
   it('a journal blip during the create (the card call): no notice until a create answers, then no false "not filed"', async () => {
