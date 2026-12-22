@@ -55,8 +55,8 @@ describe.skipIf(!UNIX)('a passkey approval at a gate that predates passkeys', ()
   it('is refused as bad_statement with its webauthn member, and counted as forged', () => {
     const { g, refusals } = gate();
     expect(Object.keys(old.approval).sort()).toEqual(['signature', 'statement', 'webauthn']);
-    expect(g.check(old.approval, TAP)).toEqual({ ok: false, reason: old.expect_with_webauthn });
-    expect(old.expect_with_webauthn).toBe('bad_statement');
+    expect(g.check(old.approval, TAP)).toEqual({ ok: false, reason: old.expect_gate });
+    expect(old.expect_gate).toBe('bad_statement');
     expect(FORGED_REASONS).toContain('bad_statement');
     expect(refusals).toEqual(['bad_statement']);
   });
@@ -64,8 +64,8 @@ describe.skipIf(!UNIX)('a passkey approval at a gate that predates passkeys', ()
   it('is refused as signature without it, and counted as forged', () => {
     const { g, refusals } = gate();
     const { statement, signature } = old.approval;
-    expect(g.check({ statement, signature }, TAP)).toEqual({ ok: false, reason: old.expect_without_webauthn });
-    expect(old.expect_without_webauthn).toBe('signature');
+    expect(g.check({ statement, signature }, TAP)).toEqual({ ok: false, reason: old.expect_verifier });
+    expect(old.expect_verifier).toBe('signature');
     expect(FORGED_REASONS).toContain('signature');
     expect(refusals).toEqual(['signature']);
   });
@@ -96,7 +96,6 @@ describe('the vendored verifier', () => {
       expect: { journal: 'journal.example', user: 'alice', type: 'item_tap', subject: { box: 'box-a' }, item_num: 7, action: 'Approve', reply_to: null },
       now: SIGNED_AT + 1000, maxAgeMs: 60000,
     });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toBe('signature');
+    expect(r).toEqual({ ok: false, reason: old.expect_verifier });
   });
 });
