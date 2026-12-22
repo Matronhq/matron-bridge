@@ -794,7 +794,7 @@ A user can also confirm a step-up tap in a browser, with a passkey. A box with p
                   "allow": ["item_tap"], "allow_synced": false } ] }
 ```
 
-- `rp_id` and `origin` are the host and the exact address of the web app the passkey was made on. Write them yourself; do not copy them from the journal. An entry without both (or without its key) is ignored, as if the passkey were not pinned.
+- `rp_id` is the host of the web app the passkey was made on, and `origin` its web origin: scheme, host and a port only when it is not the default, with no path and no trailing slash (`https://chat.example`, not `https://chat.example/app` or `https://chat.example/`). Write them yourself; do not copy them from the journal. An entry without its key, its `rp_id` or an exact `origin` is ignored, as if the passkey were not pinned, and the bridge says so in its log when it starts.
 - `allow` must list `item_tap`. A passkey confirms taps on tracker items and nothing else: it never starts a session, joins a chat, takes a file, unlocks a locked box, clears a lockdown or shows a secret, whatever the file says.
 - `allow_synced` is false unless you set it to `true`: a passkey that is, or can be, backed up to a cloud account (iCloud Keychain, Google Password Manager) is then refused with `synced_not_allowed`.
 - Never put a passkey in `keys`. A bridge that predates passkeys reads only `keys` and would count every tap by that passkey as forged.

@@ -107,13 +107,23 @@ describe.skipIf(!UNIX)('a pinned passkey at the gate', () => {
 
   it('a pin without rp_id or origin is not a pin: an honest tap is unknown_key, never counted as forged, and the box does not announce passkeys', () => {
     const a = pk.assertions.item_tap;
-    for (const extra of [{ rp_id: undefined }, { origin: '' }, { rp_id: 5 }, { public_key: undefined }]) {
+    for (const extra of [{ rp_id: undefined }, { origin: '' }, { rp_id: 5 }, { public_key: undefined }, { origin: 'https://chat.example/' }, { origin: 'https://chat.example/app' }, { origin: 'chat.example' }, { origin: 'https://chat.example:443' }]) {
       const { gate, refusals } = passkeyGate(pk.keys.device_bound, extra);
       expect(gate.check(approvalOf(a), { ...expectOf(a), passkey: true })).toEqual({ ok: false, reason: 'unknown_key' });
       expect(refusals.filter((r) => FORGED_REASONS.includes(r))).toEqual([]);
       expect(gate.passkeyCount()).toBe(0);
       expect(approvalKindsReport(gate)).toEqual({});
     }
+  });
+
+  it('says at start how many passkey entries it ignored', () => {
+    const t = tempKeys({ keys: [], passkeys: [pin(pk.keys.device_bound), pin(pk.keys.device_bound, { origin: 'https://chat.example/app' }), null] });
+    temps.push(t);
+    const warnings = [];
+    const gate = createApprovalGate({ keysFile: t.keysFile, uid: t.uid, journalHost: 'journal.example', user: 'alice', log: { warn: (m) => warnings.push(m), log() {} } });
+    expect(gate.passkeyCount()).toBe(1);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/2 passkey entries .* ignored/);
   });
 
   it('refuses a keys file whose "passkeys" is not an array', () => {
