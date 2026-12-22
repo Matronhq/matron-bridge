@@ -1,13 +1,14 @@
-// Why a passkey approval must never reach this verifier.
+// Why a passkey approval must never reach a verifier that was not asked to
+// check passkeys.
 //
 // A browser passkey signs other bytes than an app's key does, and its
-// approval carries a third member (`webauthn`). This bridge's gate and its
-// vendored verifier know neither, so they read an honest passkey tap as
-// forged, and three forged approvals shut the box's gate. The journal
-// therefore never hands a passkey approval to a box that has not announced
-// that it can check one. These tests pin the behaviour that rule rests on:
-// if the gate ever stops refusing these, the rule and this file are due a
-// second look together.
+// approval carries a third member (`webauthn`). A gate call that does not
+// pass `passkey: true` (every caller but a tap on a tracker item), and the
+// vendored verifier without `passkeys: true`, read an honest passkey tap as
+// forged, exactly as a bridge that predates passkeys does, and three forged
+// approvals shut the box's gate. The journal therefore never hands a
+// passkey approval to a box that has not announced that it can check one.
+// These tests pin the behaviour that rule rests on.
 import { describe, it, expect, afterEach } from 'vitest';
 import crypto from 'node:crypto';
 import path from 'node:path';
