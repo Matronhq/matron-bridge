@@ -105,6 +105,17 @@ describe.skipIf(!UNIX)('a pinned passkey at the gate', () => {
     expect(r).toMatchObject({ ok: true, kind: 'enclave' });
   });
 
+  it('a pin without rp_id or origin is not a pin: an honest tap is unknown_key, never counted as forged, and the box does not announce passkeys', () => {
+    const a = pk.assertions.item_tap;
+    for (const extra of [{ rp_id: undefined }, { origin: '' }, { rp_id: 5 }, { public_key: undefined }]) {
+      const { gate, refusals } = passkeyGate(pk.keys.device_bound, extra);
+      expect(gate.check(approvalOf(a), { ...expectOf(a), passkey: true })).toEqual({ ok: false, reason: 'unknown_key' });
+      expect(refusals.filter((r) => FORGED_REASONS.includes(r))).toEqual([]);
+      expect(gate.passkeyCount()).toBe(0);
+      expect(approvalKindsReport(gate)).toEqual({});
+    }
+  });
+
   it('refuses a keys file whose "passkeys" is not an array', () => {
     const t = tempKeys({ keys: [], passkeys: {} });
     temps.push(t);
