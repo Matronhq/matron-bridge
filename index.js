@@ -16014,7 +16014,9 @@ function scheduleEffortFlowReturn(session, delayMs, attempt = 0) {
       return;
     }
     const sendReply = current.sendCallback || (() => {});
-    const applied = trackedEffort(current) === level;
+    // A committed write, not a launch default that happens to match: the
+    // implied Opus default on a replacement process proves nothing.
+    const applied = chosenEffort(current) === level;
     const switched = applyModeSwitch(roomId, current, false, {
       sendReply,
       announcement: applied

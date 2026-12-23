@@ -95,4 +95,7 @@ describe('index.js spawn wiring', () => {
     expect(src).toContain('implied: printEffortImplied,');
     expect(src).toContain('implied: ivEffortImplied,');
   });
+  it('an /effort-from-print return only reports a committed write as applied', () => {
+    expect(src).toContain('const applied = chosenEffort(current) === level;');
+  });
 });
