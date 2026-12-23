@@ -50,6 +50,8 @@ describe('keys and picker options', () => {
     const inherited = { PATH: '/bin', ABLITERATION_API_KEY: 'ak-inherited', ABLITERATION_API_KEY_FILE: '/keys/abl' };
     expect(withCodexProviderKeys(inherited, { coordinator: true, baseEnv: env })).toEqual({ PATH: '/bin', DEEPINFRA_API_KEY: 'sk-test' });
     expect(inherited.ABLITERATION_API_KEY).toBe('ak-inherited'); // the caller's object is not changed
+    // The exec transport cannot select the provider, so it gets no key either.
+    expect(withCodexProviderKeys(inherited, { appServer: false, baseEnv: env })).toEqual({ PATH: '/bin', DEEPINFRA_API_KEY: 'sk-test' });
     const values = codexProviderModelOptions(env, { coordinator: true }).map(o => o.value);
     expect(values).toContain('deepseek-ai/DeepSeek-V4.1-Flash');
     expect(values).not.toContain('arlen-1');

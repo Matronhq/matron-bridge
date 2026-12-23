@@ -3930,7 +3930,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
       appServer: CODEX_APP_SERVER,
       journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE,
       apiHeaderFile: apiHeaderFileFor(roomId),
-    }), { coordinator: options.coordinator === true }),
+    }), { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER }),
     coordinator: options.coordinator === true,
     config: codexMcp.config,
   });
