@@ -685,12 +685,29 @@ describe('start', () => {
       expect(warns.some((w) => /mission #61/.test(w) && /closed/.test(w))).toBe(true);
     });
 
+    it.each([{}, { mission: { id: 'ms_65', num: 65 } }, { mission: { num: 64 } }])(
+      'stops without opening on unconfirmed managed join %j', async (body) => {
+        const joinMission = vi.fn(async () => ({ status: 200, body }));
+        const { handler, responses, session, injected, stopped } = spawnHarness({
+          joinMission, joinRetryDelayMs: 2, joinDeadlineMs: 30, log: silentLog,
+        });
+        handler({ ...REQ('start_managed', { workdir: '~', prompt: 'Work', mission_num: 64, spawn_id: 'sp1' }), from_device_id: 0 });
+        await vi.waitFor(() => expect(responses).toHaveLength(1));
+        expect(injected).toEqual([]);
+        expect(stopped).toEqual([session]);
+        expect(responses[0].error.code).toBe('managed_reservation_unconfirmed');
+        for (const call of joinMission.mock.calls) expect(call).toEqual([session, 64, { spawnId: 'sp1' }]);
+      },
+    );
+
+    const confirmedJoin = (num) => ({ status: 200, body: { mission: { id: `ms_${num}`, num } } });
+
     it('managed start retries the same reservation while its conversation is being seeded', async () => {
       const joinMission = vi.fn()
         .mockResolvedValueOnce({ status: 404 })
         .mockResolvedValueOnce({ status: 404 })
-        .mockResolvedValueOnce({ status: 404 })
-        .mockResolvedValue({ status: 200 });
+        .mockResolvedValueOnce({ status: 200, body: {} })
+        .mockResolvedValue(confirmedJoin(64));
       const { handler, responses, session, injected } = spawnHarness({ joinMission, joinRetryDelayMs: 1 });
       handler({
         ...REQ('start_managed', { workdir: '~', prompt: 'do the thing', mission_num: 64, spawn_id: 'spawn-1' }),
@@ -739,7 +756,7 @@ describe('start', () => {
       expect(joinMission).toHaveBeenCalledWith(session, 61, { spawnId: 'approved-ask' });
       expect(responses).toEqual([]);
       expect(injected).toEqual([]);
-      confirm({ status: 200 });
+      confirm(confirmedJoin(61));
       await vi.waitFor(() => expect(responses).toHaveLength(1));
       expect(responses[0].result).toEqual({ convo_id: 'convo-9' });
       expect(injected).toHaveLength(1);
@@ -749,7 +766,7 @@ describe('start', () => {
       let locked = false;
       const joinMission = vi.fn(async () => {
         locked = true;
-        return { status: 200, body: {} };
+        return confirmedJoin(61);
       });
       const { handler, responses, injected, stopped, session } = spawnHarness({
         accountLocked: () => locked, joinMission,
@@ -775,7 +792,7 @@ describe('start', () => {
 
     it('managed starts use the ordinary default agent model and effort fallback', async () => {
       const startSession = vi.fn(() => ({ roomId: 'sess-key', journalConvoId: 'convo-9' }));
-      const joinMission = vi.fn(async () => ({ status: 200, body: {} }));
+      const joinMission = vi.fn(async () => (confirmedJoin(61)));
       const { handler, responses, injected } = spawnHarness({
         defaultAgent: 'codex', codexAvailable: () => true, startSession, joinMission,
       });
@@ -790,7 +807,7 @@ describe('start', () => {
 
     it('starts a managed worker with supported model and effort', async () => {
       const startSession = vi.fn(() => ({ roomId: 'sess-key', journalConvoId: 'convo-9' }));
-      const joinMission = vi.fn(async () => ({ status: 200, body: {} }));
+      const joinMission = vi.fn(async () => (confirmedJoin(61)));
       const { handler, responses, injected } = spawnHarness({
         defaultAgent: 'codex', codexAvailable: () => true, startSession, joinMission,
       });
@@ -904,7 +921,7 @@ describe('start', () => {
       let leaving = false;
       const joinMission = vi.fn(async () => {
         leaving = true;
-        return { status: 200, body: {} };
+        return confirmedJoin(61);
       });
       const { handler, responses, injected, stopped, session } = spawnHarness({
         isShuttingDown: () => leaving, joinMission,

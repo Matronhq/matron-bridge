@@ -18,6 +18,7 @@ describe('projects-format', () => {
         approval: 'pending', merge_owner_convo_id: 'box-b-convo',
       } },
       { num: 62, state: 'ready', attempt: 1 },
+      { num: 65, state: 'ready', attempt: 2, reason: 'bad_workdir' },
       { num: 63, state: 'blocked', blockers: [
         { gate: 'pr_merged', mission_num: 61 },
         { gate: 'task_done', mission_num: 61, check_num: 83 },
@@ -28,6 +29,7 @@ describe('projects-format', () => {
     expect(text).toContain('Mission #61 assigned (worker box-a-convo is waiting)');
     expect(text).toContain('Assigned merge owner conversation: box-b-convo.');
     expect(text).toContain('Mission #62 ready (dispatch_attempt 1)');
+    expect(text).toContain('Mission #65 ready (dispatch_attempt 2, bad_workdir');
     expect(text).toContain('Waiting for the verified PR merge on mission #61.');
     expect(text).toContain('Waiting for task #83 on mission #61 to be done.');
     expect(text).toContain('Mission #64 stopped (dispatch_attempt 1, spawn request-1, denied)');
