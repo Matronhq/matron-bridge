@@ -42,13 +42,18 @@ async function stop(child) {
   await exited;
 }
 
-async function exerciseLaunchGrant({ call, api, send, frame, rows, readDb, answer, journalOp, restartFixture, coordinator, deviceId, workdir }) {
-  const source = 'Prepare the worker launch grant fixture.';
+async function exerciseProjectConsent({ call, api, send, frame, rows, readDb, answer, journalOp, restartFixture, mcp, releaseTurn, coordinator, deviceId, workdir }) {
+  const source = 'Prepare the verified project consent fixture.';
+  const setAuto = async (enabled) => expect((await api('/settings', {
+    method: 'PUT', body: { auto_approve_coordinator_spawns: enabled },
+  })).status).toBe(200);
+  await setAuto(true);
   send({ op: 'send', convo_id: coordinator, type: 'text', payload: { body: source } });
-  const sourceSeq = (await frame((f) => f.type === 'text' && f.payload?.body === source, 'grant fixture source')).seq;
+  const sourceSeq = (await frame((f) => f.type === 'text' && f.payload?.body === source, 'verified consent fixture source')).seq;
+  const sourceTurn = await until(() => rows().find((row) => row.convoId === coordinator && row.text.includes(source)), 'active source turn');
+  call = await mcp(sourceTurn);
   const intake = await call('project_intake', {
-    source_seq: sourceSeq,
-    project: { title: 'Launch grant fixture' },
+    project: { title: 'Verified project consent fixture' },
     outcomes: [
       { key: 'first', title: 'Prepare worker inputs', checks: [
         { key: 'next', title: 'Release the next worker' },
@@ -56,33 +61,27 @@ async function exerciseLaunchGrant({ call, api, send, frame, rows, readDb, answe
         { key: 'manual', title: 'Release the manual worker' },
       ] },
       { key: 'next', title: 'Use prepared inputs', depends_on: [{ outcome: 'first', gate: 'task_done', check: 'next' }] },
-      { key: 'race', title: 'Check the revocation race', depends_on: [{ outcome: 'first', gate: 'task_done', check: 'race' }] },
-      { key: 'manual', title: 'Run after revoke', depends_on: [{ outcome: 'first', gate: 'task_done', check: 'manual' }] },
+      { key: 'race', title: 'Check the policy race', depends_on: [{ outcome: 'first', gate: 'task_done', check: 'race' }] },
+      { key: 'manual', title: 'Run with opt-in disabled', depends_on: [{ outcome: 'first', gate: 'task_done', check: 'manual' }] },
     ],
   });
   const num = Number(/project #(\d+)/.exec(intake)?.[1]);
   expect(num, intake).toBeGreaterThan(0);
   const missionNum = (key) => Number(new RegExp(`${key}: mission #(\\d+)`).exec(intake)?.[1]);
-  const task = (key) => `Run grant fixture ${key}.  Keep the exact two spaces.\nMake a note.`;
-  const keys = ['first', 'next', 'race', 'manual'];
-  const args = { num, op: 'propose_launches', launches: keys.map((key) => ({
-    mission: missionNum(key), target_device_id: deviceId, workdir, task: task(key), agent: 'codex',
-  })) };
-  expect(await call('project_continuation', args)).toContain('Saved the worker launch proposals');
+  const task = (key) => `Run verified consent fixture ${key}.`;
   const get = async () => (await api(`/projects/${num}`)).json;
   const state = async (key) => (await get()).continuation.missions.find((row) => row.num === missionNum(key)).state;
-  const detail = await call('project_get', { num });
-  const proposed = detail.split('\n').filter((line) => line.startsWith('- {')).map((line) => JSON.parse(line.slice(2)));
-  const dispatch = (key) => call('agent_session_start', { ...proposed.find((row) => row.mission === missionNum(key)), dispatch_attempt: 1 });
+  const dispatch = (key) => call('agent_session_start', {
+    mission: missionNum(key), device_id: deviceId, task: task(key), workdir, agent: 'codex', dispatch_attempt: 1,
+  });
   const release = async (key) => {
     const check = Number(new RegExp(`${key} #(\\d+)`).exec(intake)?.[1]);
     expect(check).toBeGreaterThan(0);
     expect((await api(`/items/${check}/close`, { method: 'POST', body: { resolution: 'done' } })).status).toBe(200);
   };
-  const attempts = (key) => readDb('SELECT id,state,child_convo_id FROM agent_spawn_requests WHERE mission_num=?', missionNum(key));
-  const eventsFor = (id, type) => readDb("SELECT payload FROM events WHERE type=? AND json_extract(payload,'$.request_id')=?", type, id)
-    .map(({ payload }) => JSON.parse(payload));
+  const attempts = (key) => readDb('SELECT id,state,child_convo_id,causes,answered_by FROM agent_spawn_requests WHERE mission_num=?', missionNum(key));
   const workerTurns = (key) => rows().filter((row) => row.convoId !== coordinator && row.text.includes(task(key)));
+  const audit = (key) => readDb('SELECT kind,cause_kind,cause_ref FROM consent_decisions WHERE ask_id=?', attempts(key)[0].id);
   const waitForWorker = async (key) => {
     const row = await until(() => attempts(key).find((attempt) => attempt.state === 'started'), `${key} start receipt`);
     await until(() => workerTurns(key).length, `${key} worker turn`);
@@ -91,79 +90,60 @@ async function exerciseLaunchGrant({ call, api, send, frame, rows, readDb, answe
     return row;
   };
 
-  expect(proposed).toHaveLength(4);
+  const sourceRef = `${coordinator}:${sourceSeq}`;
+  expect(readDb('SELECT source_seq FROM project_sources WHERE project_id=?', (await get()).project.id)).toEqual([{ source_seq: sourceSeq }]);
   expect(await state('next')).toBe('blocked');
   expect(await dispatch('next')).toMatch(/failed/);
   expect(attempts('next')).toEqual([]);
-  expect(await dispatch('first')).toContain('awaiting_user');
-  const parked = attempts('first')[0];
-  expect(workerTurns('first')).toEqual([]);
-
-  const before = await get();
-  const writeGrant = (body) => api(`/projects/${before.project.id}/launch-approval`, { method: 'POST', body });
-  const create = await writeGrant({
-    op: 'create', version: before.launch_approval.version, idempotency_key: 'fixture-grant',
-    entries: before.launch_approval.proposals.map(({ mission_id, target_device_id, revision }) => ({ mission_id, target_device_id, revision })),
-  });
-  expect(create.status, JSON.stringify(create.json)).toBeLessThan(300);
-  expect((await waitForWorker('first')).id).toBe(parked.id);
-  const grant = (await get()).launch_approval.grant;
-  expect(grant.entries).toHaveLength(4);
-  expect(workerTurns('next')).toEqual([]);
-
-  call = await restartFixture();
-  expect((await get()).launch_approval.grant.id).toBe(grant.id);
+  expect(await dispatch('first')).toMatch(/Recorded spawn request/);
+  const first = await waitForWorker('first');
+  expect(JSON.parse(first.causes)).toEqual([expect.objectContaining({ kind: 'user_message', ref: sourceRef })]);
+  expect(first.answered_by).toBe('coordinator');
+  expect(audit('first')).toEqual([{ kind: 'spawn', cause_kind: 'user', cause_ref: sourceRef }]);
   expect(await dispatch('first')).toMatch(/Existing spawn request/);
   await waitForWorker('first');
 
   await release('next');
+  await release('race');
+  await release('manual');
+  const generation = (await get()).continuation.generation;
+  expect(await call('project_continuation', { num, op: 'ack', generation, capacity_wait: true })).toMatch(/capacity/i);
+  expect((await get()).continuation.ack_generation).toBeLessThan(generation);
+  await releaseTurn(sourceTurn);
+  call = await restartFixture();
   expect(await state('next')).toBe('ready');
   expect(await dispatch('next')).toMatch(/Recorded spawn request/);
   const next = await waitForWorker('next');
-  expect(eventsFor(next.id, 'permission_request')).toEqual([]);
+  expect(JSON.parse(next.causes)).toEqual([expect.objectContaining({ kind: 'alert', ref: 'project_continuation' })]);
+  expect(audit('next')).toEqual([{ kind: 'spawn', cause_kind: 'user', cause_ref: sourceRef }]);
   expect(await dispatch('next')).toMatch(/Existing spawn request/);
+  await waitForWorker('next');
 
-  await release('race');
   await journalOp('hold-next-managed-join');
   expect(await dispatch('race')).toMatch(/Recorded spawn request/);
   await until(() => journalOp('has-held-managed-join'), 'automatic join reaches the reservation endpoint');
-  const racing = attempts('race')[0];
-  expect(racing.state).toBe('approved');
-  expect(racing.child_convo_id).toBeNull();
+  expect(attempts('race')[0].state).toBe('approved');
   expect(workerTurns('race')).toEqual([]);
-  const current = (await get()).launch_approval;
-  const revoked = await writeGrant({ op: 'revoke', version: current.version, grant_id: grant.id });
-  expect(revoked.status, JSON.stringify(revoked.json)).toBeLessThan(300);
-  expect(attempts('race')).toEqual([{ ...racing, state: 'awaiting_user' }]);
-  expect((await answer(racing.id)).status).toBe(200);
+  await setAuto(false);
   expect(await journalOp('release-managed-join')).toBe(409);
-  const race = await waitForWorker('race');
-  expect(race.id).toBe(racing.id);
-  expect(eventsFor(racing.id, 'spawn_outcome')).toEqual([
-    expect.objectContaining({ outcome: 'started', child_convo_id: race.child_convo_id }),
-  ]);
-  expect(eventsFor(racing.id, 'permission_request')).toHaveLength(1);
-  expect((await answer(racing.id)).status).toBe(409);
+  await until(() => attempts('race')[0].state === 'failed', 'reservation refused');
+  expect(workerTurns('race')).toEqual([]);
+  expect(attempts('race')).toHaveLength(1);
+  expect(audit('race')).toEqual([{ kind: 'spawn', cause_kind: 'user', cause_ref: sourceRef }]);
 
-  await release('manual');
   expect(await dispatch('manual')).toContain('awaiting_user');
-  const card = await frame((f) => f.type === 'permission_request' && f.payload?.mission_num === missionNum('manual'), 'ordinary card after revoke');
+  const card = await frame((f) => f.type === 'permission_request' && f.payload?.mission_num === missionNum('manual'), 'ordinary card with opt-in disabled');
   expect(workerTurns('manual')).toEqual([]);
+  await setAuto(true);
+  expect(await dispatch('manual')).toMatch(/Existing spawn request/);
+  expect(attempts('manual')[0].state).toBe('awaiting_user');
   expect((await answer(card.payload.request_id)).status).toBe(200);
   await waitForWorker('manual');
-
-  const after = (await get()).launch_approval;
-  expect(after.grant).toBeNull();
-  for (const key of ['first', 'next']) {
-    expect(after.launches).toContainEqual(expect.objectContaining({ spawn_id: attempts(key)[0].id, grant_id: grant.id, state: 'started' }));
-  }
-  expect(after.launches).not.toContainEqual(expect.objectContaining({ spawn_id: racing.id, state: 'started' }));
-  expect(after.launches).not.toContainEqual(expect.objectContaining({ spawn_id: card.payload.request_id }));
-  expect(workerTurns('race')).toHaveLength(1);
+  expect(audit('manual')).toEqual([]);
 }
 
 it.skipIf(!journal || !existsSync(path.join(journal, 'src/project-continuation.js')))(
-  'runs managed workers through merge, manual consent, grants, revocation and restart across the real Bridge and Journal',
+  'runs managed workers through merge, manual consent, verified project causes, policy races and restart across the real Bridge and Journal',
   async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'matron-project-test-'));
     const dbPath = path.join(root, 'test.sqlite');
@@ -180,7 +160,7 @@ it.skipIf(!journal || !existsSync(path.join(journal, 'src/project-continuation.j
       PATH: bin + path.delimiter + process.env.PATH, HOME: home,
       XDG_CONFIG_HOME: path.join(root, 'config'), XDG_STATE_HOME: path.join(root, 'state'),
       MATRON_TEST_NODE: process.execPath, MATRON_TEST_CODEX: path.join(fixtures, 'codex.mjs'),
-      MATRON_FIXTURE_TURNS: trace, SESSION_IDLE_TIMEOUT_MS: '0',
+      MATRON_FIXTURE_TURNS: trace, MATRON_FIXTURE_HOLD: path.join(root, 'hold'), SESSION_IDLE_TIMEOUT_MS: '0',
       JOURNAL_CURSOR_FILE: path.join(root, 'cursor'), MATRON_DEFAULT_AGENT: 'codex',
       DEFAULT_WORKDIR: home,
     };
@@ -409,7 +389,13 @@ it.skipIf(!journal || !existsSync(path.join(journal, 'src/project-continuation.j
         return current.generation === current.ack_generation;
       }, 'latest generation acknowledged');
       expect(await call('project_continuation_pending')).toContain('No projects');
+      const releaseTurn = async (turn) => {
+        const marker = path.join(root, `release-${turn.turnId}`);
+        writeFileSync(marker, "");
+        await until(() => existsSync(`${marker}.completed`), 'fixture source turn completion');
+      };
       const restartFixture = async () => {
+        writeFileSync(env.MATRON_FIXTURE_HOLD, "");
         const traceOffset = rows().length;
         phone.terminate();
         await stop(journalProcess);
@@ -417,11 +403,13 @@ it.skipIf(!journal || !existsSync(path.join(journal, 'src/project-continuation.j
         await bootJournal(true);
         await bootBridge(agent.token);
         await connectPhone(0);
-        const turn = await until(() => rows().slice(traceOffset).find((row) => row.role === 'coordinator'
-          && row.text.startsWith('[alert from Projects,') && row.text.includes('Continue project work')), 'Coordinator continuation after grant restart');
+        const turn = await until(() => rows().slice(traceOffset).find((row) => row.convoId === coordinator
+          && row.text.startsWith('[alert from Projects,') && row.text.includes('Continue project work')), 'Coordinator continuation after verified intake restart').catch((err) => {
+          throw new Error(`${err.message}: ${JSON.stringify(rows().slice(traceOffset).map(({ text, role, convoId }) => ({ text, role, convoId })))}; pending: ${JSON.stringify(readDb('SELECT * FROM project_continuation'))}`);
+        });
         return mcp(turn);
       };
-      await exerciseLaunchGrant({ call, api, send, frame, rows, readDb, answer, journalOp, restartFixture, coordinator, deviceId: agent.deviceId, workdir: home });
+      await exerciseProjectConsent({ call, api, send, frame, rows, readDb, answer, journalOp, restartFixture, mcp, releaseTurn, coordinator, deviceId: agent.deviceId, workdir: home });
     } finally {
       phone?.terminate();
       await Promise.all(tools.map((client) => client.close()));
@@ -429,5 +417,5 @@ it.skipIf(!journal || !existsSync(path.join(journal, 'src/project-continuation.j
       rmSync(root, { recursive: true, force: true });
     }
   },
-  60000,
+  120000,
 );

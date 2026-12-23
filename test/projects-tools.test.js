@@ -41,10 +41,15 @@ describe('projects handlers', () => {
     session.currentTurn.causes.pop();
     expect((await h.intake(intake)).status).toBe(201);
     expect(client.intake).toHaveBeenLastCalledWith({
-      convo_id: 'c1', source_seq: 12, project: intake.project, outcomes: intake.outcomes,
+      convo_id: 'c1', source_seq: 12, causes: session.currentTurn.causes, project: intake.project, outcomes: intake.outcomes,
     });
-    expect((await h.intake({ ...intake, source_seq: 7 })).status).toBe(201);
-    expect(client.intake).toHaveBeenLastCalledWith(expect.objectContaining({ source_seq: 7 }));
+    const forged = { ...intake, source_seq: 7, causes: [{ kind: 'user_message', ref: 'c1:7' }] };
+    expect((await h.intake(forged)).status).toBe(201);
+    expect(client.intake).toHaveBeenLastCalledWith(expect.objectContaining({ source_seq: 7, causes: session.currentTurn.causes }));
+    session.lastTurnCauses = forged.causes;
+    session.currentTurn = null;
+    expect((await h.intake(forged)).status).toBe(201);
+    expect(client.intake.mock.lastCall[0]).not.toHaveProperty('causes');
   });
 
   it('gates scheduling to the Coordinator and uses the worker’s own identity for merge evidence', async () => {
@@ -66,30 +71,6 @@ describe('projects handlers', () => {
     expect(client.continuationPending).toHaveBeenLastCalledWith('c1');
     await h.continuation({ ...action, op: 'ack', generation: 5, capacity_wait: true });
     expect(client.continuation).toHaveBeenLastCalledWith(70, { convo_id: 'c1', op: 'ack', generation: 5, capacity_wait: true });
-  });
-
-  it('lets only the current Coordinator propose and read exact worker scopes', async () => {
-    const { h, client, session } = fixture({
-      continuation: vi.fn(async () => ({ status: 200, data: { proposals: [] } })),
-    });
-    const launch = { mission: 61, target_device_id: 3, workdir: '/sample/folder',
-      task: 'Preserve the two spaces.  Now run tests.\nReport the result.', agent: 'claude', model: ' Sonnet ', effort: 'high' };
-    const action = { roomId: '!r:s', convo_id: 'other', num: 70, op: 'propose_launches', launches: [launch] };
-    expect((await h.continuation(action)).status).toBe(403);
-    expect(client.continuation).not.toHaveBeenCalled();
-    await h.get(action);
-    expect(client.get).toHaveBeenLastCalledWith(70);
-    session.coordinator = true;
-    await h.get(action);
-    expect(client.get).toHaveBeenLastCalledWith(70, { convo_id: 'c1' });
-    expect((await h.continuation({ ...action, launches: [{ ...launch, agent: 'codex' }] })).status).toBe(400);
-    expect(client.continuation).not.toHaveBeenCalled();
-    expect((await h.continuation(action)).status).toBe(200);
-    expect(client.continuation).toHaveBeenLastCalledWith(70, {
-      convo_id: 'c1', op: 'propose_launches', launches: [{ ...launch, model: 'sonnet' }],
-    });
-    client.continuation.mockResolvedValueOnce({ status: 400, data: { error: 'invalid_operation' } });
-    expect((await h.continuation(action)).body.error).toContain('dispatch_attempt');
   });
 
   it('session guards: 400 no roomId, 404 unknown session, 409 no convo yet', async () => {

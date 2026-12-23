@@ -358,7 +358,7 @@ describe('createItemTurnRouter', () => {
     expect(steerText).toHaveBeenCalledTimes(1);
     expect(deps.queueText).toHaveBeenCalledWith(session, expect.objectContaining({
       text: expect.stringContaining('alice replied'), preview: '📌 #12 Which auth library?',
-      source: { item_id: base.item_id, comment_id: 'ic' }, cause: null,
+      source: { item_id: base.item_id, comment_id: 'ic' }, cause: null, noSteer: false,
     }));
     expect(deps.injectBlocks).not.toHaveBeenCalled();
     expect(deps.publishNotice).not.toHaveBeenCalled();
@@ -373,6 +373,7 @@ describe('createItemTurnRouter', () => {
     await route({ busy: true, journalConvoId: 'c1' }, { payload }, { username: 'alice' });
     expect(steerText).not.toHaveBeenCalled();
     expect(deps.queueText).toHaveBeenCalledTimes(1);
+    expect(deps.queueText.mock.calls[0][1].noSteer).toBe(true);
     expect(deps.injectBlocks).not.toHaveBeenCalled();
   });
 
@@ -390,6 +391,8 @@ describe('createItemTurnRouter', () => {
     expect(deps.queueText).toHaveBeenCalledWith(session, expect.objectContaining({
       text: expect.stringContaining('use this'),
       source: { item_id: base.item_id, comment_id: 'ic' },
+      // Marked so the queue never steers it later either.
+      noSteer: true,
     }));
     expect(deps.injectBlocks).not.toHaveBeenCalled();
     expect(deps.publishNotice).not.toHaveBeenCalled();

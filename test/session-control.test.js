@@ -213,7 +213,7 @@ describe('alert (journal-originated)', () => {
     expect(other.slot.kind).toBe('alert');
     expect(mergeParkedSlot(plan.slot, plan.slot)).toEqual(plan.slot);
     expect(planSessionControl({ params: control, session: idle() })).toEqual({
-      kind: 'apply', steps: [{ op: 'carry_on', text: `[alert from Projects, relayed by the journal] ${message}`, cause: C('alert') }],
+      kind: 'apply', steps: [{ op: 'carry_on', text: `[alert from Projects, relayed by the journal] ${message}`, cause: C('alert', 'project_continuation') }],
     });
     expect(authorizeControl({ params: control, fromDeviceId: 7, coordinatorConvoId: 'coord' })).toMatchObject({ code: 'forbidden' });
   });

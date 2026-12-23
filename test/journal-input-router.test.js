@@ -1141,7 +1141,7 @@ describe('index.js journal input consumer — auto-resume wiring (source inspect
     const sStart = src.indexOf('function resumeSleepingSession(');
     expect(sStart).toBeGreaterThan(-1);
     const shared = src.slice(sStart, src.indexOf('\nfunction ', sStart + 1));
-    expect(shared).toMatch(/if \(noticeConvoId\) journalPublishNotice\(noticeConvoId, noticeText\);/);
+    expect(shared).toMatch(/if \(noticeConvoId\) \{[\s\S]*?journalPublishNotice\(noticeConvoId, noticeText, notice, options\);\s*\}/);
     expect(shared).toMatch(/resumePersistedSession\(roomId, prev, \{ skipJournalMirror: !!noticeConvoId \}\)/);
 
     const start = src.indexOf('function journalResumeConvo(');
@@ -1163,7 +1163,7 @@ describe('index.js journal input consumer — auto-resume wiring (source inspect
     expect(hEnd).toBeGreaterThan(hStart);
     const hBody = src.slice(hStart, hEnd);
     expect(hBody).toMatch(/skipJournalMirror = false/);
-    expect(hBody).toMatch(/sendToRoom\(roomId, `\$\{verb\} [^`]*`, \{ skipJournalMirror \}\)/);
+    expect(hBody).toMatch(/sendToRoom\(roomId, text, \{ skipJournalMirror, \.\.\.noticeOptions\('resume', text, \{ resumeEvent: 'resuming' \}\) \}\)/);
   });
 
   it('resumes the active provider with its provider-specific native session ID', () => {

@@ -31,8 +31,8 @@ describe('integration wiring in index.js', () => {
     expect(onItem.indexOf('const integrationText')).toBeLessThan(onItem.indexOf('planItems.consumedReply('));
   });
 
-  it('the hello declares integration_framing', () => {
+  it('the hello declares integration_framing and managed starts', () => {
     const hello = block('helloExtras: () =>', '\n');
-    expect(hello).toContain('features: [INTEGRATION_FEATURE]');
+    expect(hello).toContain('features: [INTEGRATION_FEATURE, MANAGED_START_FEATURE]');
   });
 });

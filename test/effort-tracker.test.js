@@ -200,25 +200,25 @@ describe('index.js effort-tracking wiring', () => {
     expect(tap).toContain('noteEffortConfirmationAnswer(session, p,');
   });
 
-  it('hands the live level to a recreate as its --effort, never the tracker state', () => {
+  it('hands the chosen live level to a recreate as its --effort, never the tracker state', () => {
     const start = src.indexOf('function recreateSession(');
     expect(start).toBeGreaterThan(-1);
     const body = src.slice(start, src.indexOf('\nfunction ', start + 1));
     // A copied pending write or armed confirmation belongs to the old
     // process; the replacement is seeded from the flag it was given.
     expect(body).not.toContain('_effort');
-    expect(body).toContain('{ effort: trackedEffort(existing) }');
+    expect(body).toContain('{ effort: chosenEffort(existing) }');
   });
 
   it('seeds both Claude spawns from the --effort they pass', () => {
     expect(src).toContain("if (printEffort) args.push('--effort', printEffort);");
-    expect(src).toContain('_effort: { level: printEffort || null, pending: null, awaitingConfirm: false },');
+    expect(src).toContain('_effort: { level: printEffort || null, implied: printEffortImplied, pending: null, awaitingConfirm: false },');
     expect(src).toContain("if (ivEffort) claudeArgs.push('--effort', ivEffort);");
-    expect(src).toContain('_effort: { level: ivEffort || null, pending: null, awaitingConfirm: false },');
+    expect(src).toContain('_effort: { level: ivEffort || null, implied: ivEffortImplied, pending: null, awaitingConfirm: false },');
   });
 
-  it('persists the level with the room and every commit saves it', () => {
-    expect(src).toContain('if (live && live.agent === AGENT_CLAUDE) derived.claudeEffort = trackedEffort(live);');
+  it('persists the chosen level with the room and every commit saves it', () => {
+    expect(src).toContain('if (live && live.agent === AGENT_CLAUDE) derived.claudeEffort = chosenEffort(live);');
     expect(src.match(/if \(noteEffortConfirmationAnswer\([^)]*\)\) persistEffortLevel\(session\);/g)?.length).toBe(4);
   });
 

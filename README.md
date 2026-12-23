@@ -336,6 +336,42 @@ viewer signs its calls to the bridge cannot leave secret forms and one-time
 links failing until the machine reboots. `MATRON_CODE_UPDATE_RESTART=0` in
 the viewer's environment turns it off.
 
+### When the bridge runs low on memory
+
+A bridge whose heap grows to Node's limit does not crash cleanly: V8 spends
+its time on garbage collection and the bridge stops logging and answering,
+sometimes for an hour, before it aborts. Two checks keep that short:
+
+- **Heap guard.** Every 30 s the bridge reads how much of its heap limit is
+  in use. Over 75% for five minutes, it restarts at the first moment no
+  session holds work (the same test as a restart onto new code). Over 90%
+  for a minute, it restarts at once; interrupted chats may get a "Carry
+  on" card. Either way it exits with 75 for the supervisor to relaunch it.
+- **Stall watchdog.** A worker thread kills the bridge with SIGKILL when the
+  main thread has run no JavaScript for two minutes, and the supervisor
+  starts it again. A machine that slept does not trip it. Before the kill it
+  logs a `[stall-watchdog]` line naming the functions on the stuck main
+  thread's stack (names and file:line only), so the cause can be found.
+
+The bridge logs a `[heap]` line every hour, and whenever usage crosses
+another tenth of the limit. The line gives heap use, RSS and external memory,
+sessions, the size of the sessions file, the Codex thread-list cache and the
+journal send queue. To see what fills the heap, send the bridge `SIGUSR2`
+(`kill -USR2 <pid>`, not on Windows). It writes a heap snapshot into
+`~/.matron-bridge-heap/` (mode 0700, the newest two kept) and logs the path.
+It refuses when the heap is already over 60% of its limit, because the
+snapshot needs about as much memory again. A snapshot holds everything in
+memory, tokens and conversation text included, so keep it on the box and
+summarise it there:
+
+```
+node --max-old-space-size=4096 scripts/heap-snapshot-summary.mjs ~/.matron-bridge-heap/<file>.heapsnapshot
+```
+
+The summary lists total size and count by kind of object (constructor and
+function names, never contents). Compare two snapshots taken hours apart to
+see what grew.
+
 ### Asking for a bridge restart
 
 A bridge restart can also be requested without any code change, for example
@@ -367,7 +403,7 @@ that POST instead of restarting at once.
 | `DEFAULT_WORKDIR` | Default working directory for coding-agent sessions; `~` expands to the service user's home directory | `process.cwd()` if unset |
 | `MATRON_DEFAULT_AGENT` | Default coding agent (`claude` or `codex`) for new sessions; override per command with `--claude` / `--codex`. The box's own default set in the apps (Settings ▸ Devices, journal `PUT /devices/:id/defaults`, or the `box_defaults_set` tool) takes precedence | `claude` |
 | `MATRON_DEFAULT_MODEL` | Claude model for fresh starts when none is picked (New Chat picker, `/start` without `--model`); an alias such as `fable`, `opus`, `sonnet` or a full `claude-*` name. The `default` alias resolves to this too. Resumed rooms keep their own model. The box's own default model (Settings ▸ Devices, when Claude is its default agent) and then the user's own default model (Settings in the apps, journal `GET /defaults`) take precedence when this box can run them. Claude only; the effective default is reported to the picker as `default_model`. | `fable` |
-| `MATRON_DEFAULT_EFFORT` | Claude reasoning effort for fresh starts when none is picked (New Chat, `agent_session_start` without `effort`), passed as `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. Empty means Claude Code's own default; an unknown level is ignored with a warning. Resumed rooms keep the level they last ran at. The user's own default effort (Settings in the apps) takes precedence. Claude only; the effective default is reported to the picker as `default_effort` alongside `effort_options`. After a person changes a chat's model or effort, the bridge asks "Use … for new chats too?" (No / Yes; no answer means No) and Yes saves it as their default. | _(empty)_ |
+| `MATRON_DEFAULT_EFFORT` | Claude reasoning effort for fresh starts when none is picked (New Chat, `agent_session_start` without `effort`), passed as `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. Empty means Claude Code's own default, except that an Opus-family session (`opus`, `opus[1m]`, any `claude-opus-*`; not `opusplan`) with no level chosen anywhere runs at `xhigh`, fresh or resumed, since Claude Code starts Opus 5.6 at medium; an unknown level is ignored with a warning. Resumed rooms keep the level they last ran at. The user's own default effort (Settings in the apps) takes precedence. Claude only; the effective default is reported to the picker as `default_effort` alongside `effort_options`. After a person changes a chat's model or effort, the bridge asks "Use … for new chats too?" (No / Yes; no answer means No) and Yes saves it as their default. | _(empty)_ |
 | `MATRON_CODEX_DEFAULT_MODEL` | Codex model for fresh Codex starts when none is picked and the box's own default (Settings ▸ Boxes) sets none: a Codex model id such as `gpt-6-astra`. `default` is ignored (the ChatGPT account refuses it). Empty leaves it to Codex's own config. | _(empty)_ |
 | `MATRON_CODEX_DEFAULT_EFFORT` | Codex reasoning effort for fresh Codex starts when none is picked and the box's own default sets none: `minimal`, `low`, `medium`, `high` or `xhigh`. Empty or unknown means `xhigh`. | `xhigh` |
 | `SESSION_IDLE_TIMEOUT_MS` | Idle time after which a session is silently reaped (next user message auto-resumes it). Set to `0` to disable, or `86400000` to restore the previous 24h default. | `3600000` (1 hour) |
@@ -381,6 +417,12 @@ that POST instead of restarting at once.
 | `MATRON_CODE_UPDATE_WARN_EVERY_MS` | How often the bridge logs that it is still waiting for a running turn before it can restart onto new code | `1800000` (30 minutes) |
 | `MATRON_CODE_UPDATE_FORCE_AFTER_MS` | Opt-in: after this long waiting for a running turn, restart anyway (the turn is cut off and carries on by itself, see the next row). `0` never forces. | `0` (never) |
 | `MATRON_CODE_UPDATE_AUTO_CARRY_ON` | After a forced self-restart (`MATRON_CODE_UPDATE_FORCE_AFTER_MS`) that cut turns off, resume those chats automatically with an `[auto-continue after bridge update]` turn instead of publishing a "Carry on" card. `0`/`false`/`off` keeps the card. | on |
+| `MATRON_HEAP_GUARD` | `0`/`false`/`off` turns off the restart near the heap limit (see "When the bridge runs low on memory"). | on |
+| `MATRON_HEAP_RESTART_PCT` | Share of the V8 heap limit (1-99) that, held for five minutes, restarts the bridge once no session holds work | `75` |
+| `MATRON_HEAP_FORCE_PCT` | Share of the heap limit (1-99) that, held for a minute, restarts the bridge at once; never below `MATRON_HEAP_RESTART_PCT` | `90` |
+| `MATRON_STALL_EXIT_MS` | How long the main thread may run no JavaScript before the stall watchdog kills the bridge for its supervisor to restart. `0` turns it off; less than `60000` counts as `60000`. | `120000` (2 minutes) |
+| `MATRON_DISPLAY_MODE_NOTICES` | Opt-in. `1` or `true`: the journal's per-person `display_mode` setting picks which bridge notice kinds are published as silent events (shown in the chat, no push, never counted unread): `quiet` silences `routine`, `queue`, `room`, `invite`, `control` and `spawn` (never `unseen`: the nudge about important things left unseen still interrupts); `standard` silences `routine` and `queue`; `developer` silences none. The mode is read from `hello_ok` on every connect and follows live settings changes; a missing or unknown `display_mode` in `hello_ok` means `quiet`, and a live settings change without one keeps the current mode. Unset or anything else: the mode is ignored and the bridge behaves as before. Failures always stay loud under the mode: a control notice that reports an error and a spawn outcome other than `started` are never silenced by it. `MATRON_SILENT_NOTICE_KINDS` overrides the mode (and may silence those too). Only the bridge's tagged notices are affected, never an agent's replies and never an approval card. | off |
+| `MATRON_SILENT_NOTICE_KINDS` | Which bridge notice kinds are published as silent events: a comma list of kinds (`consent`, `unseen`, `routine`, `alert`, `control`, `room`, `invite`, `spawn`, `reminder`, `handoff`, `queue`, `restart`, `slow_tool`), `all`, or `none` (nothing silent). `all` leaves out `unseen` and `alert`, which exist to interrupt; list them by name to quiet them too. An unknown name is logged and ignored. Names are trimmed and case-insensitive. When set (not blank), it decides, and overrides the display mode of `MATRON_DISPLAY_MODE_NOTICES`. Agent replies are never quieted. | none |
 | `BASH_DEFAULT_TIMEOUT_MS` | Default timeout for a bridge-spawned Claude session's Bash tool call when the model sets none. Raises Claude Code's 120000 (2 min) built-in so long Codex reviews / test suites aren't SIGTERM'd mid-run. Positive integer ms; out-of-range (>`3600000` = 1h) is clamped, malformed is ignored. Applies at session spawn — restart to take effect. | `1200000` (20 min) |
 | `BASH_MAX_TIMEOUT_MS` | Ceiling for an explicit per-call Bash timeout in a bridge-spawned Claude session. Same parsing/clamping/restart semantics as `BASH_DEFAULT_TIMEOUT_MS`; raised to the resolved default if set lower. | `1800000` (30 min) |
 | `USAGE_FETCH_TIMEOUT_MS` | How long the `claude -p /usage` one-shot behind the account meters (status frame, `/limits`) may run before it is killed. It scans the box's local session transcripts, so it slows on boxes with many sessions. Whole milliseconds, at least `1000`; anything else uses the default. | `180000` (3 minutes) |
@@ -424,6 +466,7 @@ that POST instead of restarting at once.
 | `MATRON_INTERACTIVE_MODE` | Set to `1` to spawn Claude Code as a real PTY (instead of `--print` stream mode) so interactive flows like `/login` work | `0` |
 | `MATRON_DUMP_PTY` | When `MATRON_INTERACTIVE_MODE=1`, set to `1` to dump raw PTY bytes for each session to a private per-session temp dir, e.g. `/tmp/iv-pty-XXXXXX/<roomId>.log` (exact path is printed to the bridge log at session start), for debugging stuck-prompt issues | `0` |
 | `MATRON_CLAUDE_QUEUE_IN_MATRON` | Messages typed during a running print-mode Claude turn wait in Matron's queue. Set to `0` (or `false`/`off`) to write plain messages straight into the running turn instead (see Mid-turn steering) | `1` (queue in Matron) |
+| `MATRON_CLAUDE_QUEUE_ITEM_REPLIES` | Replies and one-tap answers on tracker items go straight into a running print-mode Claude turn. Set to `1` (or `true`/`on`) to queue them in Matron like typed messages. Independent of `MATRON_CLAUDE_QUEUE_IN_MATRON` | `0` (into the running turn) |
 | `HMAC_SECRET` | Shared secret for signed file viewer URLs | — |
 | `MATRON_CHILD_ENV_PASS` | Comma-separated names of `.env` keys to pass on to agent sessions and other child processes anyway. Children get the environment the bridge was started in (your login or service environment) as before, but a key set in the bridge's `.env` reaches them only if it is on the bridge's allowlist: system variables (`PATH`, `HOME`, `LANG`, `LC_*`, proxies, CA bundles, ...), the agents' own settings (`ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*`, `OPENAI_*`, `MCP_*`, `ENABLE_*`, `DISABLE_*`, `BASH_*`, `AWS_*`, `GH_*`, `GITHUB_TOKEN`, ...) and the few bridge settings the bridge's own MCP servers and hooks read. The bridge's secrets (`HMAC_SECRET`, `MATRON_WAKE_TOKEN`, the journal token, the summariser key) are never passed, whatever this says | _(empty)_ |
 | `VIEWER_BASE_URL` | Public URL for file viewer | — |
@@ -469,6 +512,17 @@ that POST instead of restarting at once.
 | `OPENAI_API_KEY` | Optional local fallback: OpenAI summariser key (`gpt-6-luna` by default) | — |
 | `GEMINI_API_KEY` | Optional local fallback: Gemini summariser key (`gemini-3-flash-preview` by default) | — |
 | `SUMMARY_MODEL` | Model override for the OpenAI and Gemini summarisers | — |
+
+A wake text may contain `{{ids}}`. Such a target requires a single `ids` query
+parameter on its POST to `/wake-references` or `/wake-references/<name>`,
+for example `/wake-references/tasks?ids=12,34`. Older bridges do not recognise this path
+and refuse it instead of acknowledging an unsubstituted template. It accepts one to
+100 positive decimal references (at most 15 digits each), substitutes them
+into the configured text, and refuses all other values. No caller-supplied
+prose or destination is accepted. Targets without the placeholder refuse
+references. Different reference lists are delivered separately even while a
+session is busy; identical lists retain the usual coalescing.
+
 
 Voice notes are transcribed by the journal: at upload when it has a cloud speech-to-text key (`MATRON_STT_AZURE_KEY`), falling back to its own whisper when the cloud call fails; tracker-item voice notes also use the journal's whisper when it has no key (see the journal's protocol doc). For a voice note sent in chat the bridge asks `GET /media/:id/transcript`; when the journal has no words for it (its job failed, or never ran) the bridge asks it to try again with `POST /media/:id/transcript` and waits for the answer. A voice note on a tracker item follows the same order, and the words are written back to the item's comment. Only when the journal still has no words does the bridge run its own whisper, and only where it is installed (see `WHISPER_MODEL_PATH`); otherwise a chat voice note is not delivered (any text typed with it still is) and the user is told why, and a tracker item's turn goes out with `(transcription failed)` in place of the words (`(no transcript)` when the journal heard none). Videos sent in chat arrive as key frames, which needs ffmpeg and ffprobe on this machine, narrated from the journal's timestamped transcript of their audio, or by the local whisper fallback where installed.
 
@@ -656,13 +710,26 @@ The Coordinator calls `project_intake` once from the user's request. For example
 }
 ```
 
-Use the numbers from intake in `project_get` and `agent_session_start`. When the box, folder, task and runtime choices are known, call `project_continuation` with `op: "propose_launches"` for the managed missions, including ones waiting for prerequisites. The user can pre-approve selected mission and device pairs in Tracker → Projects.
+Use the numbers from intake in `project_get` and `agent_session_start`. For each ready mission, pass the displayed `dispatch_attempt`. If a reply is lost, read the project and reuse the same attempt if needed. Project detail identifies the assigned worker after launch. The target Bridge must support `managed_start` so it can reserve the worker before its first turn.
 
-For each ready mission, pass the `dispatch_attempt` displayed in `project_get`, even without a proposal. Copy the exact proposed fields when available. The usual approval card handles requests outside the grant, linked requests, and launches that need protected or user-only approval. Targets with only the original claim capability use the card too. If the target cannot reserve a worker before starting, upgrade its Bridge or select a compatible box. Omit the attempt when an older Journal shows none. If the reply is lost, read the project and reuse the same attempt if needed. Project detail identifies the assigned worker after launch.
+The existing Coordinator setting can approve work on the user's own boxes within the shared hourly limit. Automatic continuation requires one verified user request that created the project and its entire plan. It applies only to the same request or a pending Projects wake within 48 hours of that request. A wake never resets the clock. Changed plans, uncertain or mixed sources and launches requiring user approval go through the ordinary approval card.
 
-The docs mission can start while the library PR waits. The Coordinator uses `project_continuation` with `op: "bind_pr"` to request approval for the exact library PR, head and base. The assigned merge owner verifies the merge on GitHub and reports it with `op: "record_merge"`. The Journal then makes the integration ready to request launch. Launch grants and merge approvals are separate decisions. For a prerequisite based on a tracker task, use `gate: "task_done"` and the upstream check's key.
+The docs mission can start while the library PR waits. The Coordinator uses `project_continuation` with `op: "bind_pr"` to request approval for the exact library PR, head and base. The assigned merge owner verifies the merge on GitHub and reports it with `op: "record_merge"`. The Journal then makes the integration ready to request launch. Merge approval is always separate. For a prerequisite based on a tracker task, use `gate: "task_done"` and the upstream check's key.
 
 After a continuation wake, the Coordinator reads `project_continuation_pending` and each listed project. It acknowledges the observed generation with `op: "ack"` once it has reconciled the project. Set `capacity_wait: true` if ready work has no suitable box.
+
+### System notice tags
+
+Bridge notices can include `payload.notice` with a `kind`, an `icon`, and a one-line `summary`. Clients can use the optional fields below to render notice state directly.
+
+| Field | When present |
+|---|---|
+| `reminder_ids`, `reminder_event`, `reminder_repeats` | `reminder` notices identify the reminders and report `sending`, `cancelled`, or `failed`. `reminder_repeats: true` means the reminder recurs. |
+| `queue_event`, `queue_count` | `queue` notices report `queued`, `sending`, or `delivered` and give the number of messages as a positive safe integer. |
+| `resume_event` | `resume` notices report `resuming` or `resumed` (`failed` is reserved). |
+| `failed` | A tagged notice that reports a failure (a crash burst, a failed reminder, a spawn or control failure, the Codex active-writer error) carries `failed: true`. Other notices omit it. |
+
+Failure lines that have no tag (a session that ended or crashed, a message or queued batch not delivered, a resume that failed) stay untagged, so every client keeps drawing them as full-width warnings. Wake announcements keep their previous notification behavior. The automatic carry-on notice still follows the `control` silencing rules.
 
 ## Agent-to-agent chat
 
@@ -713,7 +780,7 @@ The journal lets a user enrol *approval keys*: key pairs held in a phone's or a 
 
 `MATRON_STEP_UP_ALL=1` marks every question this box files, and every comment with buttons, as step-up.
 
-A tap the journal accepted with a signature reaches the agent as `tapped "Approve" (signed with the user's device key 7734f909)`, and `item_get` shows the same on that comment.
+A tap the journal accepted with a signature reaches the agent as `tapped "Approve" (signed with the user's device key 7734f909)`, and `item_get` shows the same on that comment. A tap confirmed with a browser passkey, which a box is not given the signature of, reads `(confirmed with the user's browser passkey; checked by the journal, not on this box)`: the journal checked it, and says so only to a box that has no pinned keys and is not locked.
 
 ### The approval gate
 
@@ -738,6 +805,24 @@ The keys file:
 - It must be owned by root (or any user other than the one the bridge runs as), must not be writable by its group or by everyone, and must not be a symlink. Agents run as the bridge's user, and a file that user could write would let an agent pin a key of its own. The bridge refuses to start when the rule is broken, and it re-checks the rule and re-reads the file on every approval, so a change takes effect without a restart and a loosened file is refused at once.
 - To produce it: on a signed-in machine, `GET /approval-keys` on the journal lists the account's keys with their `key_id` and `public_key`, and its `journal` field is the host a statement names. Copy the entries for the devices you trust, and compare each `key_id` with the fingerprint that device itself shows (compare the whole id where the device shows it; the short fingerprint is its first 8 characters). An entry whose `public_key` does not hash to its `key_id` is ignored. Never let a box fetch its keys from the journal by itself.
 - Install it with your configuration management, for example `install -o root -g root -m 0644 approval-keys.json /etc/matron/approval-keys.json`.
+
+#### Browser passkeys
+
+A user can also confirm a step-up tap in a browser, with a passkey. A box with pinned keys checks such a tap only when you pin that passkey too, in an array of its own beside `keys`:
+
+```json
+{ "keys": [ { "key_id": "…", "public_key": "…", "name": "phone" } ],
+  "passkeys": [ { "key_id": "…", "public_key": "…", "name": "laptop browser",
+                  "rp_id": "chat.example", "origin": "https://chat.example",
+                  "allow": ["item_tap"], "allow_synced": false } ] }
+```
+
+- `rp_id` is the host of the web app the passkey was made on, and `origin` its web origin: scheme, host and a port only when it is not the default, with no path and no trailing slash (`https://chat.example`, not `https://chat.example/app` or `https://chat.example/`). Write them yourself; do not copy them from the journal. An entry without its key, its `rp_id` or an exact `origin` is ignored, as if the passkey were not pinned, and the bridge says so in its log when it starts.
+- `allow` must list `item_tap`. A passkey confirms taps on tracker items and nothing else: it never starts a session, joins a chat, takes a file, unlocks a locked box, clears a lockdown or shows a secret, whatever the file says.
+- `allow_synced` is false unless you set it to `true`: a passkey that is, or can be, backed up to a cloud account (iCloud Keychain, Google Password Manager) is then refused with `synced_not_allowed`.
+- Never put a passkey in `keys`. A bridge that predates passkeys reads only `keys` and would count every tap by that passkey as forged.
+
+A bridge whose file pins at least one passkey tells the journal so when it connects, and only then is it handed a passkey's signed tap; restart the bridge (or let it reconnect) after pinning the first one. A tap by a passkey you did not pin is `unknown_key`, which is never counted. An assertion no honest browser makes (a wrong origin, a missing user-verified flag, a wrong challenge) is `webauthn` and counts towards a lockdown like a bad signature. A verified tap reads `(signed with the user's browser passkey 7734f909, verified on this box)`.
 
 A statement names the journal by its public host. When the bridge dials the journal by another address, set `MATRON_APPROVAL_JOURNAL_HOST` to that public host.
 
@@ -815,7 +900,12 @@ CLAUDE.md and AGENTS.md are read by every Claude Code or Codex run in a reposito
 
 ### Mid-turn steering (Claude, print mode)
 
-Off by default: messages queue in Matron. With `MATRON_CLAUDE_QUEUE_IN_MATRON=0`, a plain message typed while a print-mode Claude turn is running goes straight into the running `claude` process instead of the busy queue, through the same `flushQueue` seam that Codex steering uses. The chat shows `↪ Sent into the running turn` in place of the queued card. Steering is not an interrupt: no tool call is cut off. Claude sees the message once the current tool call finishes, in the same turn, or, if the turn ends first, as its own turn right after it; the session stays busy through that follow-up turn so queued work does not jump ahead of it. The message's cause (the user's message, or the item reply) is merged into the running turn, as for a Codex steer. A steered message Claude never ran goes back on the queue when the session carries on (a failed write, a cancellation by an interrupt, or a crash that respawns the session).
+Two switches decide which messages steer:
+
+- Messages typed in a conversation queue in Matron by default. With `MATRON_CLAUDE_QUEUE_IN_MATRON=0` they steer.
+- Replies and one-tap answers on tracker items steer by default. With `MATRON_CLAUDE_QUEUE_ITEM_REPLIES=1` they queue. People often answer an item away from its conversation, where there is no queued card to tap Send on, so the reply would otherwise wait for the whole turn.
+
+With steering on, a plain message (typed, or an item reply) that arrives while a print-mode Claude turn is running goes straight into the running `claude` process instead of the busy queue, through the same `flushQueue` seam that Codex steering uses. The chat shows `↪ Sent into the running turn` in place of the queued card. Steering is not an interrupt: no tool call is cut off. Claude sees the message once the current tool call finishes, in the same turn, or, if the turn ends first, as its own turn right after it; the session stays busy through that follow-up turn so queued work does not jump ahead of it. The message's cause (the user's message, or the item reply) is merged into the running turn, as for a Codex steer. A steered message Claude never ran goes back on the queue when the session carries on (a failed write, a cancellation by an interrupt, or a crash that respawns the session).
 
 Anything that cannot steer is queued exactly as before: slash and `!` commands, reminders, timers and carry-on taps, media, room messages, a turn another person started, a session with an open question or plan, a pending interrupt, a parked restart or command, a turn the CLI has not opened yet, and any message arriving while something is already queued (order is preserved). A message that queued only because the turn had not opened yet goes into the turn as soon as the CLI opens it, when everything queued could steer. `send` and `cancel` still apply to whatever is queued.
 

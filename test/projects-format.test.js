@@ -42,19 +42,6 @@ describe('projects-format', () => {
       .toBe('Project generation 4 remains pending for capacity. Last acknowledged generation 3.');
   });
 
-  it('prints launch fields in the exact shape the Coordinator can reuse', () => {
-    const task = 'Keep  both spaces.\nNext line.';
-    const launch = { mission_num: 61, target_device_id: 7, revision: 1, workdir: '/sample/a  b', task,
-      topic: '', agent: 'codex', model: 'gpt-test', effort: 'high', link: false };
-    const detail = formatProjectDetail({ project: row, launch_proposals: [launch] });
-    const entry = detail.split('\n').find((line) => line.startsWith('- {'));
-    expect(JSON.parse(entry.slice(2))).toEqual({
-      mission: 61, device_id: 7, workdir: launch.workdir, task, agent: 'codex', model: 'gpt-test', effort: 'high',
-    });
-    expect(formatProjectDetail({ project: row })).not.toContain('Worker launch proposals');
-    expect(formatProjectContinuationAck({ proposals: [launch] }, 'propose_launches')).toContain('for user review');
-  });
-
   it('projectLine: number, title, state, mission activity, items, last activity, id', () => {
     expect(projectLine(row)).toBe('#70 Promo launch — open, 4 open missions (1 running, 2 waiting, 1 quiet), 3 closed, 5 open items (2 need you), last activity 2023-11-14T22:13:20.000Z (id pj_1)');
     expect(projectLine({ id: 'pj_2', num: 71, title: 'Old', state: 'closed', merged_into: 'pj_1', merged_into_num: 70 })).toBe('#71 Old — closed (merged into #70) (id pj_2)');
