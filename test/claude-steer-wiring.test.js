@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as steer from '../lib/claude-steer.js';
 import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
-import { markJournalOrigin, planQueueFlush } from '../lib/queue-flush.js';
+import { markJournalOrigin, markBridgeOrigin, planQueueFlush } from '../lib/queue-flush.js';
 import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
 import { handleBusyQueueMagicWord } from '../lib/busy-queue.js';
@@ -24,7 +24,7 @@ function sourceOf(name) {
 
 const LIFTED = [
   'reportSessionSendFailure', 'notifyFinalUndeliveredQueue', 'retireSupersededQuestionCard', 'noteQuestionPromptEcho', 'journalHandleInboundEvent',
-  'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerEligible', 'trySteerEntry', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
+  'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerRefusal', 'claudeSteerEligible', 'codexItemSteerRefusal', 'logItemReplyWait', 'requeueRefusedItemSteer', 'trySteerEntry', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
   'requeueSteeredMessages', 'settleDroppedSteers', 'releaseSteersToCli', 'requeueCancelledSteer',
   'requeueFailedSteer', 'supersedePromptsForSteerHold', 'beginHeldSteerTurn', 'releaseStaleSteerHold',
   'steerQueuedIntoOpenTurn', 'handleClaudeEvent', 'journalRouteTextToSession', 'killSession', 'recreateSession',
@@ -55,6 +55,8 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     sendPrintInterrupt, applyInterruptAck,
     CLAUDE_STEER_ENABLED: chatSteer || itemSteer,
     CLAUDE_STEER_CAUSE_KINDS: steer.steerCauseKinds({ chat: chatSteer, items: itemSteer }),
+    CLAUDE_ITEM_STEER_ENABLED: itemSteer,
+    ITEM_STEER_CAUSE_KINDS: steer.steerCauseKinds({ items: itemSteer }),
     roomId: 'room', cwd: '.', shuttingDown: false,
     AGENT_CODEX: 'codex',
     randomUUID: (() => { let n = 0; return () => `steer-uuid-${++n}`; })(),
@@ -629,6 +631,31 @@ describe('default switches: item replies steer, typed messages queue', () => {
     h.context.settleDroppedSteers(h.session, [{ historyText: 'Yes', queuedEntries: [reply] }]);
     expect(h.context.commitDispatchedUserTurn).toHaveBeenCalledWith(h.session, 'Yes', null);
     expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+  });
+
+  it('sends an item reply past a reminder and a room update already waiting, which stay queued', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    const reminder = markBridgeOrigin(entry('reminder text', [{ kind: 'reminder', ref: 'r', at: 1 }]));
+    const room = markBridgeOrigin(entry('room update', [{ kind: 'room_message', ref: 'room', at: 1 }]));
+    h.session.queuedMessages = [reminder, room];
+    expect(h.context.trySteerEntry(h.session, entry('Yes', itemReply))).toBe(true);
+    expect(h.stdinWrite).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(h.stdinWrite.mock.calls[0][0]).message.content[0].text).toBe('Yes');
+    expect(h.session.queuedMessages).toEqual([reminder, room]);
+  });
+
+  it('logs why an item reply had to wait', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    const log = vi.fn();
+    h.context.console.log = log;
+    h.session.queuedMessages = [entry('typed first', userCause)];
+    const reply = Object.assign(entry('Yes', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
+    expect(h.context.trySteerEntry(h.session, reply)).toBe(false);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('queue-not-empty'));
+    // A typed message that queues is the default, not a fault: no line.
+    log.mockClear();
+    expect(h.context.trySteerEntry(h.session, entry('typed', userCause))).toBe(false);
+    expect(log).not.toHaveBeenCalled();
   });
 
   it('item switch off: item replies queue too', () => {
@@ -1226,5 +1253,80 @@ describe('queued messages when the turn opens', () => {
     h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
     expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
     expect(h.session.queuedMessages).toHaveLength(1);
+  });
+});
+
+describe('item replies into a running Codex turn', () => {
+  const itemReply = [{ kind: 'item_reply', ref: 'item:7@x', at: 1 }];
+  const entry = (text, cause) => Object.assign(markJournalOrigin([{ type: 'text', text }]), { cause });
+  const codexSession = (steer) => ({
+    agent: 'codex', proc: null, codex: { transport: 'app-server', steer },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('steers an item reply, then tells the journal Codex has it', async () => {
+    const steerFn = vi.fn(async () => true);
+    const h = setup({ session: codexSession(steerFn), chatSteer: false, itemSteer: true });
+    const reply = Object.assign(entry('Yes, ship it', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
+    expect(h.context.trySteerEntry(h.session, reply)).toBe(steer.CODEX_STEER_NOTICE);
+    expect(steerFn).toHaveBeenCalledWith([{ type: 'text', text: 'Yes, ship it' }]);
+    expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+    await settle();
+    expect(h.context.journalPublisher.itemTaken).toHaveBeenCalledWith('convo', 'it_1', 'cm_1');
+    expect(h.session.queuedMessages).toBeNull();
+    expect(h.session.currentTurn.causes.map(c => c.kind)).toContain('item_reply');
+  });
+
+  it('keeps the reply queued for the turn end when Codex refuses the steer', async () => {
+    const steerFn = vi.fn(async () => false);
+    const h = setup({ session: codexSession(steerFn), chatSteer: false, itemSteer: true });
+    const waiting = markBridgeOrigin(entry('reminder text', [{ kind: 'reminder', ref: 'r', at: 1 }]));
+    h.session.queuedMessages = [waiting];
+    h.session.queueNotifications = ['waiting-card'];
+    h.context.journalQueueMedia = vi.fn(async () => {});
+    const reply = Object.assign(entry('Yes', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' }, itemPreview: '📌 #7 Ship it?' });
+    expect(h.context.trySteerEntry(h.session, reply)).toBe(steer.CODEX_STEER_NOTICE);
+    await settle();
+    // Queued the way the item router queues, behind what was waiting: not
+    // pushed in front of it, and with a card of its own.
+    expect(h.session.queuedMessages).toEqual([waiting]);
+    expect(h.session.queueNotifications).toEqual(['waiting-card']);
+    expect(h.context.journalQueueMedia).toHaveBeenCalledWith(h.session, {
+      blocks: [{ type: 'text', text: 'Yes' }], mirrorToJournal: false, preview: '📌 #7 Ship it?', fullText: 'Yes',
+      source: { item_id: 'it_1', comment_id: 'cm_1' }, cause: itemReply,
+    });
+    expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+  });
+
+  it('leaves the cards of entries still waiting alone when Codex takes the reply', async () => {
+    const h = setup({ session: codexSession(vi.fn(async () => true)), chatSteer: false, itemSteer: true });
+    const waiting = markBridgeOrigin(entry('reminder text', [{ kind: 'reminder', ref: 'r', at: 1 }]));
+    h.session.queuedMessages = [waiting];
+    h.session.queueNotifications = ['waiting-card'];
+    expect(h.context.trySteerEntry(h.session, entry('Yes', itemReply))).toBe(steer.CODEX_STEER_NOTICE);
+    await settle();
+    expect(h.session.queuedMessages).toEqual([waiting]);
+    expect(h.session.queueNotifications).toEqual(['waiting-card']);
+  });
+
+  it('queues a typed chat message to Codex as before', () => {
+    const steerFn = vi.fn(async () => true);
+    const h = setup({ session: codexSession(steerFn), chatSteer: true, itemSteer: true });
+    expect(h.context.trySteerEntry(h.session, entry('typed', userCause))).toBe(false);
+    expect(steerFn).not.toHaveBeenCalled();
+  });
+
+  it('queues on the legacy exec backend, which cannot take input mid-turn', () => {
+    const interrupt = vi.fn();
+    const h = setup({ session: { agent: 'codex', proc: null, codex: { transport: 'exec', interrupt } }, chatSteer: false, itemSteer: true });
+    expect(h.context.trySteerEntry(h.session, entry('Yes', itemReply))).toBe(false);
+    expect(interrupt).not.toHaveBeenCalled();
+  });
+
+  it('queues when the item switch is off', () => {
+    const steerFn = vi.fn(async () => true);
+    const h = setup({ session: codexSession(steerFn), chatSteer: true, itemSteer: false });
+    expect(h.context.trySteerEntry(h.session, entry('Yes', itemReply))).toBe(false);
+    expect(steerFn).not.toHaveBeenCalled();
   });
 });
