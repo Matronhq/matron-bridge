@@ -24,6 +24,7 @@ describe('isAbliterationModel', () => {
 describe('abliterationConfigOverrides', () => {
   it('returns the provider table for one of its models', () => {
     expect(abliterationConfigOverrides('arlen-1')).toEqual({
+      web_search: 'disabled',
       model_provider: 'abliteration',
       model_providers: {
         abliteration: { name: 'Abliteration', base_url: ABLITERATION_BASE_URL, env_key: ABLITERATION_ENV_KEY, wire_api: 'responses' },

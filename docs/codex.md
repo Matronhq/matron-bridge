@@ -179,7 +179,7 @@ To enable it on a box, give the bridge a DeepInfra key — either `DEEPINFRA_API
 
 ### Abliterated models (via abliteration.ai)
 
-[abliteration.ai](https://abliteration.ai) serves open-weight models with their refusals removed, over an OpenAI-compatible API. They run through the Codex agent in the same way as DeepSeek: give the bridge a key (`ABLITERATION_API_KEY=<key>` in the bridge `.env`, or `ABLITERATION_API_KEY_FILE=/path/to/keyfile`), restart it, and the models appear in the Codex model picker on that box. `lib/abliteration-provider.js` holds the model list and the provider config.
+[abliteration.ai](https://abliteration.ai) serves open-weight models with their refusals removed, over an OpenAI-compatible API. They run through the Codex agent in the same way as DeepSeek: give the bridge a key (`ABLITERATION_API_KEY=<key>` in the bridge `.env`, or `ABLITERATION_API_KEY_FILE=/path/to/keyfile`), restart it, and the models appear in the Codex model picker on that box. `lib/abliteration-provider.js` holds the model list and the provider config. Codex's hosted web search is switched off for these models: the provider refuses requests that carry it unless web search is enabled on the account.
 
 **Read this before enabling them.** Much of what keeps an agent session safe is the model's own judgement: declining a harmful request, and treating text it reads in a web page, an issue or an email as information, not as orders. These models are built to comply. By default a Codex session has no sandbox and no approval prompts, so such a session can do anything the box's credentials allow. So:
 
