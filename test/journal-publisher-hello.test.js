@@ -76,6 +76,25 @@ describe('journal publisher hello extras', () => {
     expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null });
     b.close();
   });
+
+  it('only uses Docs support from the current journal handshake', async () => {
+    ControlledWebSocket.instances.length = 0;
+    const publisher = make({});
+    try {
+      await hello();
+      const ws = ControlledWebSocket.instances[0];
+      expect(publisher.docsSupported()).toBe(false);
+      ws.emit('message', JSON.stringify({ op: 'hello_ok', features: { docs: true } }));
+      expect(publisher.docsSupported()).toBe(true);
+      ws.close();
+      expect(publisher.docsSupported()).toBe(false);
+      await hello(1);
+      ControlledWebSocket.instances[1].emit('message', JSON.stringify({ op: 'hello_ok' }));
+      expect(publisher.docsSupported()).toBe(false);
+    } finally {
+      publisher.close();
+    }
+  });
 });
 
 describe('journal publisher account lock frames', () => {

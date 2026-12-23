@@ -112,6 +112,7 @@ import { createBriefingsClient } from './lib/briefings-client.js';
 import { createBriefingHandlers } from './lib/briefings-tools.js';
 import { createTimelineClient } from './lib/timeline-client.js';
 import { createTimelineHandlers } from './lib/timeline-tools.js';
+import { createDocsClient, createDocsHandlers, isDocsTool } from './lib/docs-tools.js';
 import { createMemoryClient } from './lib/memory-client.js';
 import { createMemoryHandlers } from './lib/memory-tools.js';
 import { memoryRecallEntry } from './lib/memory-recall-hook.js';
@@ -3637,11 +3638,20 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
       try {
         event = JSON.parse(trimmed);
       } catch (_e) {
-        debug('Failed to parse JSON line:', trimmed);
+        debug('Failed to parse Claude JSON line');
         continue;
       }
 
-      debug('Event:', JSON.stringify(event));
+      // Tool arguments can arrive in unnamed deltas, and tool results are
+      // keyed by call ID. Keep payloads from those records out of diagnostics.
+      if (event.event?.delta?.type === 'input_json_delta'
+          || event.message?.content?.some?.((b) => b.type === 'tool_result' || isDocsTool(b.name))
+          || isDocsTool(event.event?.content_block?.name)
+          || event.permission_denials?.some?.((d) => isDocsTool(d.tool_name))) {
+        debug('Event:', event.type);
+      } else {
+        debug('Event:', JSON.stringify(event));
+      }
       handleClaudeEvent(session, event);
     }
   });
@@ -4113,6 +4123,7 @@ function codexToolIndicator(item) {
   }
   if (item.type === 'web_search') return `🌐 ${item.query || 'Web search'}`;
   if (item.type === 'mcp_tool_call') {
+    if (isDocsTool(`mcp__${item.server}__${item.tool}`)) return null;
     const name = [item.server, item.tool].filter(Boolean).join('/') || item.name || 'MCP tool';
     return `🔌 ${name}`;
   }
@@ -5867,7 +5878,7 @@ function handleClaudeEvent(session, event) {
   // Log all event types for plan mode debugging
   if (event.type) {
     const extras = [];
-    if (event.permission_denials?.length) extras.push(`denials=${JSON.stringify(event.permission_denials)}`);
+    if (event.permission_denials?.length) extras.push(`denials=${JSON.stringify(event.permission_denials.map(d => d.tool_name))}`);
     if (event.subtype) extras.push(`subtype=${event.subtype}`);
     debug(`[PLAN-DEBUG] Event type=${event.type}${extras.length ? ' | ' + extras.join(' | ') : ''}`);
   }
@@ -6058,6 +6069,7 @@ function handleClaudeEvent(session, event) {
         }
 
         const toolName = block.name;
+        if (isDocsTool(toolName)) continue;
         const input = block.input || {};
 
         // Arm the slow-tool notice for this call. Print-mode stream only
@@ -6411,7 +6423,7 @@ function handleClaudeEvent(session, event) {
 
       // Check for ExitPlanMode permission denial — present Build prompt
       const denials = event.permission_denials || [];
-      debug(`[PLAN-DEBUG] Room ${session.roomId} | result event | denials: ${JSON.stringify(denials)} | pendingPlan: ${!!session.pendingPlan}`);
+      debug(`[PLAN-DEBUG] Room ${session.roomId} | result event | denials: ${JSON.stringify(denials.map(d => d.tool_name))} | pendingPlan: ${!!session.pendingPlan}`);
       const planDenial = denials.find(d => d.tool_name === 'ExitPlanMode');
       // Never during a steer hold: supersedePromptsForSteerHold already
       // retired this plan, since the CLI runs the steered message next.
@@ -6737,7 +6749,7 @@ function handleClaudeEvent(session, event) {
             foreignSessions.onToolResult(session, block).catch(() => {});
           }
           if (block.type === 'tool_result' && block.is_error) {
-            debug(`Auto tool_result: tool_use_id=${block.tool_use_id}, content=${JSON.stringify(block.content).slice(0, 100)}`);
+            debug(`Auto tool_result error: tool_use_id=${block.tool_use_id}`);
           }
         }
       }
@@ -14376,6 +14388,16 @@ const timelineHandlers = createTimelineHandlers({
   isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
 });
 
+const docsHandlers = createDocsHandlers({
+  sessions,
+  journalConvoIdFor,
+  client: createDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
+  docsSupported: () => journalPublisher.docsSupported(),
+  isRoom: (id) => id === JOURNAL_CONTROL_CONVO_ID || !!agentRooms.get(id),
+  isCoordinator: (session, convoId) => session.coordinator === true || coordinatorLookup.snapshot().convoId === convoId,
+  accountLocked: () => accountLock.isLocked(),
+});
+
 // A journal `{kind:'unseen', event:'pending'}` frame (spec: matron-journal
 // 2026-09-30 read state): important things the user hasn't seen for 2 h or
 // more. Delivered to the Coordinator exactly like a consent nudge — resumed
@@ -14872,6 +14894,15 @@ const apiServer = createServer(async (req, res) => {
       return;
     }
     try {
+      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit)$/);
+      if (docsRoute) {
+        // Use the authenticated caller alone, including when legacy loopback
+        // auth is disabled. A foreign Allow once cannot open these routes.
+        const { status, body: result } = await docsHandlers(docsRoute[1], apiCaller, data);
+        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(result === undefined ? undefined : JSON.stringify(result));
+        return;
+      }
       if (refuseApiCall(apiNamedRoom(url, data))) return;
 
       // Foreign turns (lib/foreign-turn.js): the hook's question, answered
