@@ -365,7 +365,7 @@ import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, valida
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
-import { deepseekKeyEnv } from './lib/deepseek-provider.js';
+import { codexProviderKeyEnv, restrictedModelRefusal } from './lib/codex-providers.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
@@ -3912,9 +3912,9 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     developerInstructions: codexCoord.developerInstructions + (CODEX_APP_SERVER ? '' : '\nLegacy exec transport: native approvals, native questions, and Matron MCP tools are unavailable. If blocked, explain it in your final response.'),
     // Journal token stripped on app-server, kept on legacy exec for its /items
     // HTTP fallback (see buildCodexSpawnEnv).
-    // DEEPINFRA_API_KEY is placed whenever a key is configured on the box (not
-    // gated on this session's model), so a later switch onto a DeepSeek model
-    // can authenticate — the app-server child's env is fixed when it spawns. The
+    // A provider key (lib/codex-providers.js) is placed whenever one is
+    // configured on the box (not gated on this session's model), so a later
+    // switch onto one of that provider's models can authenticate — the app-server child's env is fixed when it spawns. The
     // provider itself is selected per-thread from the current model, in
     // CodexAppServerSession.ensureThread (lib/codex-app-session.js).
     env: { ...buildCodexSpawnEnv({
@@ -3924,7 +3924,8 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
       appServer: CODEX_APP_SERVER,
       journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE,
       apiHeaderFile: apiHeaderFileFor(roomId),
-    }), ...deepseekKeyEnv(process.env) },
+    }), ...codexProviderKeyEnv(process.env, { coordinator: options.coordinator === true }) },
+    coordinator: options.coordinator === true,
     config: codexMcp.config,
   });
   codex.planMode = CODEX_APP_SERVER && persisted?.codexPlanMode === true;
@@ -16128,6 +16129,11 @@ function applyModelSwitch(roomId, session, arg, { sendReply, explicit = true, of
       return false;
     }
     const model = requested.toLowerCase() === 'default' ? null : requested;
+    const refusal = restrictedModelRefusal(model, { coordinator: session.coordinator === true });
+    if (refusal) {
+      sendReply(refusal);
+      return false;
+    }
     session.currentModel = model;
     session.codex.model = model;
     session._codexObservedModel = null;
