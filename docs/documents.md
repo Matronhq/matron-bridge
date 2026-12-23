@@ -20,7 +20,7 @@ documents.
 |---|---|---|
 | `docs_create` | `title`, `markdown`, optional `scope` | Creates a document and returns its summary. Scope defaults to `chat`. Use `mission` for the current eligible open mission. |
 | `docs_read` | Optional `doc_id`, optional `cursor` | With neither argument, lists summaries. With an ID, returns the summary, the first Markdown chunk, and `next_cursor`. Pass that cursor to continue until it is null. Each chunk has at most 16 KiB of Markdown and ends on a UTF-8 character boundary. A document change invalidates the cursor. |
-| `docs_edit` | `doc_id`, `base_version`, `markdown`, optional `title` | Replaces the complete Markdown and optionally renames the document. Use the version from the read. |
+| `docs_edit` | `doc_id`, `base_version`, and at least one of `title` or `markdown` | Renames the document, replaces the complete Markdown, or does both. Use the version from the read. |
 
 Read the full document before editing it. If the tool says **This doc changed.
 Read the latest version and try again.**, reread it and apply the intended changes
@@ -37,9 +37,9 @@ and 1,000 per owner.
 
 ## Journal protocol
 
-The journal sends `features: {"docs":true}` in its `hello_ok` to agents.
-An owner client advertises `features: ["docs"]` in its WebSocket `hello` to
-receive live invalidations.
+Bridges and owner clients advertise `features: ["docs"]` in their WebSocket
+`hello`. A compatible journal confirms support with `features: {"docs":true}`
+in `hello_ok`. Opted-in owner clients also receive live invalidations.
 
 | Method and route | Caller | Result |
 |---|---|---|
@@ -49,7 +49,7 @@ receive live invalidations.
 | `GET /conversations/chat-a/docs` | Managing bridge | `{docs: [...]}` |
 | `GET /conversations/chat-a/docs/doc_example` | Managing bridge | Summary with `markdown` |
 | `POST /conversations/chat-a/docs` | Managing bridge | 201 with `{doc}`. Send `{title, markdown, scope?, mutation_key}`. |
-| `PUT /conversations/chat-a/docs/doc_example` | Managing bridge | 200 with `{doc}`. Send `{base_version, markdown, title?, mutation_key}`. |
+| `PUT /conversations/chat-a/docs/doc_example` | Managing bridge | 200 with `{doc}`. Send `base_version`, `mutation_key`, and at least one of `title` or `markdown`. |
 
 A summary has `id`, `title`, `home: {kind, id}`, `version`, `updated_at`,
 `updated_by`, and `bytes`. Versions start at 1. The journal keeps the head

@@ -159,6 +159,20 @@ describe('Docs journal calls', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('sends a title-only edit without replacing Markdown and refuses an empty edit', async () => {
+    const renamed = { ...doc, title: 'Revised title', version: 2 };
+    const f = vi.fn(() => json({ doc: renamed }));
+    const { handle } = setup(f);
+    const target = { doc_id: doc.id, base_version: 1 };
+
+    expect(await handle('edit', target)).toMatchObject({ status: 400 });
+    expect(await handle('edit', { ...target, title: renamed.title })).toEqual({ status: 200, body: { doc: renamed } });
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({
+      base_version: 1, title: renamed.title, mutation_key: expect.any(String),
+    });
+  });
+
   it('accepts a title and Markdown exactly at the limits after counting Unicode and LF bytes', async () => {
     const f = vi.fn(() => json({ doc }, 201));
     const { handle } = setup(f);

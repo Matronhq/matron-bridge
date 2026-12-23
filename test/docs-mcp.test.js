@@ -69,12 +69,18 @@ describe('Docs MCP discovery and calls', () => {
     expect(edit).toMatchObject({
       isError: true, content: [{ type: 'text', text: 'This doc changed. Read the latest version and try again.' }],
     });
+    const rename = { doc_id: 'doc_sample', base_version: 1, title: 'Revised title' };
+    const renamed = await client.callTool({ name: 'docs_edit', arguments: rename });
+    expect(renamed).toEqual(edit);
+    const empty = await client.callTool({ name: 'docs_edit', arguments: { doc_id: 'doc_sample', base_version: 1 } });
+    expect(empty.isError).toBe(true);
     const injected = await client.callTool({ name: 'docs_edit', arguments: { ...args, roomId: 'other-chat' } });
     expect(injected.isError).toBe(true);
     expect(calls.mock.calls).toEqual([
       ['/docs/available', 'sample-token', {}],
       ['/docs/read', 'sample-token', { doc_id: 'doc_sample' }],
       ['/docs/edit', 'sample-token', args],
+      ['/docs/edit', 'sample-token', rename],
     ]);
   });
 });
