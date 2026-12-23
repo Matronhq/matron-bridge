@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  STEER_HOLD_BACKSTOP_MS, applySteerLifecycle, beginSteerHold, buildSteerLine, canSteerClaude,
+  STEER_HOLD_BACKSTOP_MS, applySteerLifecycle, beginSteerHold, buildSteerLine, canSteerClaude, canSteerCodexItem, queueBlocksSteer,
   claudeSteerEnabled, claudeItemSteerEnabled, steerCauseKinds, endSteerHold, noteSteerWritten, takeUnstartedSteers, resetClaudeSteer, steerOriginFromCauses, steerPendingTurn,
 } from '../lib/claude-steer.js';
+import { markBridgeOrigin } from '../lib/queue-flush.js';
 
 function steerable(overrides = {}) {
   return {
@@ -72,6 +73,69 @@ describe('steerOriginFromCauses', () => {
     expect(steerOriginFromCauses([entry('user_message', 'other')])).toBeNull();
     expect(steerOriginFromCauses([[{ type: 'text', text: 'x' }]])).toBeNull();
     expect(steerOriginFromCauses([])).toBeNull();
+  });
+});
+
+describe('queueBlocksSteer', () => {
+  const typed = (text) => [{ type: 'text', text }];
+  const bridge = (text) => markBridgeOrigin([{ type: 'text', text }]);
+
+  it('lets a reply overtake entries the bridge wrote', () => {
+    expect(queueBlocksSteer({ queuedMessages: [bridge('reminder'), bridge('room update')] })).toBe(false);
+    expect(canSteerClaude(steerable({ queuedMessages: [bridge('reminder')] }), ctx())).toEqual({ ok: true });
+  });
+
+  it("never overtakes the user's own waiting message, alone or among bridge entries", () => {
+    expect(queueBlocksSteer({ queuedMessages: [typed('earlier')] })).toBe(true);
+    expect(queueBlocksSteer({ queuedMessages: [bridge('reminder'), typed('earlier')] })).toBe(true);
+  });
+
+  it('never overtakes a waiting /compact, even one the bridge queued', () => {
+    expect(queueBlocksSteer({ queuedMessages: [bridge('/compact')] })).toBe(true);
+  });
+
+  it('is false for an empty queue and for the batch being flushed', () => {
+    const queue = [typed('now')];
+    expect(queueBlocksSteer({ queuedMessages: null })).toBe(false);
+    expect(queueBlocksSteer({ queuedMessages: [] })).toBe(false);
+    expect(queueBlocksSteer({ queuedMessages: queue }, queue)).toBe(false);
+  });
+});
+
+describe('canSteerCodexItem', () => {
+  const codex = (overrides = {}) => ({
+    agent: 'codex', alive: true, busy: true, codex: { transport: 'app-server' }, queuedMessages: null, ...overrides,
+  });
+  const cctx = (overrides = {}) => ({ enabled: true, origin: 'user', text: 'Yes, ship it', ...overrides });
+
+  it('accepts an item reply into a running app-server turn', () => {
+    expect(canSteerCodexItem(codex(), cctx())).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['disabled', s => s, { enabled: false }],
+    ['not-user-text', s => s, { origin: null }],
+    ['codex-exec', s => { s.codex = { transport: 'exec' }; }, {}],
+    ['codex-exec', s => { s.codex = null; }, {}],
+    ['idle', s => { s.busy = false; }, {}],
+    ['no-process', s => { s.alive = false; }, {}],
+    ['foreign-turn', s => { s.codex.guestActive = true; }, {}],
+    ['foreign-turn', s => { s.foreignTurn = { person: 'someone' }; }, {}],
+    ['steer-pending', s => { s._codexSteerPending = { queued: [] }; }, {}],
+    ['steer-unconfirmed', s => { s._codexUncertainSteer = true; }, {}],
+    ['account-flow', s => { s._codexLoginId = 'login'; }, {}],
+    ['deferred-command', s => { s._deferredCommandText = '!restart'; }, {}],
+    ['deferred-control', s => { s._deferredControls = { compact: { id: 'x' } }; }, {}],
+    ['restart-pending', s => { s._selfRestartPending = true; }, {}],
+    ['awaiting-answer', s => { s.pendingQuestions = [{ question: 'q' }]; }, {}],
+    ['queue-not-empty', s => { s.queuedMessages = [[{ type: 'text', text: 'earlier' }]]; }, {}],
+    ['empty', s => s, { text: '  ' }],
+    ['command', s => s, { text: '/compact' }],
+    ['magic-word', s => s, { text: 'send' }],
+  ])('refuses with %s', (reason, mutate, overrides) => {
+    const session = codex();
+    mutate(session);
+    expect(canSteerCodexItem(session, cctx(overrides))).toEqual({ ok: false, reason });
   });
 });
 

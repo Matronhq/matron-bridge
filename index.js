@@ -307,6 +307,7 @@ import {
   canSteerClaude, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
   claudeItemSteerEnabled, steerCauseKinds, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
+  canSteerCodexItem, CODEX_STEER_NOTICE,
 } from './lib/claude-steer.js';
 import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
@@ -594,6 +595,10 @@ const CLAUDE_CHAT_STEER_ENABLED = claudeSteerEnabled(process.env);
 const CLAUDE_ITEM_STEER_ENABLED = claudeItemSteerEnabled(process.env);
 const CLAUDE_STEER_ENABLED = CLAUDE_CHAT_STEER_ENABLED || CLAUDE_ITEM_STEER_ENABLED;
 const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABLED, items: CLAUDE_ITEM_STEER_ENABLED });
+// Replies and taps on tracker items also go into a running Codex turn (the
+// app-server transport takes input mid-turn), under the same switch. Typed
+// chat messages to Codex keep queueing.
+const ITEM_STEER_CAUSE_KINDS = steerCauseKinds({ items: CLAUDE_ITEM_STEER_ENABLED });
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
 const SESSIONS_FILE = path.join(os.homedir(), '.claude-matrix-sessions.json');
@@ -7786,18 +7791,47 @@ function steerableBatchText(queued) {
   return parts.join('\n\n');
 }
 
-// True when `queued` can be written into the session's running print-mode
-// Claude turn right now: every entry is the user's own text of a kind whose
-// switch is on (judged by the causes it carries, lib/claude-steer.js), and
-// canSteerClaude agrees about the session's state.
-function claudeSteerEligible(session, queued) {
-  if (!CLAUDE_STEER_ENABLED || session?.agent !== AGENT_CLAUDE || !session.busy) return false;
+// Why `queued` cannot be written into the session's running print-mode
+// Claude turn right now, or null when it can: every entry is the user's own
+// text of a kind whose switch is on (judged by the causes it carries,
+// lib/claude-steer.js), and canSteerClaude agrees about the session's state.
+function claudeSteerRefusal(session, queued) {
+  if (!CLAUDE_STEER_ENABLED) return 'disabled';
+  if (session?.agent !== AGENT_CLAUDE) return 'not-claude';
+  if (!session.busy) return 'idle';
   const text = steerableBatchText(queued);
-  if (text === null) return false;
-  return canSteerClaude(session, {
+  if (text === null) return 'not-plain-text';
+  const verdict = canSteerClaude(session, {
     enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS), text,
     inputHeld: effortFlowHoldsInput(session), batch: queued,
-  }).ok;
+  });
+  return verdict.ok ? null : verdict.reason;
+}
+
+function claudeSteerEligible(session, queued) {
+  return claudeSteerRefusal(session, queued) === null;
+}
+
+// The same question for a reply or tap on a tracker item and a running Codex
+// turn (lib/claude-steer.js canSteerCodexItem).
+function codexItemSteerRefusal(session, queued) {
+  if (!CLAUDE_ITEM_STEER_ENABLED) return 'disabled';
+  if (session?.agent !== AGENT_CODEX) return 'not-codex';
+  if (!session.busy) return 'idle';
+  const text = steerableBatchText(queued);
+  if (text === null || hasQueuedCompact(queued)) return 'not-plain-text';
+  const verdict = canSteerCodexItem(session, {
+    enabled: CLAUDE_ITEM_STEER_ENABLED, origin: steerOriginFromCauses(queued, ITEM_STEER_CAUSE_KINDS), text, batch: queued,
+  });
+  return verdict.ok ? null : verdict.reason;
+}
+
+// A reply on a tracker item that has to wait says why in the log: the user
+// answered away from the conversation and expects it to go straight in, so a
+// wait that nobody can explain afterwards is a fault report with no evidence.
+function logItemReplyWait(session, entry, reason) {
+  if (!session?.busy || !entry?.steerSource?.item_id) return;
+  console.log(`[steer] item reply queued behind the running turn (room ${session.roomId}): ${reason}`);
 }
 
 // A message that queued only because the turn was not open yet (a session
@@ -7833,13 +7867,32 @@ function steerQueuedIntoOpenTurn(session) {
 // means nothing was sent and nothing is left behind, so the caller queues it
 // the usual way (flushQueue puts a refused batch back, which is undone here).
 function trySteerEntry(session, entry) {
-  if (!claudeSteerEligible(session, [entry])) return false;
+  if (session?.agent === AGENT_CODEX) {
+    const refusal = codexItemSteerRefusal(session, [entry]);
+    if (refusal !== null) { logItemReplyWait(session, entry, refusal); return false; }
+    // Codex confirms a steer asynchronously: 'deferred' means it was handed
+    // over. If Codex then refuses it, flushQueue puts the entry on the queue
+    // and says so, and it goes at the turn's end like any queued message.
+    entry.itemSteer = true;
+    const handed = flushQueue(session, [entry], { convoId: journalConvoIdFor(session), entries: [] });
+    if (handed === 'deferred') return CODEX_STEER_NOTICE;
+    entry.itemSteer = false;
+    if (Array.isArray(session.queuedMessages)) {
+      session.queuedMessages = session.queuedMessages.filter(e => e !== entry);
+      if (!session.queuedMessages.length) session.queuedMessages = null;
+    }
+    logItemReplyWait(session, entry, 'send-refused');
+    return false;
+  }
+  const refusal = claudeSteerRefusal(session, [entry]);
+  if (refusal !== null) { logItemReplyWait(session, entry, refusal); return false; }
   const sent = flushQueue(session, [entry], { convoId: journalConvoIdFor(session), entries: [] });
   if (sent === true) return true;
   if (Array.isArray(session.queuedMessages)) {
     session.queuedMessages = session.queuedMessages.filter(e => e !== entry);
     if (!session.queuedMessages.length) session.queuedMessages = null;
   }
+  logItemReplyWait(session, entry, 'send-refused');
   return false;
 }
 
@@ -7893,6 +7946,14 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         for (const entry of queued) for (const payload of pendingMediaMirror(entry)) journalMirrorUserMedia(session, payload);
         finalizeSentQueue(snapshot.convoId, snapshot.entries);
         session.queueNotifications = (session.queueNotifications || []).filter(n => !notifications.includes(n));
+        // An item reply that went straight in never had a queued card: tell
+        // the journal Codex has it, so the item stops saying the reply waits.
+        for (const entry of queued) {
+          const src = entry?.itemSteer ? entry.steerSource : null;
+          if (typeof src?.item_id === 'string' && typeof src?.comment_id === 'string') {
+            journalPublisher.itemTaken?.(snapshot.convoId, src.item_id, src.comment_id);
+          }
+        }
       } else {
         restore();
         session._codexUncertainSteer = session.codex.steerUncertain === true;
