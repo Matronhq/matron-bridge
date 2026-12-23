@@ -8,6 +8,11 @@ const doc = {
   version: 1, bytes: 11, updated_at: 1700000000000, updated_by: 'agent',
 };
 const write = { title: doc.title, markdown: 'Sample text' };
+const edit = { doc_id: doc.id, markdown: 'Revised', base_version: 1 };
+const unconfirmed = {
+  status: 502,
+  body: { error: 'The write may have been saved. List or read Docs before trying again.' },
+};
 const caller = { kind: 'session', roomId: 'session-a' };
 const json = (body, status = 200) => Response.json(body, { status });
 
@@ -43,6 +48,7 @@ describe('Docs authority', () => {
     const { handle, fetchImpl } = setup(vi.fn(), options);
     expect((await handle('available', {})).status).toBe(404);
     expect((await handle('create', write)).status).toBe(404);
+    expect((await handle('edit', edit)).status).toBe(404);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -129,18 +135,66 @@ describe('Docs journal calls', () => {
     expect(f.mock.calls[1][1].body).toBe(f.mock.calls[0][1].body);
   });
 
-  it('does not retry after the session is replaced or after a definite journal refusal', async () => {
+  it.each([
+    ['create', write, 201],
+    ['edit', edit, 200],
+  ])('reports an unconfirmed %s if the turn ends before the first reply or retry reply', async (op, input, status) => {
+    for (const retry of [false, true]) {
+      const { promise, resolve } = Promise.withResolvers();
+      const { promise: sent, resolve: markSent } = Promise.withResolvers();
+      const f = vi.fn();
+      if (retry) f.mockRejectedValueOnce(new Error('connection lost'));
+      f.mockImplementation(() => { markSent(); return promise; });
+      const { handle, session } = setup(f, { session: { currentTurn: {} } });
+
+      const pending = handle(op, input);
+      await sent;
+      session.currentTurn = null;
+      resolve(json({ doc }, status));
+
+      expect(await pending).toEqual(unconfirmed);
+      expect(f).toHaveBeenCalledTimes(retry ? 2 : 1);
+    }
+  });
+
+  it('does not retry an unconfirmed create after the session is replaced', async () => {
     const f = vi.fn().mockImplementationOnce(() => {
       sessions.set(caller.roomId, { ...session });
       throw new Error('connection lost');
-    }).mockImplementationOnce(() => json({ error: 'stale_version', current_version: 2 }, 409));
+    });
     const { handle, session, sessions } = setup(f);
-    expect((await handle('create', write)).status).toBe(404);
+    expect(await handle('create', write)).toEqual(unconfirmed);
     expect(f).toHaveBeenCalledTimes(1);
-    expect(await handle('edit', { doc_id: doc.id, markdown: 'Revised', base_version: 1 })).toEqual({
+  });
+
+  it('withholds the edit result when a foreign turn takes over', async () => {
+    const f = vi.fn(() => {
+      session.foreignTurn = { person: 'alice' };
+      return json({ doc });
+    });
+    const { handle, session } = setup(f);
+    expect(await handle('edit', edit)).toEqual(unconfirmed);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds the create result when Docs support goes away', async () => {
+    let supported = true;
+    const f = vi.fn(() => {
+      supported = false;
+      return json({ doc }, 201);
+    });
+    const { handle } = setup(f, { docsSupported: () => supported });
+    expect(await handle('create', write)).toEqual(unconfirmed);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a stale edit', async () => {
+    const f = vi.fn(() => json({ error: 'stale_version', current_version: 2 }, 409));
+    const { handle } = setup(f);
+    expect(await handle('edit', edit)).toEqual({
       status: 409, body: { error: 'This doc changed. Read the latest version and try again.', current_version: 2 },
     });
-    expect(f).toHaveBeenCalledTimes(2);
+    expect(f).toHaveBeenCalledTimes(1);
   });
 
   it('validates writes and applies byte and character limits before contacting the journal', async () => {

@@ -29,6 +29,12 @@ same version. The bridge hides private viewer links in agent reads before
 splitting the text into chunks. The agent should confirm with the owner before
 replacing a document that contains a hidden link.
 
+If the tool says **The write may have been saved. List or read Docs before
+trying again.**, use `docs_read` without arguments to check for a created
+document, or with the document ID to check an edit. This can happen when a
+reply is lost or the turn, session, or Docs access changes after the bridge
+sends the write. The unconfirmed result contains no document data.
+
 Use paragraphs, headings, bold, italics, inline code, lists, checkboxes,
 tables, fenced code blocks, quotes, and HTTP, HTTPS, mailto, or app links.
 Raw HTML and images are inert text. The journal stores line endings as LF.
