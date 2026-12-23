@@ -343,6 +343,7 @@ describe('createItemTurnRouter', () => {
     expect(steerText).toHaveBeenCalledWith(session, {
       text: formatItemTurn(payload, { username: 'alice', body: 'fetched body', convoId: 'c1' }),
       cause: expect.objectContaining({ kind: action === 'tap' ? 'item_tap' : 'item_reply' }),
+      preview: `📌 #${base.num} ${base.title}`,
       source: { item_id: base.item_id, comment_id: 'ic' },
     });
     expect(deps.queueText).not.toHaveBeenCalled();

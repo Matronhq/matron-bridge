@@ -24,7 +24,7 @@ function sourceOf(name) {
 
 const LIFTED = [
   'reportSessionSendFailure', 'notifyFinalUndeliveredQueue', 'retireSupersededQuestionCard', 'noteQuestionPromptEcho', 'journalHandleInboundEvent',
-  'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerRefusal', 'claudeSteerEligible', 'codexItemSteerRefusal', 'logItemReplyWait', 'trySteerEntry', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
+  'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerRefusal', 'claudeSteerEligible', 'codexItemSteerRefusal', 'logItemReplyWait', 'requeueRefusedItemSteer', 'trySteerEntry', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
   'requeueSteeredMessages', 'settleDroppedSteers', 'releaseSteersToCli', 'requeueCancelledSteer',
   'requeueFailedSteer', 'supersedePromptsForSteerHold', 'beginHeldSteerTurn', 'releaseStaleSteerHold',
   'steerQueuedIntoOpenTurn', 'handleClaudeEvent', 'journalRouteTextToSession', 'killSession', 'recreateSession',
@@ -1280,11 +1280,33 @@ describe('item replies into a running Codex turn', () => {
   it('keeps the reply queued for the turn end when Codex refuses the steer', async () => {
     const steerFn = vi.fn(async () => false);
     const h = setup({ session: codexSession(steerFn), chatSteer: false, itemSteer: true });
-    const reply = entry('Yes', itemReply);
+    const waiting = markBridgeOrigin(entry('reminder text', [{ kind: 'reminder', ref: 'r', at: 1 }]));
+    h.session.queuedMessages = [waiting];
+    h.session.queueNotifications = ['waiting-card'];
+    h.context.journalQueueMedia = vi.fn(async () => {});
+    const reply = Object.assign(entry('Yes', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' }, itemPreview: '📌 #7 Ship it?' });
     expect(h.context.trySteerEntry(h.session, reply)).toBe(steer.CODEX_STEER_NOTICE);
     await settle();
-    expect(h.session.queuedMessages).toEqual([reply]);
+    // Queued the way the item router queues, behind what was waiting: not
+    // pushed in front of it, and with a card of its own.
+    expect(h.session.queuedMessages).toEqual([waiting]);
+    expect(h.session.queueNotifications).toEqual(['waiting-card']);
+    expect(h.context.journalQueueMedia).toHaveBeenCalledWith(h.session, {
+      blocks: [{ type: 'text', text: 'Yes' }], mirrorToJournal: false, preview: '📌 #7 Ship it?', fullText: 'Yes',
+      source: { item_id: 'it_1', comment_id: 'cm_1' }, cause: itemReply,
+    });
     expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+  });
+
+  it('leaves the cards of entries still waiting alone when Codex takes the reply', async () => {
+    const h = setup({ session: codexSession(vi.fn(async () => true)), chatSteer: false, itemSteer: true });
+    const waiting = markBridgeOrigin(entry('reminder text', [{ kind: 'reminder', ref: 'r', at: 1 }]));
+    h.session.queuedMessages = [waiting];
+    h.session.queueNotifications = ['waiting-card'];
+    expect(h.context.trySteerEntry(h.session, entry('Yes', itemReply))).toBe(steer.CODEX_STEER_NOTICE);
+    await settle();
+    expect(h.session.queuedMessages).toEqual([waiting]);
+    expect(h.session.queueNotifications).toEqual(['waiting-card']);
   });
 
   it('queues a typed chat message to Codex as before', () => {
