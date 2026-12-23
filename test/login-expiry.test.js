@@ -33,6 +33,9 @@ describe('isLoginExpiredText', () => {
     'Not logged in · Please run /login',
     'Invalid API key · Please run /login',
     `  ${RAW}\n`,
+    // Newer Claude Code: a login past its maximum age, which only a fresh sign-in fixes.
+    'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs',
+    'Login reached its time limit · Please run /login',
   ])('matches %j', (text) => {
     expect(isLoginExpiredText(text)).toBe(true);
   });
@@ -43,6 +46,7 @@ describe('isLoginExpiredText', () => {
     // A reply that quotes the error is not the error.
     `The session posted "${RAW}" earlier.`,
     `${RAW}\n\nHere is what I found in the logs.`,
+    'Your login reached its time limit yesterday, so I signed in again.',
     '',
     null,
     undefined,
@@ -176,13 +180,16 @@ describe('login-expiry wiring (source inspection)', () => {
   it('swaps the error record text in the assistant case', () => {
     const c = slice("    case 'assistant': {", "    case 'result': {");
     expect(c).toContain('if (loginExpiredFromAssistantEvent(event)) {');
+    expect(c).toContain('if (claudeLoginConfirmed(event)) claudeLogin.ok();');
+    expect(c).toContain('claudeLogin.fail(classifyClaudeAuthText(textParts[0]));');
     expect(c).toContain("const line = noteLoginExpired(session, messageId ?? Symbol('login-card'));");
     expect(c).toContain('textParts = line ? [line] : [];');
   });
 
   it('swaps a login error in the print-mode result text', () => {
     const c = slice("    case 'result': {", '    default:');
-    expect(c).toContain('if (isLoginExpiredText(text)) text = noteLoginExpired(session);');
+    expect(c).toMatch(/if \(isLoginExpiredText\(text\)\) \{\s*claudeLogin\.fail\(classifyClaudeAuthText\(text\)\);\s*text = noteLoginExpired\(session\);/);
+    expect(c).toContain('if (!event.is_error) claudeLogin.ok();');
   });
 
   it('files the notice against the session conversation', () => {

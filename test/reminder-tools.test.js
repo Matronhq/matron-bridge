@@ -6,7 +6,7 @@ import { createTimerStore, MIN_TIMER_MS, MAX_TIMER_MS } from '../lib/timer-comma
 const HOUR = 3_600_000;
 const NOW = new Date(2026, 8, 17, 10, 0, 0, 0).getTime(); // local 10:00
 
-function fixture({ announce, restartNotes } = {}) {
+function fixture({ announce, announceCancel, restartNotes } = {}) {
   const saves = [];
   const store = createTimerStore({
     load: () => null,
@@ -19,10 +19,11 @@ function fixture({ announce, restartNotes } = {}) {
   const session = { journalConvoId: 'c1' };
   const sessions = new Map([['!r:s', session]]);
   const announceFn = announce || vi.fn(async () => {});
+  const announceCancelFn = announceCancel || vi.fn(async () => {});
   const h = createReminderHandlers({
-    sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, timerStore: store, now: () => NOW, announce: announceFn, restartNotes,
+    sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, timerStore: store, now: () => NOW, announce: announceFn, announceCancel: announceCancelFn, restartNotes,
   });
-  return { h, store, saves, session, announce: announceFn };
+  return { h, store, saves, session, announce: announceFn, announceCancel: announceCancelFn };
 }
 
 describe('reminder handlers', () => {
@@ -54,6 +55,14 @@ describe('reminder handlers', () => {
     const r = await h.create({ roomId: '!r:s', text: 'standup', at: '14:30' });
     expect(r.status).toBe(201);
     expect(r.body.reminder.in_ms).toBe(4.5 * HOUR);
+  });
+
+  it('`in` reaches a year ahead', async () => {
+    const { h } = fixture();
+    for (const d of ['8d', '30d', '52w', '365d', '366d']) {
+      const r = await h.create({ roomId: '!r:s', text: d, in: d });
+      expect(r.status, d).toBe(201);
+    }
   });
 
   it('hold_awake is persisted on the record so the keep-awake marker and the reaper see it', async () => {
@@ -102,7 +111,8 @@ describe('reminder handlers', () => {
     expect((await h.create({ roomId: '!r:s', text: 'x', in: 'soon' })).status).toBe(400);
     expect((await h.create({ roomId: '!r:s', text: 'x', at: '25:00' })).status).toBe(400);
     expect((await h.create({ roomId: '!r:s', text: 'x', in: '1s' })).body.error).toMatch(/too soon/);
-    expect((await h.create({ roomId: '!r:s', text: 'x', in: '8d' })).body.error).toMatch(/too far/);
+    expect((await h.create({ roomId: '!r:s', text: 'x', in: '367d' })).body.error).toMatch(/too far/);
+    expect((await h.create({ roomId: '!r:s', text: 'x', in: '8d', hold_awake: true })).body.error).toMatch(/^hold_awake is only for reminders up to 7d away/);
     expect((await h.create({ roomId: '!r:s', text: 'x', in: '1h', hold_awake: 'yes' })).status).toBe(400);
     expect(MIN_TIMER_MS).toBeLessThan(MAX_TIMER_MS);
   });
@@ -136,6 +146,21 @@ describe('reminder handlers', () => {
     expect((await h.cancel({ roomId: '!r:s', id: 'all' })).body.cancelled.map(x => x.text)).toEqual(['b']);
     expect((await h.cancel({ roomId: '!r:s', id: 'all' })).status).toBe(404);
     expect(store.listForConvo('other')).toHaveLength(1);
+  });
+
+  it('cancel announces what it cancelled into the chat, and only then', async () => {
+    const { h, session, announceCancel } = fixture();
+    const a = await h.create({ roomId: '!r:s', text: 'a', in: '1h' });
+    await h.cancel({ roomId: '!r:s', id: 999 });
+    expect(announceCancel).not.toHaveBeenCalled();
+    await h.cancel({ roomId: '!r:s', id: a.body.reminder.id });
+    expect(announceCancel).toHaveBeenCalledWith(session, [expect.objectContaining({ id: a.body.reminder.id, text: 'a' })]);
+  });
+
+  it('a failed cancel announcement never fails the cancel', async () => {
+    const { h } = fixture({ announceCancel: async () => { throw new Error('chat down'); } });
+    const a = await h.create({ roomId: '!r:s', text: 'a', in: '1h' });
+    expect((await h.cancel({ roomId: '!r:s', id: a.body.reminder.id })).status).toBe(200);
   });
 
   it('cancel takes the number as a string too, as some MCP clients send it ("261", "#261")', async () => {
@@ -226,6 +251,40 @@ describe('daily repeating reminders (repeat + tz)', () => {
     expect(store.listForConvo('c1')).toEqual([]);
   });
 
+  it('`at` takes a date and time, in tz or this box\'s zone, weeks ahead', async () => {
+    const { h } = daily();
+    // 24 Dec is GMT in London: 09:00 local is 09:00Z.
+    let r = await create(h, { at: '2026-12-24 09:00', tz: 'Europe/London' });
+    expect(r.status).toBe(201);
+    expect(r.body.reminder.fire_at).toBe('2026-12-24T09:00:00.000Z');
+    // ISO T form, a meridiem, and a summer date (BST, +1).
+    r = await create(h, { at: '2027-06-01T9am', tz: 'Europe/London' });
+    expect(r.body.reminder.fire_at).toBe('2027-06-01T08:00:00.000Z');
+    r = await create(h, { at: '2027-01-21 14:30', tz: 'America/New_York' });
+    expect(r.body.reminder.fire_at).toBe('2027-01-21T19:30:00.000Z');
+    // No tz: the box's own zone.
+    r = await create(h, { at: '2026-11-02 10:00' });
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(new Intl.DateTimeFormat('en-GB', { timeZone: zone, dateStyle: 'short', timeStyle: 'short' }).format(Date.parse(r.body.reminder.fire_at))).toBe('02/11/2026, 10:00');
+  });
+
+  it('rejects a dated `at` with no time, a past date, an unreal date, one past a year, and one with repeat', async () => {
+    const { h, store } = daily();
+    const err = async (extra) => {
+      const r = await create(h, extra);
+      expect(r.status, JSON.stringify(extra)).toBe(400);
+      return r.body.error;
+    };
+    expect(await err({ at: '2026-12-24' })).toMatch(/needs a time too/);
+    expect(await err({ at: '2026-12-24 25:00' })).toMatch(/needs a time too/);
+    expect(await err({ at: '2026-02-30 09:00' })).toMatch(/not a real date/);
+    expect(await err({ at: '2026-09-01 09:00', tz: 'Europe/London' })).toMatch(/has already passed/);
+    expect(await err({ at: '2028-01-01 09:00', tz: 'Europe/London' })).toMatch(/too far ahead/);
+    expect(await err({ at: '2026-12-24 08:00', repeat: 'daily' })).toMatch(/not a date/);
+    expect(await err({ at: '2026-12-24 08:00', hold_awake: true })).toMatch(/^hold_awake is only for/);
+    expect(store.listForConvo('c1')).toEqual([]);
+  });
+
   it('list shows a repeating reminder as repeating, with its next fire', async () => {
     const { h } = daily();
     await create(h, { at: '08:00', repeat: 'daily', tz: 'Europe/London' });
@@ -248,12 +307,21 @@ describe('daily repeating reminders (repeat + tz)', () => {
 describe('restart_note', () => {
   const notesStub = () => ({ put: vi.fn() });
 
+  it('stores the causes of the turn that wrote the note', async () => {
+    const restartNotes = notesStub();
+    const { h, session } = fixture({ restartNotes });
+    const causes = [{ kind: 'user_message', ref: 'c1:3', at: 1 }];
+    session.currentTurn = { causes, startedAt: 1 };
+    await h.create({ roomId: '!r:s', text: 'n', restart_note: true });
+    expect(restartNotes.put).toHaveBeenCalledWith('c1', 'n', causes);
+  });
+
   it('holds a note for the calling conversation and arms no timer', async () => {
     const restartNotes = notesStub();
     const { h, store, saves } = fixture({ restartNotes });
     const r = await h.create({ roomId: '!r:s', text: ' resume the migration ', restart_note: true });
     expect(r.status).toBe(201);
-    expect(restartNotes.put).toHaveBeenCalledWith('c1', ' resume the migration ');
+    expect(restartNotes.put).toHaveBeenCalledWith('c1', ' resume the migration ', null);
     expect(store.listForConvo('c1')).toHaveLength(0);
     expect(saves).toHaveLength(0);
   });

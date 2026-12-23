@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
-import { missionLine, formatStartAck, formatCreateAck, formatMilestoneAck, formatMissionDetail, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck, statusLine } from '../lib/missions-format.js';
+import { missionLine, formatStartAck, formatCreateAck, formatMilestoneAck, titleCheckNudge, TITLE_CHECK_EVERY, formatMissionDetail, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck, statusLine } from '../lib/missions-format.js';
 
 // Real journal response bodies (see the file's _source): these renderers are
 // the only place the bridge reads the mission JSON, so the contract is
@@ -92,6 +92,9 @@ describe('missions-format', () => {
   it('join, leave and update acks', () => {
     expect(formatJoinAck({ mission })).toBe("Joined mission #61 \"Missions\" (id ms_1) — it is now this conversation's current mission: milestones and new items go there by default. Missions it was already on stay linked; mission_leave N ends one");
     expect(formatJoinAck({})).toBe("Joined — it is now this conversation's current mission");
+    expect(formatJoinAck({ mission: { ...mission, name: 'UI' }, role: 'Track D' })).toMatch(/\. Your role on it is "Track D"\. Chats named after the mission show it after the mission name; sub-chats, rooms and private missions' chats keep their own names$/);
+    expect(formatJoinAck({ mission, role: null })).toMatch(/\. Role cleared$/);
+    expect(formatJoinAck({ mission, role_ignored: 'old journal' })).toMatch(/\. old journal$/);
     expect(formatLeaveAck({ left: 61, current: { num: 3, title: 'Other' } })).toBe('Left mission #61 — the current mission is now #3 "Other"');
     expect(formatLeaveAck({ left: 61, current: null })).toBe('Left mission #61 — this conversation has no current mission now; mission_join one before posting milestones');
     expect(formatLeaveAck({ left: 61 })).toBe('Left mission #61');
@@ -230,6 +233,15 @@ describe('missions-format against real journal response bodies', () => {
     expect(formatMissionList({})).toBe('No missions.');
   });
 
+  it('a refused mission name says so, instead of the generic limits sentence', () => {
+    for (const op of ['start', 'create', 'update']) {
+      expect(formatJournalError(op, { error: 'bad_request', detail: 'name_too_long' })).toBe('the journal rejected the name — a mission name is at most 80 characters (at most 20 on a journal from before the longer names); shorten it, the title can say the rest; nothing changed');
+      expect(formatJournalError(op, { error: 'bad_request', detail: 'bad_name' })).toMatch(/^the journal rejected the name — it must be a single line/);
+    }
+    // Any other 400 keeps the generic sentence.
+    expect(formatJournalError('create', { error: 'bad_request', detail: 'title_too_long' })).toMatch(/^the journal rejected it — check the number and the limits/);
+  });
+
   it('status errors: bad_request names the limits AND an old journal; forbidden and closed are sentences', () => {
     expect(formatJournalError('status', shapes.error_400_bad_request)).toBe('the journal rejected the status — it must be 1–600 characters after trimming, with no control characters other than newlines and tabs (a journal older than mission status rejects every status: deploy the journal update)');
     // Every other op keeps the existing sentence.
@@ -244,5 +256,27 @@ describe('formatBlocked, hand-over in flight', () => {
     const text = 'a hand-over of this mission or project is waiting; move it after it is answered';
     expect(formatBlocked({ error: 'conflict', blocked_by: 'handover_pending' })).toBe(text);
     expect(formatBlocked({ error: 'handover_pending' })).toBe(text);
+  });
+
+  describe('title check nudge on the milestone ack', () => {
+    const ack = (milestones) => formatMilestoneAck({ milestone: { num: 9 }, mission: { num: 4, title: 'Fix the thing', milestones } });
+
+    it('asks the session to check its title on every 100th milestone', () => {
+      expect(TITLE_CHECK_EVERY).toBe(100);
+      for (const count of [100, 200, 700]) {
+        const out = ack(count);
+        expect(out.startsWith('Milestone #9 posted to mission #4 "Fix the thing"\n')).toBe(true);
+        expect(out).toContain(`This mission now has ${count} milestones`);
+        expect(out).toMatch(/mission_create .*mission_join .*item_move/);
+      }
+    });
+
+    it('stays silent in between, and on a missing or odd count', () => {
+      for (const count of [1, 99, 101, 150, 0, -100, undefined, null, 'lots', 100.5]) {
+        expect(ack(count)).toBe('Milestone #9 posted to mission #4 "Fix the thing"');
+        expect(titleCheckNudge({ milestones: count })).toBe('');
+      }
+      expect(titleCheckNudge(undefined)).toBe('');
+    });
   });
 });

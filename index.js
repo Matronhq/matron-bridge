@@ -1,9 +1,61 @@
 import dotenv from 'dotenv';
-// Deploy preflight: every static import in this file has loaded by the time this
-// line runs. Exit here, before dotenv, config parsing, timers or connections.
-// Startup code added to this file must stay below this line.
-if (process.env.MATRON_BRIDGE_PREFLIGHT === 'module') process.exit(0);
-dotenv.config({ override: true });
+import fs from 'fs';
+import path from 'path';
+import { serviceOverrides } from './lib/code-update-restart.js';
+// Deploy preflight. Two modes, both run by lib/code-update-restart.js (and
+// module mode by deploy.sh / deploy.ps1) in a child process before a restart:
+//   module  every static import in this file has loaded by the time this line
+//           runs; exit here, before dotenv, config parsing, timers or
+//           connections. Startup code added to this file must stay below it.
+//   gate    load .env and validate the configuration the way startup reads it,
+//           with no startup effects (no listeners, timers, connections or
+//           writes), then exit 0 or 1. A restart onto a checkout whose .env no
+//           longer loads would otherwise leave the bridge down.
+// The marker line below tells a running bridge that this checkout has a gate
+// mode; an older checkout ignores the variable and would boot for real.
+export const PREFLIGHT_PROTOCOL = 'gate/1';
+// Any other value, empty included, is ignored and the bridge starts normally,
+// as before gate mode existed.
+const PREFLIGHT_MODE = ['gate', 'module'].includes(process.env.MATRON_BRIDGE_PREFLIGHT)
+  ? process.env.MATRON_BRIDGE_PREFLIGHT : undefined;
+if (PREFLIGHT_MODE === 'module') process.exit(0);
+// The keys .env set at boot, so a restart check can take them out of the
+// child's environment and let the new checkout's own .env decide. A key the
+// service environment set to a different value keeps that value
+// (BOOT_DOTENV_PRIOR), which is what the new checkout boots with if its .env
+// no longer sets the key.
+const BOOT_DOTENV = dotenv.config({ processEnv: {}, override: true }).parsed || {};
+export const BOOT_DOTENV_KEYS = Object.keys(BOOT_DOTENV);
+export const BOOT_DOTENV_PRIOR = serviceOverrides(BOOT_DOTENV, process.env);
+Object.assign(process.env, BOOT_DOTENV);
+if (PREFLIGHT_MODE === 'gate') {
+  // dotenv silently skips a line it cannot parse, and so does startup, so this
+  // only warns, naming the line number and never echoing content. It uses
+  // dotenv's own line pattern, so a value it loads (leading spaces, spaces
+  // around '=', quoted multiline values) is not reported.
+  let text = null;
+  try {
+    text = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8').replace(/\r\n?/g, '\n');
+  } catch { /* no readable .env: startup carries on without one too */ }
+  if (text !== null) {
+    const assignment = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/mg;
+    const covered = [];
+    for (let match; (match = assignment.exec(text));) {
+      if (match[0].length === 0) { assignment.lastIndex++; continue; }
+      covered.push([match.index, match.index + match[0].length]);
+    }
+    let offset = 0;
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; offset += lines[i].length + 1, i++) {
+      const line = lines[i];
+      if (!line.trim() || line.trimStart().startsWith('#')) continue;
+      const start = offset + line.length - line.trimStart().length;
+      if (!covered.some(([from, to]) => start >= from && start < to)) {
+        console.error(`[preflight] warning: .env line ${i + 1} is not a valid assignment and is skipped at startup`);
+      }
+    }
+  }
+}
 import { spawn, execFileSync, execFile } from 'child_process';
 import {
   createCrashWatch, appendCrashLog, truncateSnapshot, describeExit, recoveryPrompt, burstNoticeText, CRASH_BURST_WINDOW_MS,
@@ -14,21 +66,28 @@ import { prepareInlineImage, appendInlineImageBlocks } from './lib/inline-image.
 import { createSendAttachmentHandler, checkLocalUpload, resolveAndUploadLocalFile } from './lib/send-attachment.js';
 import { createPageLinkHandler } from './lib/page-link.js';
 import { pinSessionRoots } from './lib/session-roots.js';
+import v8 from 'node:v8';
+import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
+import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
+import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
 import { createItemsClient } from './lib/items-client.js';
 import { readApprovalConfig } from './lib/approval-config.js';
-import { createApprovalGate } from './lib/approval-gate.js';
+import { createApprovalGate, approvalKindsReport } from './lib/approval-gate.js';
 import { createApprovalFiles, defaultApprovalFilesDir } from './lib/approval-files.js';
 import { createApprovalPaths } from './lib/approval-paths.js';
 import { createBoxLock } from './lib/box-lock.js';
 import { createAccountLock, ACCOUNT_LOCKED_LINE } from './lib/account-lock.js';
 import { createTapVerifier } from './lib/items-approval.js';
+import { createSensitiveView, viewItemTitle, viewItemBody, sweepViewCards, VIEW_ACTION, VIEW_LABEL } from './lib/sensitive-view.js';
+import { createJournalRequester } from './lib/journal-http.js';
 import { createTransferClient } from './lib/transfer-client.js';
 import { createTransferSender } from './lib/transfer-sender.js';
 import { createTransferOutcomeNotify } from './lib/transfer-outcome.js';
 import { createTransferReceiver } from './lib/transfer-receiver.js';
 import { createItemsHandlers } from './lib/items-tools.js';
+import { redactViewerLinkFields } from './lib/viewer-link-redaction.js';
 import { createReminderHandlers } from './lib/reminder-tools.js';
 import { createRestartNotes, takeNoteDeliveries, restartNoteTurnText } from './lib/restart-notes.js';
 import { createNoteDelivery } from './lib/restart-note-delivery.js';
@@ -41,7 +100,7 @@ import { createConsentClient } from './lib/consent-client.js';
 import { createConsentHandlers, formatConsentNudge } from './lib/consent-tools.js';
 import { createSharingClient } from './lib/sharing-client.js';
 import { personOfSender, personLabel, foreignFlagPath, setForeignFlag, clearForeignFlag, foreignHookOutput, claudeSessionFlagKey, claudeSessionFlagDir } from './lib/foreign-turn.js';
-import { foreignGateBlockedReason, managedHookPolicy } from './lib/claude-managed-settings.js';
+import { foreignGateBlockedReason, managedHookPolicy, managedBypassDisabled } from './lib/claude-managed-settings.js';
 import { createForeignSessions } from './lib/foreign-session.js';
 import { createSharingHandlers } from './lib/sharing-tools.js';
 import { createUnseenClient } from './lib/unseen-client.js';
@@ -76,8 +135,6 @@ import { createCleanupService, discardQuestion, verifyDiscardTap } from './lib/w
 import { extractWorktreeFlag, worktreeHeaderLine, worktreeNoticeBlock } from './lib/worktree.js';
 import { createServer } from 'http';
 import { createHmac, randomUUID, randomBytes } from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import os from 'os';
@@ -101,6 +158,7 @@ import {
   parseDefaultExtras,
   resolveDefaultExtras,
 } from './lib/mcp-config.js';
+import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
 import { writeSavedMediaFile, makeIdentityAwareCleanup } from './lib/saved-media-file.js';
@@ -108,7 +166,6 @@ import { INFLIGHT_MEDIA_REPLACE_REFUSAL } from './lib/session-replace-guard.js';
 import {
   resolveInteractive,
   resolveModel,
-  resolveEffort,
   normalizeModeArg,
   modeLabel,
   modeButtons,
@@ -119,13 +176,14 @@ import {
   shouldRunEffortFlowReturn,
   effortFlowHoldsInput,
 } from './lib/session-mode.js';
-import { switchEffortInSession, planPrintEffortSwitch, effortButtons, effortOptions, effortLabel, VALID_EFFORT_HINT, isSpawnEffortArg, normalizeEffortArg, VALID_SPAWN_EFFORT_HINT } from './lib/effort-command.js';
+import { resolveClaudeSpawnEffort, switchEffortInSession, planPrintEffortSwitch, effortButtons, effortOptions, effortLabel, VALID_EFFORT_HINT, isSpawnEffortArg, normalizeEffortArg, VALID_SPAWN_EFFORT_HINT } from './lib/effort-command.js';
 import {
   noteEffortWrite,
   noteEffortConfirmationPrompt,
   noteEffortConfirmationAnswer,
   noteEffortIdle,
   trackedEffort,
+  chosenEffort,
   armEffortAutoConfirm,
   effortAutoConfirmResponse,
 } from './lib/effort-tracker.js';
@@ -136,7 +194,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 import { parseTimerCommand, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
-import { promptButtons, promptResponseForButton } from './lib/prompt-buttons.js';
+import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
 import { sendDelayedPromptAnswer, writePromptAnswer } from './lib/prompt-answer-delivery.js';
@@ -144,6 +202,7 @@ import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watche
 import {
   setupCodexWatcherForSession,
 } from './lib/codex-watcher-setup.js';
+import { createClaudeAvailability } from './lib/claude-paths.js';
 import { detectCodexBinary, launchWithCodexSinkEnv, pruneStaleCodexSinks, removeCodexSinkForSession } from './lib/codex-paths.js';
 import { hookEntry } from './lib/hook-command.js';
 import { liveLogDir, liveLogPath as liveLogPathFor, openOwnLiveLog } from './lib/live-log-dir.js';
@@ -164,16 +223,18 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomMessageCause, queueCauses, tagCauses } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
-import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
+import { createClaudePublishGuard, PENDING_REDACTION_TEXT } from './lib/claude-publish.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
-import { parseUsageLimits, formatLimits, createUsageMissLogger, usageFetchTimeoutMs } from './lib/usage-limits.js';
+import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_LOGIN_PROBE_MIN_MS } from './lib/login-health.js';
+import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
+import { apiBodyLimit, createApiBodyCap } from './lib/api-body-limit.js';
 import { readSessionSummary, listSessionSummaries, listSessionIdsByMtime, pathExists } from './lib/session-summary.js';
 import {
   extractForceFlag,
@@ -212,12 +273,13 @@ import { createSelfRestartHandler } from './lib/self-restart.js';
 import { createSelfCompactHandler } from './lib/self-compact.js';
 import { createRecentFolders } from './lib/recent-folders.js';
 import { atomicWriteFileSync } from './lib/atomic-write.js';
+import { ensurePrivateDir } from './lib/private-dir.js';
 import { shouldAnnounceOnline, recordOnlineAnnounced } from './lib/announce-once.js';
 import { createInflightMarker } from './lib/inflight-marker.js';
-import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
+import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
 import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
-import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardRootBypass, ROOT_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
+import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
 import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
@@ -234,31 +296,35 @@ import { quotedField, peerField, frameSafeBody, PEER_NAME_MAX } from './lib/peer
 import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
+import { beginInflightInput, hasInflightInput } from './lib/inflight-input.js';
 import { createItemTurnRouter } from './lib/items-turn.js';
+import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-text.js';
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
 import { createSecretRequests, isOwnSecretFileName, requestSecretForSession } from './lib/secret-requests.js';
+import { buildSecretLinks } from './lib/secret-links.js';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush } from './lib/queue-flush.js';
 import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
   canSteerClaude, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
-  steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
+  claudeItemSteerEnabled, steerCauseKinds, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
 } from './lib/claude-steer.js';
 import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
 import { seedJournalTitle, applyFallbackTitle, withSessionShort, titleMarkerFor, recordTitleEarned } from './lib/journal-title-seed.js';
-import { createSummaryModel } from './lib/summary-model.js';
+import { createSummaryModel, parseSummaryProviders } from './lib/summary-model.js';
 import { createSummaryModelNag } from './lib/summary-model-nag.js';
+import { createApprovalKeyNotice } from './lib/approval-key-notice.js';
 import { createLoginExpiryNotice, isLoginExpiredText, loginExpiredFromAssistantEvent, loginExpiredMessage, loginExpiredCardText, loginButtons } from './lib/login-expiry.js';
 import { createTitleSummary } from './lib/title-summary.js';
 import { activityStateChanged, truncateActivityDetail, shouldResumeThinkingAfterTool } from './lib/journal-activity.js';
 import { streamRefFor, armReplyRef, settleReplyRef } from './lib/journal-stream.js';
 import { contextFullToNative, briefContextReport } from './lib/context-command.js';
-import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContextTokens, compactTriggerFrom, contextGaugeText, sessionContextWindow, emailFromClaudeConfig, isSidechainEvent, hostVitals, boxVitals, boxVitalsDue, startCpuSampler, stopCpuSampler, statusRepaintDue } from './lib/session-status.js';
+import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContextTokens, compactTriggerFrom, contextGaugeText, sessionContextWindow, claudeIdentityFromConfig, isSidechainEvent, hostVitals, boxVitals, boxVitalsDue, startCpuSampler, stopCpuSampler, statusRepaintDue } from './lib/session-status.js';
 import { stallFromAssistantEvent, stallResetsAt } from './lib/stall-detector.js';
 import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fable-fallback.js';
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
-import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind } from './lib/system-notice.js';
+import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
 import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
@@ -284,22 +350,28 @@ import {
 } from './lib/agent-handoff.js';
 import { CodexExecSession, contentBlocksToCodexPrompt, normalizeCodexSandbox, normalizeCodexNetworkAccess } from './lib/codex-session.js';
 import { CodexAppServerSession, codexInput } from './lib/codex-app-session.js';
+import { codexForeignEnabled, codexForeignStaticBlock, createGuest } from './lib/codex-foreign-gate.js';
 import { wireCodexAppSession } from './lib/codex-app-wiring.js';
-import { stripJournalCreds } from './lib/journal-cred-scope.js';
-import { buildClaudeSpawnEnv, buildCodexSpawnEnv } from './lib/spawn-env.js';
+import { stripJournalCreds, setBridgeConfigKeys } from './lib/journal-cred-scope.js';
+import { buildClaudeSpawnEnv, buildCodexSpawnEnv, readClaudeVersion } from './lib/spawn-env.js';
 import { createJournalReadProxy } from './lib/journal-read-proxy.js';
 import { loopbackRefusal } from './lib/loopback-guard.js';
 import { bridgeRestartResponse } from './lib/bridge-restart.js';
 import { createApiAuth, viewerApiKey, apiAuthRefusal, namedSessionRoom, operatorHeaderPath } from './lib/api-auth.js';
 import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
-import { trimChatHistory } from './lib/chat-history-cap.js';
-import { codexMcpConfig } from './lib/codex-mcp.js';
+import { trimChatHistory, compactIdleRecords } from './lib/chat-history-cap.js';
+import { codexMcpPlan } from './lib/codex-mcp.js';
+import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
-import { createCodexLimitsRefresher, BOX_STATUS_REPUBLISH_MS } from './lib/box-status.js';
+import { deepseekKeyEnv } from './lib/deepseek-provider.js';
+import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
+
+// Child processes get the .env keys only by allowlist (lib/journal-cred-scope.js).
+setBridgeConfigKeys(BOOT_DOTENV_KEYS);
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
 const DEFAULT_BRIDGE_CODEX_MD_PATH = path.join(__dirname, 'BRIDGE_CODEX.md');
@@ -310,6 +382,33 @@ const FALLBACK_BRIDGE_PROMPT = 'You are running through a remote Matron bridge. 
 const FALLBACK_CODEX_BRIDGE_PROMPT = 'You are running through Matron chat. Work within the configured sandbox. Use native approval requests for actions requiring extra permission. Never post secrets in chat.';
 
 // --- Config ---
+
+// Gate mode refuses only what startup itself fails on. A value startup warns
+// about and replaces is reported on stderr (key name only, never the value) and
+// still passes.
+if (PREFLIGHT_MODE === 'gate') {
+  try {
+    const env = process.env;
+    const warnInvalid = (name, check) => {
+      if (env[name] !== undefined && !check(env[name])) console.error(`[preflight] warning: ${name} is invalid and is replaced at startup`);
+    };
+    const port = parseInt(env.MATRON_BRIDGE_API_PORT || '9802', 10);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('invalid MATRON_BRIDGE_API_PORT');
+    warnInvalid('MATRON_DEFAULT_AGENT', value => !value || !!normalizeAgent(value));
+    warnInvalid('MATRON_DEFAULT_MODEL', value => !value.trim() || isValidModelArg(value));
+    warnInvalid('MATRON_DEFAULT_EFFORT', value => !value.trim() || isSpawnEffortArg(value));
+    warnInvalid('MATRON_PERMISSION_MODE', value => !value || ['bypass', 'auto'].includes(value));
+    warnInvalid('CODEX_SANDBOX_MODE', value => !value.trim() || ['read-only', 'workspace-write', 'danger-full-access'].includes(value.trim().toLowerCase()));
+    // CODEX_NETWORK_ACCESS and the MATRON_CODE_UPDATE_* values fall back
+    // silently at startup, so there is nothing to refuse or report.
+    // Startup throws on this one.
+    try { parseSummaryProviders(env.SUMMARY_PROVIDERS || undefined); } catch { throw new Error('invalid SUMMARY_PROVIDERS'); }
+    warnInvalid('SHOW_FILE_UPLOAD_TIMEOUT_MS', value => Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 300000);
+  } catch (error) {
+    console.error(`[preflight] ${error.message}`);
+    process.exit(1);
+  }
+}
 
 const ALLOWED_USER_IDS = (process.env.ALLOWED_USER_IDS || '')
   .split(',')
@@ -356,16 +455,20 @@ const DEFAULT_EFFORT = (() => {
 // The `--effort` for a Claude spawn: the explicit option (a spawn's or the
 // Coordinator's pick, or the live level a recreate carries), else the
 // room's persisted level, else the user's default effort, else
-// DEFAULT_EFFORT on a fresh start (defaultEffortNow). null as the option
-// means "no flag" outright, like options.model === null.
-function spawnEffortFor({ option, persisted, resumed }) {
-  if (option === null) return undefined;
-  return resolveEffort({ option, persisted: persisted?.claudeEffort, fallback: defaultEffortNow(), resumed, isSpawnLevel: isSpawnEffortArg });
+// DEFAULT_EFFORT on a fresh start (defaultEffortNow), else xhigh when
+// `model` (the spawn's --model) is an Opus-family model and nothing chose a
+// level (resolveClaudeSpawnEffort). null as the option means "no flag"
+// outright, like options.model === null. Returns { level, implied }.
+function spawnEffortFor({ option, persisted, resumed, model }) {
+  return resolveClaudeSpawnEffort({ option, persisted: persisted?.claudeEffort, fallback: defaultEffortNow(), resumed, model });
 }
 const CODEX_SANDBOX_MODE = normalizeCodexSandbox(process.env.CODEX_SANDBOX_MODE || 'danger-full-access');
 const CODEX_NETWORK_ACCESS = normalizeCodexNetworkAccess(process.env.CODEX_NETWORK_ACCESS);
 // Explicit rollback; never silently replay a failed app-server turn via exec.
 const CODEX_APP_SERVER = process.env.MATRON_CODEX_TRANSPORT !== 'exec';
+// Opt-in: Codex sessions take turns another person started, each in a thread
+// of its own behind a gate hook the bridge verifies first (docs/codex.md).
+const CODEX_FOREIGN_TURNS = codexForeignEnabled();
 const codexThreadLists = new Map();
 // Box-wide default for print-mode Claude sessions: 'bypass' spawns with
 // --dangerously-skip-permissions, 'auto' with Claude Code's auto permission
@@ -382,6 +485,8 @@ const DEFAULT_BYPASS_MODE = MATRON_PERMISSION_MODE !== 'auto';
 // at boot; each affected spawn also downgrades to auto and warns the room.
 if (isRootOutsideSandbox()) {
   console.warn(`[permissions] ${ROOT_BYPASS_WARNING}`);
+} else if (managedBypassDisabled()) {
+  console.warn(`[permissions] ${MANAGED_BYPASS_WARNING}`);
 }
 // Idle reaping: a session is killed if no activity (incoming user message OR
 // outgoing assistant text posted to the chat) is observed within this window.
@@ -439,6 +544,27 @@ const CODE_UPDATE_FORCE_AFTER_MS = parseCodeUpdateMsOrOff(process.env.MATRON_COD
 // them. MATRON_CODE_UPDATE_AUTO_CARRY_ON=0 keeps the tap.
 const CODE_UPDATE_AUTO_CARRY_ON = codeUpdateAutoCarryOnEnabled(process.env.MATRON_CODE_UPDATE_AUTO_CARRY_ON);
 const SELF_RESTART_STAMP_FILE = path.join(os.homedir(), '.matron-bridge-self-restart.json');
+// Restart before the heap runs out (lib/heap-guard.js): over
+// MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
+// the first moment no session holds work; over MATRON_HEAP_FORCE_PCT for a
+// minute, restart at once. MATRON_HEAP_GUARD=0 switches it off.
+const HEAP_GUARD = !/^(0|false|off|no)$/i.test(String(process.env.MATRON_HEAP_GUARD ?? '').trim());
+const HEAP_SOFT_PCT = parseHeapPct(process.env.MATRON_HEAP_RESTART_PCT, HEAP_SOFT_DEFAULT_PCT);
+const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_DEFAULT_PCT);
+// Kill a bridge whose main thread has run no JavaScript for this long
+// (lib/stall-watchdog.js); 0 switches it off.
+const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
+// Notice kinds published as silent events: shown in the chat, but no push
+// and never counted unread. MATRON_SILENT_NOTICE_KINDS, when set, decides.
+// Otherwise, only with MATRON_DISPLAY_MODE_NOTICES=1, the user's display mode
+// (hello_ok's settings and live settings frames, wired in the publisher's
+// onSettings) picks them. With neither, nothing is silent.
+// Applied in one place, noticeSilent(). See lib/system-notice.js.
+const silentNotices = createSilentNotices({
+  envValue: process.env.MATRON_SILENT_NOTICE_KINDS,
+  displayModeNotices: displayModeNoticesEnabled(process.env.MATRON_DISPLAY_MODE_NOTICES),
+  warn: (m) => console.warn(`[notice] ${m}`),
+});
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -455,15 +581,26 @@ const RESUME_READY_HARDCAP_MS = parseInt(process.env.RESUME_READY_HARDCAP_MS || 
 const MAX_MSG_LENGTH = 32768;  // practical size limit for one chat message
 const DEBUG = process.env.DEBUG === '1';
 const INTERACTIVE_MODE = process.env.MATRON_INTERACTIVE_MODE === '1';
-// Mid-turn steering for print-mode Claude (lib/claude-steer.js): a message typed
-// while a turn runs is written into the running turn through flushQueue (the
-// same send-into-turn path Codex steering uses) instead of waiting in the busy
-// queue. Off by default: messages queue in Matron unless
-// MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off.
-const CLAUDE_STEER_ENABLED = claudeSteerEnabled(process.env);
+// Mid-turn steering for print-mode Claude (lib/claude-steer.js): a message
+// that arrives while a turn runs is written into the running turn through
+// flushQueue (the same send-into-turn path Codex steering uses) instead of
+// waiting in the busy queue. Two switches, one per kind of message:
+//   - typed in a conversation: off by default, messages queue in Matron unless
+//     MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off;
+//   - a reply or tap on a tracker item: on by default, unless
+//     MATRON_CLAUDE_QUEUE_ITEM_REPLIES=1|true|on.
+// CLAUDE_STEER_ENABLED is true when either is on: it turns on the stdin
+// bookkeeping every steered write needs (lifecycle uuids, steer holds).
+const CLAUDE_CHAT_STEER_ENABLED = claudeSteerEnabled(process.env);
+const CLAUDE_ITEM_STEER_ENABLED = claudeItemSteerEnabled(process.env);
+const CLAUDE_STEER_ENABLED = CLAUDE_CHAT_STEER_ENABLED || CLAUDE_ITEM_STEER_ENABLED;
+const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABLED, items: CLAUDE_ITEM_STEER_ENABLED });
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
 const SESSIONS_FILE = path.join(os.homedir(), '.claude-matrix-sessions.json');
+// Size of the sessions file at its last read or write, for the [heap] log
+// lines. Declared up here: the file is first read during module load.
+let sessionsFileStats = null;
 // One-time "Bridge online" marker — see lib/announce-once.js.
 const ANNOUNCE_MARKER_FILE = path.join(os.homedir(), '.claude-matrix-announced.json');
 // Durable folder history for the picker (`recent_folders` RPC) — outlives
@@ -518,6 +655,7 @@ function loadLocalMcpOverlay() {
   try {
     return JSON.parse(fs.readFileSync(p, 'utf-8'));
   } catch (e) {
+    if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: mcp-config.local.json is malformed and is ignored at startup');
     console.warn(`[mcp-config] Ignoring malformed mcp-config.local.json: ${e.message}`);
     return null;
   }
@@ -528,48 +666,129 @@ const RAW_MCP_CONFIG = mergeMcpConfigs(
 );
 // The flags /start, /resume, /restart and /workdir accept: one per mcpExtras
 // block in the merged config.
-const KNOWN_MCP_EXTRAS = knownMcpExtras(RAW_MCP_CONFIG);
+// claude.ai connectors (lib/claudeai-connectors.js): off unless the config
+// lists connector tools. The `--connectors` flag exists only when it can do
+// something, and BRIDGE_CLAUDEAI_CONNECTORS=1 turns it on for every session.
+// `connectors` is the name of the flag, so an mcpExtras group of that name is
+// ignored rather than letting one flag mean two things.
+if (Object.prototype.hasOwnProperty.call(RAW_MCP_CONFIG.mcpExtras || {}, CONNECTORS_EXTRA)) {
+  console.warn(`[connectors] "${CONNECTORS_EXTRA}" is reserved for claude.ai connectors; ignoring the mcpExtras group of that name. Rename it to keep using it.`);
+  delete RAW_MCP_CONFIG.mcpExtras[CONNECTORS_EXTRA];
+}
+const CONNECTOR_POLICY = parseConnectorPolicy(RAW_MCP_CONFIG.connectors);
+for (const w of CONNECTOR_POLICY.warnings) console.warn(`[connectors] ${w}`);
+const CONNECTORS_AVAILABLE = hasEnabledConnectors(CONNECTOR_POLICY);
+const KNOWN_MCP_EXTRAS = [...knownMcpExtras(RAW_MCP_CONFIG), ...(CONNECTORS_AVAILABLE ? [CONNECTORS_EXTRA] : [])];
+if (process.env.BRIDGE_CLAUDEAI_CONNECTORS === '1' && !CONNECTORS_AVAILABLE) {
+  console.warn('[connectors] BRIDGE_CLAUDEAI_CONNECTORS=1 but no connector lists any tool in mcp-config(.local).json "connectors"; connectors stay off.');
+}
 // Per-machine baseline of extras applied to every session: the names in
 // MCP_DEFAULT_EXTRAS (e.g. "circleci") plus share's own opt-in above.
 const DEFAULT_MCP_EXTRAS_RAW = effectiveExtras(
   parseDefaultExtras(process.env.MCP_DEFAULT_EXTRAS),
-  resolveDefaultExtras(process.env.SHOW_FILE_DEFAULT_ON),
+  [...resolveDefaultExtras(process.env.SHOW_FILE_DEFAULT_ON), ...(process.env.BRIDGE_CLAUDEAI_CONNECTORS === '1' ? [CONNECTORS_EXTRA] : [])],
 );
 const mcpConfigPathCache = new Map(); // sorted-extras-key -> generated file path
 
-function mcpConfigPathFor(extras = []) {
-  const { config, extras: sorted } = buildMcpServers({
+// Secrets for extras (lib/mcp-secrets.js): one 0600 file per name, outside the
+// repo. The generated config below holds file paths and variable names only.
+const MCP_SECRET_STORE = createMcpSecretStore({ dir: path.join(os.homedir(), '.secrets', 'mcp-extras') });
+for (const problem of validateMcpExtras(RAW_MCP_CONFIG)) console.warn(`[mcp-config] ${problem}`);
+
+// The generated config for one session's extras and the extras left out because a secret they name
+// has not been stored yet. `connectors`: the session uses claude.ai connectors. Its generated file
+// keeps the bridge's own servers fully loaded under tool search (`alwaysLoad`) and lives beside the
+// ordinary one.
+function mcpForSpawn(extras = [], { connectors = false } = {}) {
+  const { config, extras: active, skipped } = buildMcpServers({
     baseConfig: RAW_MCP_CONFIG,
     extras,
     askUserBaseDir: __dirname,
+    secrets: MCP_SECRET_STORE,
   });
-  const key = sorted.join(',');
-  const cached = mcpConfigPathCache.get(key);
-  if (cached) return cached;
-  const suffix = sorted.length ? '.' + sorted.join('-') : '';
-  const p = path.join(__dirname, `.mcp-config-generated${suffix}.json`);
-  fs.writeFileSync(p, JSON.stringify(config, null, 2));
-  mcpConfigPathCache.set(key, p);
-  return p;
+  const key = [active.join(','), ...skipped.map((s) => s.extra)].join('|') + (connectors ? '|connectors' : '');
+  let p = mcpConfigPathCache.get(key);
+  if (!p) {
+    // Connector files start `.mcp-config-generated-connectors`; ordinary ones
+    // never have a `-` straight after `generated`, so no extras name collides.
+    const suffix = active.length ? '.' + active.join('-') : '';
+    p = path.join(__dirname, `.mcp-config-generated${connectors ? '-connectors' : ''}${suffix}.json`);
+    fs.writeFileSync(p, JSON.stringify(connectors ? withAlwaysLoad(config, INFRA_ALWAYS_LOAD_SERVERS) : config, null, 2));
+    mcpConfigPathCache.set(key, p);
+  }
+  return { path: p, skipped };
+}
+
+function mcpConfigPathFor(extras = [], opts = {}) {
+  return mcpForSpawn(extras, opts).path;
+}
+
+// Said in chat once the session exists (sendToRoom journals only for a
+// registered session), for each extra that was left out.
+function postSkippedExtrasNotice(roomId, skipped) {
+  for (const entry of skipped || []) {
+    Promise.resolve(sendToRoom(roomId, skippedExtraNotice(entry))).catch(() => {});
+  }
+}
+
+// Servers kept fully loaded when tool search is forced on for connector sessions.
+const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
+
+// Whether this session really uses connectors: the extra is on AND the gate
+// that enforces the allow list can run (managed settings may stop the bridge's
+// inline hooks). When it cannot, the session stays strict and says why.
+// `claude --version` for the binary a session would launch, read on every
+// connectors launch (no cache: a later install or PATH change must be seen).
+// With the PATH a session gets (node's bin first), not the bridge's own, and
+// the session's workdir, which Windows searches before PATH.
+function installedClaudeVersion(cwd) {
+  return readClaudeVersion({ cwd, exec: execFileSync });
+}
+
+function connectorsEnabledFor(extras, cwd) {
+  if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return { on: false, refusal: null };
+  const refusal = connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion(cwd));
+  if (refusal) console.warn(`[connectors] ${refusal}`);
+  return { on: !refusal, refusal };
+}
+
+// Said in chat once the session exists (sendToRoom journals only for a
+// registered session), like postSkippedExtrasNotice.
+function postConnectorsRefusal(roomId, refusal) {
+  if (refusal) Promise.resolve(sendToRoom(roomId, refusal)).catch(() => {});
+}
+
+// What a connectors session adds to its inline --settings: local servers kept
+// from loading, plus the allow-list gate's policy (lib/claudeai-connectors.js).
+function connectorFenceFor(cwd, extras) {
+  const own = Object.keys(buildMcpServers({ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname, secrets: MCP_SECRET_STORE }).config.mcpServers);
+  const { deniedMcpServers, gatePolicy, warnings } = connectorSettingsFragment({
+    own, policy: CONNECTOR_POLICY.servers, localNames: discoverLocalMcpServerNames({ cwd }),
+  });
+  for (const w of warnings) console.warn(`[connectors] ${w}`);
+  return { deniedMcpServers, gatePolicy };
 }
 
 // Eagerly materialise the default (no-extras) config so the file exists on
 // disk by the time any session spawns. Per-extras variants are generated
 // lazily on first use.
-mcpConfigPathFor([]);
+if (!PREFLIGHT_MODE) mcpConfigPathFor([]);
 // Every server a session of this bridge can be running — the always-on set
 // and each extras group, local overlay included — resolved exactly as the
 // spawn resolves them (absolute paths, macify). The idle reaper uses these
 // to tell claude's own MCP servers from work in flight (lib/work-hold.js).
 const MCP_SERVER_SIGNATURES = mcpServerSignatures(
   [[], ...KNOWN_MCP_EXTRAS.map((ex) => [ex])].flatMap((extras) =>
-    Object.values(buildMcpServers({ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname }).config.mcpServers)),
+    Object.values(buildMcpServers({ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname,
+      // Whether or not a secret is stored yet, so a later one is still recognised.
+      secrets: { has: () => true, fileFor: (n) => MCP_SECRET_STORE.fileFor(n) } }).config.mcpServers)),
 );
 // Drop (and warn about) any machine default that names an extra no config block
 // defines. buildMcpServers would silently ignore it at spawn time, so filtering
 // here keeps /start and /restart from advertising an extra that never loads.
 const DEFAULT_MCP_EXTRAS = DEFAULT_MCP_EXTRAS_RAW.filter((ex) => {
   if (KNOWN_MCP_EXTRAS.includes(ex)) return true;
+  if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: MCP_DEFAULT_EXTRAS names an unknown extra, ignored at startup');
   console.warn(`[mcp-config] MCP_DEFAULT_EXTRAS lists "${ex}" but no mcpExtras["${ex}"] block exists (in mcp-config.json or mcp-config.local.json); it will be ignored.`);
   return false;
 });
@@ -582,7 +801,7 @@ const PLUGIN_CACHE_DIR = process.env.BRIDGE_PLUGIN_CACHE_DIR
   ? expandHome(process.env.BRIDGE_PLUGIN_CACHE_DIR)
   : path.join(os.homedir(), '.claude-matrix-bridge', 'empty-plugin-cache');
 try {
-  fs.mkdirSync(PLUGIN_CACHE_DIR, { recursive: true });
+  if (!PREFLIGHT_MODE) fs.mkdirSync(PLUGIN_CACHE_DIR, { recursive: true });
 } catch (e) {
   console.warn(`[plugin-cache] Could not create ${PLUGIN_CACHE_DIR}: ${e.message}`);
 }
@@ -716,8 +935,10 @@ const NOTICES_BLOCKS = loadNoticesBlock({
 const _rawLiveOutputTtl = parseInt(process.env.MATRON_LIVE_OUTPUT_TTL || '86400', 10);
 const LIVE_OUTPUT_TTL = Number.isFinite(_rawLiveOutputTtl) && _rawLiveOutputTtl > 0 ? _rawLiveOutputTtl : 86400;
 const liveOutputStore = createLiveOutputStore({ ttlSeconds: LIVE_OUTPUT_TTL });
-sweepOrphanedLogs(liveLogDir(), LIVE_OUTPUT_TTL);
-setInterval(() => liveOutputStore.gcExpired(), 60_000).unref();
+if (!PREFLIGHT_MODE) {
+  sweepOrphanedLogs(liveLogDir(), LIVE_OUTPUT_TTL);
+  setInterval(() => liveOutputStore.gcExpired(), 60_000).unref();
+}
 if (!HMAC_SECRET || !VIEWER_BASE_URL) {
   console.warn('[viewer] HMAC_SECRET or VIEWER_BASE_URL unset — file links and secure secret/sensitive-data links disabled');
 }
@@ -734,13 +955,35 @@ function resolveJournalToken() {
     try {
       return fs.readFileSync(file, 'utf-8').trim();
     } catch (e) {
-      console.warn(`[journal] Could not read JOURNAL_TOKEN_FILE ${file}: ${e.message}`);
+      if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: JOURNAL_TOKEN_FILE cannot be read');
+      // The gate's output is relayed, so it never carries the path or the error text.
+      else console.warn(`[journal] Could not read JOURNAL_TOKEN_FILE ${file}: ${e.message}`);
       return '';
     }
   }
   return (process.env.JOURNAL_TOKEN || '').trim();
 }
 const _journalToken = resolveJournalToken();
+// Gate mode ends here: everything above is configuration; below is startup.
+if (PREFLIGHT_MODE === 'gate') {
+  if (!JOURNAL_WS_URL || !_journalToken) {
+    console.error('[preflight] JOURNAL_WS_URL and journal token required');
+    process.exit(1);
+  }
+  // The approval checks startup runs below: MATRON_LOCKED=1 needs a keys file,
+  // and a set keys file must be usable. No nonce ledger, so nothing is read or
+  // written beyond the keys file itself.
+  try {
+    const approval = readApprovalConfig(process.env, { journalWsUrl: JOURNAL_WS_URL });
+    createApprovalGate({ keysFile: approval.keysFile, maxAgeMs: approval.maxAgeMs, noncesFile: null,
+      journalHost: approval.journalHost, user: () => null, log: console });
+  } catch {
+    console.error('[preflight] invalid approval keys configuration');
+    process.exit(1);
+  }
+  console.error('[preflight] ok');
+  process.exit(0);
+}
 // Task & decision tracker (spec 2026-09-08). One client for the item_* tools
 // and the inbound item-turn router — HTTP
 // against the same host the media routes use, with the same bearer token.
@@ -974,6 +1217,9 @@ const userDefaults = createUserDefaultsLookup({
 // _MODEL / _EFFORT. Filled from hello_ok and the live `box_defaults` frame
 // (onBoxDefaultsFrame); empty against an older journal, so the env applies.
 const boxDefaults = createBoxDefaultsStore({ identity: () => journalPublisher.identity() });
+// Is a `claude` CLI on PATH? Resolved once; gates the Claude usage-limit reads
+// (a Codex-only box has none, and each read would log `spawn claude ENOENT`).
+const claudeSpawnable = createClaudeAvailability();
 const codexSpawnable = () => process.platform !== 'win32' && detectCodexBinary();
 let warnedBoxCodexUnavailable = false;
 function defaultAgentInfo() {
@@ -1012,7 +1258,7 @@ function codexDefaultEffortNow() {
   return boxEffortFor(AGENT_CODEX, { box: boxDefaults.snapshot(), defaultAgent: defaultAgentInfo().configured })
     ?? CODEX_ENV_DEFAULTS.effort;
 }
-const memoryBlockNow = ({ coordinator, workdir }) => renderMemoryBlock(memoryLookup.snapshot(), { coordinator: coordinator === true, repo: repoNames.nameFor(workdir) });
+const memoryBlockNow = ({ coordinator, workdir }) => renderMemoryBlock(memoryLookup.snapshot(), { coordinator: coordinator === true, repo: repoNames.nameFor(workdir), box: journalPublisher.identity()?.name ?? null });
 
 // The user's journal settings (lib/user-settings.js), pushed by the journal
 // on hello_ok and on every change (the publisher's onSettings). `notices`
@@ -1171,6 +1417,27 @@ function outsideWorkRefused() {
 // agent is told whether it verified on this box. null with the gate off.
 const approvalFiles = createApprovalFiles({ dir: process.env.MATRON_APPROVAL_FILES_DIR || defaultApprovalFilesDir(), log: console });
 const tapVerifier = createTapVerifier({ gate: approvalGate, getItem: (id) => itemsClient.getAsStored(id) });
+// Face ID to view a shared secret (lib/sensitive-view.js): the value waits
+// for the user's signed tap on its View card, checked here.
+const approvalKeysRequest = createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken });
+const sensitiveView = createSensitiveView({
+  gate: approvalGate,
+  fetchApprovalKeys: () => approvalKeysRequest('GET', '/approval-keys'),
+  getItem: (id) => itemsClient.getAsStored(id),
+  journalHost: APPROVAL_CONFIG.journalHost,
+  user: () => journalIdentity.name(),
+  log: console,
+});
+// A secret that went out as a plain link because the account has no approval
+// key gets one tracker notice (labelled `approval-key-setup`, which the apps
+// answer with a "Set Up Approval Key" button), at most once a week per
+// account on this box (lib/approval-key-notice.js).
+const approvalKeyNotice = createApprovalKeyNotice({
+  client: itemsClient,
+  file: path.join(os.homedir(), '.matron-bridge-approval-key-notice.json'),
+  account: () => journalIdentity.name(),
+  log: (m) => console.log(m),
+});
 
 const trackerUrlBaseNow = () => trackerUrlBase({ httpBase: journalHttpBase, userName: journalIdentity.name() });
 function trackerLinksNow(text) {
@@ -1181,8 +1448,8 @@ function trackerLinksNow(text) {
 // summary and its summary events (lib/summary-model-nag.js). Nothing said so
 // until now — a 2026-09-10 fleet survey found ten of eleven boxes in that
 // state — so file one tracker notice per box (a task on an older journal)
-// instead of a log line nobody reads. Built unconditionally; it no-ops when
-// a model IS configured.
+// instead of a log line nobody reads. Built unconditionally: with a model
+// configured it only speaks up once every provider has failed for an hour.
 const summaryModelNag = createSummaryModelNag({
   client: itemsClient,
   // The hostname, not SERVER_LABEL: that one is a room-name abbreviation
@@ -1250,6 +1517,7 @@ const JOURNAL_STREAM_INTERVAL_MS = (() => {
 // Module-level rather than per-session so the single onStreamResync
 // dispatcher below can route a server resync to its pump directly.
 const toolStreamPumps = new Map();
+const claudePublish = createClaudePublishGuard();
 function toolStreamKey(convoId, messageRef) {
   return `${convoId}\0${messageRef}`;
 }
@@ -1326,6 +1594,18 @@ function journalHandleTransferFrame(frame) {
   }
 }
 
+// Log every rejected convo_upsert. The journal drops the whole frame (title,
+// summary, agent_kind and session_state with it), and the publisher's own
+// op_error logging warns once per code per connection, so a recurring
+// rejection goes silent after the first. This should never fire, so a repeat
+// is signal, not noise. Observational only: it never consumes the ref.
+function warnRejectedConvoUpsert(e) {
+  if (e?.code !== 'bad_request' || e?.ref !== 'convo_upsert') return;
+  console.warn('[journal] convo_upsert rejected, frame dropped (title/summary/state lost)', {
+    detail: e.detail ?? null, roomId: e.roomId ?? null,
+  });
+}
+
 // Box status lives in the journal (matron-journal #82): this box's activity,
 // usage limits, disk and account, sent as a `box_status` op so every client
 // sees them from /devices — including one that has never talked to this
@@ -1342,11 +1622,21 @@ function publishBoxStatus(reason) {
   let limits = null;
   let disk = null;
   let accountEmail = null;
+  let accountOrg = null;
   let vitals = null;
+  // Identity first: a re-login since the last read drops the old account's
+  // Claude lines before they could be reported under the new login.
+  try {
+    syncClaudeIdentity();
+    const identity = getAccountIdentity();
+    accountEmail = identity?.email || null;
+    accountOrg = identity?.org_id || null;
+  } catch { /* best-effort */ }
   try { activity = buildActivity({ sessions, persisted: loadPersistedSessions() }); } catch { /* best-effort */ }
   try { limits = buildLimits(usageLimitsCache, codexLimits.cache); } catch { /* best-effort */ }
   try { disk = buildDisk({ path: DEFAULT_WORKDIR }); } catch { /* best-effort */ }
-  try { accountEmail = getAccountEmail(); } catch { /* best-effort */ }
+  // The Codex login its lines were read under ({id?, email?, plan?}).
+  const codexAccount = limits?.codex && codexLimits.cache.account ? codexLimits.cache.account : null;
   try { vitals = boxVitals(); } catch { /* best-effort */ }
   // What a start with no explicit choice runs as here, so agent_boxes and
   // the spawn consent card can say so (null model/effort: the agent's own
@@ -1361,13 +1651,17 @@ function publishBoxStatus(reason) {
   // Count and (cached) size of the worktrees this box made; omitted when none.
   let worktreeSummary = null;
   try { worktreeSummary = worktreeCleanup.summary(); } catch { /* best-effort */ }
-  if (!activity && !limits && !disk && !accountEmail && !vitals && !defaults) return false;
+  if (!detectCodexBinary()) codexLogin.clear();
+  const logins = buildLogins({ claude: claudeLogin, codex: codexLogin });
+  if (!activity && !limits && !disk && !accountEmail && !vitals && !defaults && !logins) return false;
   const sent = journalPublisher.sendRoomOp({
     op: 'box_status',
+    ...(logins ? { logins } : {}),
     ...(activity ? { activity } : {}),
     ...(limits ? { limits } : {}),
     ...(disk ? { disk } : {}),
-    ...(accountEmail ? { account: { email: accountEmail } } : {}),
+    ...(accountEmail ? { account: { email: accountEmail, ...(accountOrg ? { org_id: accountOrg } : {}) } } : {}),
+    ...(codexAccount ? { codex_account: codexAccount } : {}),
     ...(vitals ? { vitals } : {}),
     ...(defaults ? { defaults } : {}),
     ...(worktreeSummary ? { worktrees: worktreeSummary } : {}),
@@ -1375,6 +1669,7 @@ function publishBoxStatus(reason) {
     ...pluginsReport(),
   });
   debug(`box_status (${reason}) ${sent ? 'sent' : 'not sent (journal not connected)'}`);
+  if (sent) streamLimitsStatus.acknowledge();
   if (sent && vitals) lastBoxVitalsSent = { cpu_pct: vitals.cpu_pct, ram_pct: vitals.ram_pct, at: Date.now() };
   return sent;
 }
@@ -1414,10 +1709,22 @@ const journalPublisher = createJournalPublisher({
   onPanic: (panic, { hello }) => (hello ? accountLock.onHello(panic) : accountLock.onFrame(panic)),
   // The box's lock, said on every hello: a hello without it reads as "not
   // locked". A box without approval keys sends nothing.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport() }),
+  // features: this bridge frames integration text (lib/integration-text.js),
+  // so the journal may send it here. A journal that predates the field
+  // ignores it.
+  // approval_kinds: said only by a box whose keys file pins at least one
+  // browser passkey. The journal then hands this box a passkey's signed tap
+  // to check (lib/approval-gate.js); to every other box it never does.
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
-  onSettings: (settings, { hello }) => { if (hello) userSettings.onHello(settings); else userSettings.apply(settings); },
+  // The display mode in them can pick the silent notice kinds (noticeSilent).
+  onSettings: (settings, { hello }) => {
+    if (hello) userSettings.onHello(settings); else userSettings.apply(settings);
+    if (silentNotices.onSettings(settings, { hello })) {
+      console.log(`[notice] display mode: ${silentNotices.mode()}${silentNotices.overridden() ? ' (MATRON_SILENT_NOTICE_KINDS overrides it)' : ''}`);
+    }
+  },
   // Send-completion retry trigger (the mandatory one): re-publishes an
   // overflow-evicted release frame on a healthy socket that never reconnects.
   onSendCapacity: () => { republishPendingReleases(); sessionStateLatch.onCapacity(); },
@@ -1452,7 +1759,7 @@ const journalPublisher = createJournalPublisher({
   // and consumed the ref, so the invite manager never sees it. Op-error refs
   // are never shared between the two managers, so this ordering is not a
   // race, just "ask the spawn side first."
-  onOpError: (e) => { if (sessionControlHandlers?.onOpError?.(e)) return; if (agentSpawnHandlers?.onOpError?.(e)) return; agentInvites?.onOpError(e); },
+  onOpError: (e) => { warnRejectedConvoUpsert(e); if (sessionControlHandlers?.onOpError?.(e)) return; if (agentSpawnHandlers?.onOpError?.(e)) return; agentInvites?.onOpError(e); },
   ...(JOURNAL_STREAM_INTERVAL_MS ? { streamIntervalMs: JOURNAL_STREAM_INTERVAL_MS } : {}),
 });
 // Voice-note vocabulary: the built-in words (or WHISPER_PROMPT) plus this
@@ -1551,12 +1858,11 @@ function generateSecretLink(secretId, label, roomId, { ttlMs = LINK_EXPIRY_MS, m
   if (context) payloadObj.context = context;
   if (convoId) payloadObj.convoId = convoId;
   if (multiline) payloadObj.multiline = true;
-  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
-  const sig = createHmac('sha256', HMAC_SECRET).update(payload).digest('base64url');
-  return shortenLink(`${VIEWER_BASE_URL}/secret?token=${payload}.${sig}`);
+  return buildSecretLinks({ baseUrl: VIEWER_BASE_URL, hmacSecret: HMAC_SECRET, payload: payloadObj, shorten: shortenLink });
 }
 
-function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneTime = true } = {}) {
+
+function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneTime = true, approval = false, both = false } = {}) {
   if (!HMAC_SECRET || !VIEWER_BASE_URL) return null;
   const exp = Math.floor((Date.now() + ttl * 1000) / 1000);
   // dl discriminates the direct-download route (viewer /sensitive-download)
@@ -1570,10 +1876,19 @@ function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneT
   // default and any token already in flight. Signed like everything else in
   // the payload, so it cannot be flipped by the holder.
   if (oneTime === false) payloadObj.ot = false;
+  // ap: the value waits for a signed View tap (lib/sensitive-view.js). The
+  // bridge enforces that on its own record; the flag lets the viewer's page
+  // say "open it in the Matron app" instead of offering a button that would
+  // only be refused.
+  if (approval === true) payloadObj.ap = true;
   const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
   const sig = createHmac('sha256', HMAC_SECRET).update(payload).digest('base64url');
   const route = download ? 'sensitive-download' : 'sensitive';
-  return shortenLink(`${VIEWER_BASE_URL}/${route}?token=${payload}.${sig}`);
+  const long = `${VIEWER_BASE_URL}/${route}?token=${payload}.${sig}`;
+  const link = shortenLink(long);
+  // both: the long link too, for the View card's structured link. The apps
+  // read the token from it, as they do for a secret request.
+  return both ? { link, appLink: long } : link;
 }
 
 
@@ -1587,7 +1902,10 @@ function debug(...args) {
 function loadPersistedSessions() {
   try {
     if (fs.existsSync(SESSIONS_FILE)) {
-      return JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf-8'));
+      const text = fs.readFileSync(SESSIONS_FILE, 'utf-8');
+      const data = JSON.parse(text);
+      sessionsFileStats = { bytes: Buffer.byteLength(text, 'utf8'), records: Object.keys(data || {}).length };
+      return data;
     }
   } catch (e) {
     console.error('Failed to load sessions file:', e.message);
@@ -1601,7 +1919,17 @@ function savePersistedSessions(data) {
     // message, and loadPersistedSessions treats a corrupt file as {} — so a
     // truncating in-place write that dies mid-rewrite silently drops every
     // persisted session, and the next persist overwrites the evidence.
-    atomicWriteFileSync(SESSIONS_FILE, JSON.stringify(data, null, 2));
+    // Idle conversations keep only the history anything still reads
+    // (lib/chat-history-cap.js compactIdleRecords): the file is parsed and
+    // rewritten whole on every message, so it must not grow without end.
+    // Any session still in the map counts as live, stopped ones too: a later
+    // save merges its in-memory cursors back into the record, and those must
+    // keep matching the history. `sessions` is declared further down; a save
+    // before it exists treats every record as live, i.e. cuts nothing.
+    compactIdleRecords(data, { isLive: (roomId) => { try { return sessions.has(roomId); } catch { return true; } } });
+    const text = JSON.stringify(data, null, 2);
+    atomicWriteFileSync(SESSIONS_FILE, text);
+    sessionsFileStats = { bytes: Buffer.byteLength(text, 'utf8'), records: Object.keys(data).length };
   } catch (e) {
     console.error('Failed to save sessions file:', e.message);
   }
@@ -1683,7 +2011,8 @@ function persistSession(roomId, sessionId, workdir, originRoomId, extra) {
   // so a resume passes it back as --effort (spawnEffortFor). Only a live
   // Claude session speaks for it: a Codex session keeps its own effort in
   // agentSessions.codex and leaves this one alone.
-  if (live && live.agent === AGENT_CLAUDE) derived.claudeEffort = trackedEffort(live);
+  // The implied Opus default is not a choice and is left out (chosenEffort).
+  if (live && live.agent === AGENT_CLAUDE) derived.claudeEffort = chosenEffort(live);
   // The last gauge, so a resumed session knows whether to compact before it
   // carries on (lib/auto-resume.js shouldCompactBefore).
   if (live && Number.isFinite(live._lastContextTokens)) derived._lastContextTokens = live._lastContextTokens;
@@ -1801,7 +2130,13 @@ function findPersistedAgentSession(agent, sessionId) {
 
 // --- Session Manager ---
 
-const sessions = new Map(); // roomId -> session
+// A session that starts and stops between two heartbeat ticks is never seen by
+// the sampler (heartbeatClaudeLimits), so both ends stamp lastLiveSessionAt.
+class SessionMap extends Map {
+  set(key, value) { lastLiveSessionAt = Date.now(); return super.set(key, value); }
+  delete(key) { if (this.has(key)) lastLiveSessionAt = Date.now(); return super.delete(key); }
+}
+const sessions = new SessionMap(); // roomId -> session
 
 // Persistent, crash-safe write-ahead outbox for queued_release resolutions
 // (loop #536). Constructed here so it loads + relabels any inherited on-disk
@@ -1825,7 +2160,7 @@ const subagentRunningStore = createSubagentRunningStore({ log: console });
 // convo id — NOT the room key, which is bridge-internal).
 function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = null, effort = null }) {
   const sessionRoomId = newSessionConvoId();
-  const sessionSendReply = (reply) => sendToRoom(sessionRoomId, reply);
+  const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
   const sessionSendButtons = (prompt, buttons, mode, payload) =>
     sendButtonMessage(sessionRoomId, prompt, buttons, mode, payload);
   // `agent` is the New Chat switch's pick (validated by the RPC handler);
@@ -1918,16 +2253,17 @@ const journalRpcHandler = createRpcRequestHandler({
   expandHome,
   // Capacity thunks (2026-08-10 capacity spec): answered from cache, never
   // blocking a reply on a subprocess. getLimits kicks a background refresh
-  // (throttled, see refreshUsageLimits) but always returns synchronously
+  // (subject to the heartbeat cadence) but always returns synchronously
   // from whatever usageLimitsCache holds right now.
   getActivity: () => buildActivity({ sessions, persisted: loadPersistedSessions() }),
-  getLimits: () => { refreshUsageLimits(DEFAULT_WORKDIR); return buildLimits(usageLimitsCache, codexLimits.cache); },
+  getLimits: () => { heartbeatClaudeLimits(); return buildLimits(usageLimitsCache, codexLimits.cache); },
   // Free space on the default-workdir filesystem — a full box is a bad spawn
   // target however idle it looks. One statfs syscall, answered inline.
   getDisk: () => buildDisk({ path: DEFAULT_WORKDIR }),
   // Which account a new session here would burn quota against, so the chooser
   // can tell boxes on different logins apart. Same cache as the status frames.
   getAccountEmail: () => getAccountEmail(),
+  getAccountOrg: () => getAccountIdentity()?.org_id || null,
   // Spawn-room wiring (2026-08-09 agent-spawn spec). agentRooms is declared
   // later in this file (~:7223) — these arrows only dereference it at call
   // time, long after module evaluation finishes, same late-binding as
@@ -2030,6 +2366,9 @@ function journalRepoField(session) {
 // until the convo id arrives. Most callers ignore it.
 function journalPublish(session, method, payload, options) {
   if (!JOURNAL_ENABLED) return false;
+  if (session.agent !== AGENT_CODEX && /^publish(?:Text|Prompt|ToolOutput|Diff|Summary)/.test(method)) {
+    payload = claudePublish.fields(payload);
+  }
   const convoId = journalConvoIdFor(session);
   if (convoId) {
     // Protocol requirement: a convo_upsert must reach the server before (or
@@ -2188,7 +2527,8 @@ function journalActivity(session, state, detail) {
   // unconditional idle re-publishes (iv.on('prompt'),
   // handleInteractiveScreenUpdate) must not. See lib/effort-tracker.js.
   if (state === 'idle' && noteEffortIdle(session)) persistEffortLevel(session);
-  journalPublisher.publishActivity(convoId, state, detail);
+  journalPublisher.publishActivity(convoId, state,
+    typeof detail === 'string' && session.agent !== AGENT_CODEX ? claudePublish.text(detail) : detail);
 }
 
 // Compute and publish a structured `diff` journal event for an
@@ -2206,7 +2546,7 @@ function buildEditDiffPayload(session, toolName, input, label) {
   const absPath = path.isAbsolute(input.file_path)
     ? input.file_path
     : path.join(session.workdir, input.file_path);
-  const result = computeEditDiff(toolName, input, session.workdir);
+  const result = computeEditDiff(toolName, input, session.workdir, { redact: claudePublish.diffSource });
   if (!result) return null;
   return {
     file_path: absPath,
@@ -2240,7 +2580,7 @@ function publishEditDiffToConvo(session, convoId, toolName, input) {
   if (!JOURNAL_ENABLED || !convoId || !input?.file_path) return;
   const payload = buildEditDiffPayload(session, toolName, input, null);
   if (!payload) return;
-  journalPublisher.publishDiff(convoId, payload);
+  journalPublisher.publishDiff(convoId, claudePublish.fields(payload));
 }
 
 // Account-wide rate limits for the status frame, shared across all sessions
@@ -2252,31 +2592,104 @@ function publishEditDiffToConvo(session, convoId, toolName, input) {
 // turn every turn end into a spawn storm.
 let _boxStatusRepublishHandle = null;
 const LIMITS_REFRESH_MS = parseInt(process.env.LIMITS_REFRESH_MS || '300000', 10); // 5 min
-// okAt: the last fetch that actually parsed. fetchedAt also stamps failed
-// fetches (the refresh throttle), so freshness checks read okAt.
+// okAt: the last successful /usage fetch; streamAt: the last stream reading.
 // attemptedAt drives the refresh throttle (failed fetches stamp it too);
 // fetchedAt is when the held lines were actually measured, reported as as_of.
-const usageLimitsCache = { lines: null, fetchedAt: 0, attemptedAt: 0, okAt: 0, inflight: null };
+// identityKey: accountKey() of the Claude login the held lines were read
+// under (undefined until a read lands); reconcileLimitsIdentity drops the
+// lines when the current login differs.
+const usageLimitsCache = { streamAt: 0, streamFieldAt: {}, lines: null, fetchedAt: 0, attemptedAt: 0, okAt: 0, inflight: null, identityKey: undefined };
+// When a session was last live on this box (heartbeat-sampled, or a
+// session's own lastActivityAt): the pre-reset read runs only within an
+// hour of it (lib/box-status.js claudeLimitsHeartbeatDue).
+let lastLiveSessionAt = 0;
+// The `claude -p /usage` one-shots in flight, so shutdown can kill one it
+// stopped waiting for instead of leaving it behind.
+const usageFetchProcs = new Set();
 // A refresh that yields no limits is logged once per streak, not only under
 // DEBUG: a box whose /usage never prints them otherwise just shows no limits.
 const usageMissLog = createUsageMissLogger((m) => console.warn(m));
+const claudeLogin = createLoginTracker();
+const codexLogin = createLoginTracker();
+for (const [provider, tracker] of [['claude', claudeLogin], ['codex', codexLogin]]) {
+  tracker.onChange(state => {
+    console.log(`Login health: ${provider} ${state}`);
+    publishBoxStatus('login health');
+  });
+}
+let lastClaudeLoginProbe = -Infinity;
 const codexAccountReader = createCodexAccountReader();
 // Codex quota lines for box_status: the account-scoped `account/rateLimits/read`
 // query via the shared reader, on the Claude cache's LIMITS_REFRESH_MS throttle,
 // only where Codex can run. A failed read keeps the previous lines
 // (lib/box-status.js).
 const codexLimits = createCodexLimitsRefresher({
-  read: () => codexAccountReader.read(DEFAULT_WORKDIR),
+  read: ({ force } = {}) => codexAccountReader.read(DEFAULT_WORKDIR, { force }),
   available: () => detectCodexBinary(),
   refreshMs: LIMITS_REFRESH_MS,
   onFresh: () => publishBoxStatus('codex limits refresh'),
+  onReading: value => {
+    if (!value || value.nonSubscription || !detectCodexBinary()) codexLogin.clear();
+    else if (value.limitsAuth) codexLogin.fail(value.limitsAuth);
+    else if (!value.limitsError && Array.isArray(value.limits)) codexLogin.ok();
+  },
 });
 function refreshCodexLimits() {
   // Same gate as refreshUsageLimits: nothing consumes it without the journal.
   if (!JOURNAL_ENABLED) return null;
+  if (codexLimits.cache.account && codexStreamFresh(codexLimits.cache) &&
+      [...sessions.values()].some(s => s.alive && !s._autoStopped && s.agent === AGENT_CODEX && sessionHasFreshCodexLimits(s))) return null;
   return codexLimits.refresh();
 }
 const codexTelemetryReader = new CodexTelemetryReader();
+const parseRateLimitEvent = createRateLimitParser(debug);
+const streamLimitsStatus = createStreamStatusDebouncer({
+  snapshot: () => [usageLimitsCache.identityKey, codexLimits.cache.account,
+    ...[usageLimitsCache.lines, codexLimits.cache.lines].map(lines => (lines || [])
+      .map(({ id, label, percent, resets_at }) => [id, label, percent, resets_at]).sort())],
+  publish: () => publishBoxStatus('stream limits'),
+});
+
+function receiveClaudeLimits(event) {
+  if (!JOURNAL_ENABLED) return;
+  const parsed = parseRateLimitEvent(event);
+  if (!parsed.length) return;
+  syncClaudeIdentity();
+  const patches = parsed.filter(p => Number.isInteger(p.percent) || usageLimitsCache.lines?.some(l => l.id === p.id));
+  if (!patches.length) return;
+  const lines = mergeStreamLimits(usageLimitsCache.lines, patches);
+  if (!lines.length) return;
+  usageLimitsCache.lines = lines;
+  usageLimitsCache.identityKey = accountKey(getAccountIdentity());
+  const now = Date.now();
+  // Per field, so a /usage read racing this patch keeps its own values for
+  // the fields the stream did not touch (mergeUsageReading).
+  for (const p of patches) {
+    for (const field of ['percent', 'resets_at']) if (field in p) usageLimitsCache.streamFieldAt[`${p.id}:${field}`] = now;
+  }
+  // Only a measured percentage makes the reading fresh: a reset-only patch
+  // must not renew as_of or hold off the 30-minute /usage fallback.
+  if (patches.some(p => Number.isInteger(p.percent))) usageLimitsCache.streamAt = usageLimitsCache.fetchedAt = now;
+  streamLimitsStatus.changed();
+}
+
+function sessionHasFreshCodexLimits(session) {
+  const account = session._codexMetadata?.account;
+  return !!account && !!codexLimits.cache.account &&
+    accountKey(account) === accountKey(codexLimits.cache.account) && codexStreamFresh(codexLimits.cache);
+}
+
+function receiveCodexLimits(session, telemetry) {
+  const cache = codexLimits.cache;
+  const account = session._codexMetadata?.account;
+  // Require an identified workspace and actual event time (not tail read time).
+  if (!JOURNAL_ENABLED || !account || !cache.account || accountKey(account) !== accountKey(cache.account)) return;
+  if (telemetry.limitsAt <= Math.max(cache.streamAt || 0, cache.fetchedAt) || telemetry.limitsAt > Date.now()) return;
+  cache.lines = mergeStreamLimits(cache.lines, telemetry.limits, { preserveLabel: false });
+  cache.streamAt = cache.fetchedAt = telemetry.limitsAt;
+  streamLimitsStatus.changed();
+}
+
 
 async function refreshCodexMetadata(session, options) {
   const metadata = await codexAccountReader.read(session.workdir, options);
@@ -2300,6 +2713,7 @@ async function refreshCodexTelemetry(session, { force = false } = {}) {
   const revision = session._codexUsageRevision || 0;
   session._codexTelemetryInflight = codexTelemetryReader.read(threadId).then(telemetry => {
     if (!session.alive || sessions.get(session.roomId) !== session || session.claudeSessionId !== threadId) return;
+    if (telemetry.limits?.length) receiveCodexLimits(session, telemetry);
     if ((session._codexUsageRevision || 0) !== revision || session.codex?.usage) return;
     if (telemetry.usage) session._codexNativeUsage = telemetry.usage;
     if (telemetry.context) {
@@ -2326,16 +2740,60 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   if (!JOURNAL_ENABLED) return null;
   // Codex lines ride the same triggers on their own throttle (fire-and-forget).
   refreshCodexLimits();
+  if (!claudeSpawnable()) return null;
   if (usageLimitsCache.inflight) return usageLimitsCache.inflight;
+  // A re-login since the last read empties the cache (and its throttle).
+  syncClaudeIdentity();
   if (!force && Date.now() - usageLimitsCache.attemptedAt < LIMITS_REFRESH_MS) return null;
-  usageLimitsCache.inflight = fetchUsageLimitsText(cwd)
-    .then((raw) => {
-      const parsed = parseUsageLimits(raw);
+  // The login the reading belongs to, taken before and after the read: a
+  // reading that straddles a re-login cannot be told apart, so it is dropped.
+  const identityBefore = accountKey(getAccountIdentity({ fresh: true }));
+  const startedAt = Date.now();
+  usageLimitsCache.inflight = (async () => {
+    const loginRevision = claudeLogin.revision();
+    const [auth, raw] = await Promise.all([
+      readClaudeLogin(cwd).then(auth => {
+        // A logout seen across a re-login belongs to the old account.
+        if (auth?.loggedIn === false && claudeLogin.revision() === loginRevision &&
+            accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+          claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
+        }
+        return auth;
+      }),
+      fetchUsageLimitsText(cwd).catch(e => ({ error: e })),
+    ]);
+    if (raw?.error) throw raw.error;
+    const parsed = parseUsageLimits(raw);
+    // A newer observation wins, except that a fresh ok may still refresh the
+    // expiry of a login that is ok now (busy boxes confirm ok on every reply).
+    const loginFresh = claudeLogin.revision() === loginRevision || claudeLogin.snapshot()?.state === 'ok';
+    if (loginFresh && auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+      claudeLogin.ok(auth ? { expires_at: auth.expires_at } : {});
+    } else if (claudeLogin.revision() === loginRevision && !shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
+        !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= CLAUDE_LOGIN_PROBE_MIN_MS) {
+      lastClaudeLoginProbe = Date.now();
+      const probeRevision = claudeLogin.revision();
+      const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', ...USAGE_PROBE_ARGS.slice(2)], 90_000);
+      if (claudeLogin.revision() === probeRevision && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+        if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
+        else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
+      }
+    }
+    return { parsed, raw };
+  })()
+    .then(({ parsed, raw }) => {
       usageLimitsCache.attemptedAt = Date.now();
+      const identityAfter = accountKey(getAccountIdentity({ fresh: true }));
+      if (parsed.ok && identityAfter !== identityBefore) {
+        syncClaudeIdentity();
+        usageMissLog.miss({ error: new Error('the Claude login changed during the read') });
+        return false;
+      }
       if (parsed.ok) {
-        usageLimitsCache.lines = parsed.lines;
+        usageLimitsCache.lines = mergeUsageReading(usageLimitsCache, parsed.lines, startedAt);
         usageLimitsCache.fetchedAt = usageLimitsCache.attemptedAt;
         usageLimitsCache.okAt = usageLimitsCache.fetchedAt;
+        usageLimitsCache.identityKey = identityAfter;
         usageMissLog.ok();
         // Fresh numbers: the journal's copy of this box's status is stale
         // the moment they land.
@@ -2353,6 +2811,65 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
     })
     .finally(() => { usageLimitsCache.inflight = null; });
   return usageLimitsCache.inflight;
+}
+
+// The heartbeat's Claude read (see claudeLimitsHeartbeatDue): only while a
+// session is live and stream readings are stale, or just before a weekly reset
+// on a box used in the last hour. A re-login clears the cache's
+// throttle, so a busy box also re-reads at once after one.
+function heartbeatClaudeLimits(now = Date.now()) {
+  if (!JOURNAL_ENABLED || !claudeSpawnable()) return null;
+  syncClaudeIdentity();
+  let live = 0;
+  for (const [, s] of sessions) {
+    if (s?.alive && !s._autoStopped) live += 1;
+    if (typeof s?.lastActivityAt === 'number' && s.lastActivityAt > lastLiveSessionAt) lastLiveSessionAt = s.lastActivityAt;
+  }
+  if (live > 0) lastLiveSessionAt = now;
+  if (!claudeLimitsHeartbeatDue({
+    cache: usageLimitsCache, now, liveSessions: live, lastActiveAt: lastLiveSessionAt, refreshMs: LIMITS_REFRESH_MS,
+  })) return null;
+  return refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
+}
+
+// Before the last report a stopping box sends: a reading older than the
+// refresh floor is re-read (Claude and Codex in parallel), waiting at most
+// SHUTDOWN_LIMITS_WAIT_MS (8 s at most). Skipped on a restart — a
+// self-restart onto new code or restart.ps1's POST /shutdown: the box is not
+// going to sleep (shutdownLimitsWaitMs gives 0 for both) — and when nothing
+// is cached that could be refreshed. Never throws.
+async function refreshLimitsBeforeShutdown(signal) {
+  if (!JOURNAL_ENABLED) return;
+  const waitMs = shutdownLimitsWaitMs(process.env, signal);
+  if (waitMs <= 0) return;
+  const now = Date.now();
+  const pending = [];
+  try {
+    if (claudeSpawnable() && (usageLimitsCache.inflight || now - usageLimitsCache.okAt >= LIMITS_REFRESH_MS)) {
+      const p = refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
+      if (p) pending.push(p.catch(() => false));
+    }
+    if (codexSpawnable() && (codexLimits.cache.inflight || now - codexLimits.cache.attemptedAt >= LIMITS_REFRESH_MS)) {
+      const p = codexLimits.refresh({ force: true });
+      if (p) pending.push(p.catch(() => false));
+    }
+  } catch { /* best-effort */ }
+  if (pending.length === 0) return;
+  let timer;
+  let timedOut = false;
+  const deadline = new Promise((resolve) => { timer = setTimeout(() => { timedOut = true; resolve(); }, waitMs); timer.unref?.(); });
+  await Promise.race([Promise.all(pending), deadline]);
+  clearTimeout(timer);
+  // Out of time: kill the /usage one-shot rather than leave it running
+  // after this process (and the report) are gone.
+  if (timedOut) killUsageFetches();
+}
+
+function killUsageFetches() {
+  for (const proc of usageFetchProcs) {
+    try { void killProcessTree(proc.pid, 'SIGKILL', { kill: (sig) => { try { proc.kill(sig); } catch { /* already gone */ } }, log: debug }); } catch { /* best-effort */ }
+  }
+  usageFetchProcs.clear();
 }
 
 // The reading a no-model start decides its model on. A cache this fresh is
@@ -2379,24 +2896,49 @@ function startModelFallbackFromLimits() {
   return Promise.race([refresh.catch(() => false), deadline]).then(() => { clearTimeout(timer); return decide(); });
 }
 
-// Logged-in account email for the status frame, read from ~/.claude.json's
-// oauthAccount (the same account every session on this bridge runs as). It
-// only changes on re-login, so cache on the same cadence as the limits
-// refresh — a ~45KB read+parse at most once per window. Read failures (file
-// missing mid-login, torn write) just return the previous value; a stale
-// email beats a flickering one.
-const accountEmailCache = { email: null, fetchedAt: 0 };
+// Logged-in Claude account for the status frame and box_status, read from
+// ~/.claude.json's oauthAccount (the same account every session on this
+// bridge runs as): {email, org_id?}. The file is re-parsed only when its
+// mtime or size changes (one open and fstat per call), so a re-login is seen at the
+// next report instead of up to LIMITS_REFRESH_MS later. Read failures (file
+// missing mid-login, torn write) keep the previous value; a stale identity
+// beats a flickering one. `fresh` skips the stat shortcut.
+const accountIdentityCache = { identity: null, stamp: null };
 
-function getAccountEmail() {
-  if (Date.now() - accountEmailCache.fetchedAt < LIMITS_REFRESH_MS) return accountEmailCache.email;
-  accountEmailCache.fetchedAt = Date.now();
+function getAccountIdentity({ fresh = false } = {}) {
+  // One descriptor for the stat and the read, so the stamp describes the
+  // bytes that were parsed.
+  let fd;
   try {
-    const config = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf-8'));
-    accountEmailCache.email = emailFromClaudeConfig(config);
+    fd = fs.openSync(path.join(os.homedir(), '.claude.json'), 'r');
+  } catch {
+    return accountIdentityCache.identity;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    const stamp = `${st.mtimeMs}:${st.size}`;
+    if (!fresh && stamp === accountIdentityCache.stamp) return accountIdentityCache.identity;
+    const config = JSON.parse(fs.readFileSync(fd, 'utf-8'));
+    accountIdentityCache.identity = claudeIdentityFromConfig(config);
+    accountIdentityCache.stamp = stamp;
   } catch (e) {
     debug(`Could not read account email from ~/.claude.json: ${e.message}`);
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
   }
-  return accountEmailCache.email;
+  return accountIdentityCache.identity;
+}
+
+function getAccountEmail() {
+  return getAccountIdentity()?.email || null;
+}
+
+// Drops the cached Claude lines when the login changed since they were read
+// (lib/box-status.js reconcileLimitsIdentity). Returns true when it did.
+function syncClaudeIdentity() {
+  if (!reconcileLimitsIdentity(usageLimitsCache, getAccountIdentity())) return false;
+  console.log('Usage limits: the Claude login changed; dropped the previous account\'s reading');
+  return true;
 }
 
 // Publish the session's header data (model, context gauge, rate limits) as
@@ -2419,6 +2961,10 @@ function journalStatus(session) {
   const vitals = hostVitals();
   const isCodex = session.agent === AGENT_CODEX;
   const codexOptions = isCodex ? codexSessionOptions(session) : null;
+  // A fresh stream reading on this session's account beats the metadata read.
+  const codexStatusLimits = isCodex
+    ? (sessionHasFreshCodexLimits(session) ? codexLimits.cache.lines : session._codexMetadata?.limits) || []
+    : null;
   const status = buildSessionStatus({
     model: isCodex ? codexOptions.model : session.currentModel || session.initData?.model,
     contextTokens: session._lastContextTokens,
@@ -2427,7 +2973,7 @@ function journalStatus(session) {
     // gauge (lib/session-status.js sessionContextWindow).
     contextWindow: isCodex ? session._codexContextWindow || null
       : sessionContextWindow({ model: session.currentModel || session.initData?.model, alias: session._modelAlias, contextTokens: session._lastContextTokens }),
-    limits: isCodex ? (session._codexMetadata?.limits || []) : (usageLimitsCache.lines || []),
+    limits: isCodex ? codexStatusLimits : (usageLimitsCache.lines || []),
     stall: session._stall || undefined,
     modelOptions: isCodex ? codexOptions.modelOptions : modelOptions(),
     effortLevels: isCodex ? codexOptions.effortLevels : effortOptions(),
@@ -2443,14 +2989,14 @@ function journalStatus(session) {
     // array, so "off" reaches clients as []. Legacy Codex exec spawns with an
     // empty MCP config and so has none. Share's token is only minted after
     // pinning roots succeeds, so a failed setup must not report it as on.
-    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], DEFAULT_MCP_EXTRAS).filter(extra => extra !== 'share' || session.showFileToken),
+    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], DEFAULT_MCP_EXTRAS).filter(extra => (extra !== 'share' || session.showFileToken) && !session.skippedMcpExtras?.includes(extra) && (extra !== CONNECTORS_EXTRA || !isCodex)),
   });
   // The shared account email cache is Claude-specific — strip it from Codex
   // frames. Codex supplies its own limits; host vitals stay on both.
   if (isCodex) {
     delete status.email;
     // Explicitly clear a prior provider's limits, including on fetch failure.
-    status.limits = session._codexMetadata?.limits || [];
+    status.limits = codexStatusLimits;
   }
   if (Object.keys(status).length === 0) return;
   // Stamp only when the frame actually left the bridge — a publish dropped
@@ -2469,14 +3015,14 @@ function journalStatus(session) {
 // context gauge genuinely needs a turn and joins later (buildSessionStatus
 // omits absent parts, clients keep what they last rendered). Also kicks the
 // throttled limits refresh so the usage bars land shortly after a fresh
-// bridge boot instead of waiting for the first turn end — same
-// repaint-when-it-lands pattern as the result-event site. Fails soft
+// bridge boot. Fails soft
 // everywhere: journalStatus skips without a convo id, publishStatus drops
 // frames while the journal socket is down.
 function journalSpawnStatus(session) {
   journalStatus(session);
   if (session.agent === AGENT_CODEX) {
     void refreshCodexMetadata(session);
+    refreshCodexLimits();
     void refreshCodexTelemetry(session);
     return;
   }
@@ -2517,7 +3063,9 @@ function journalStream(session, messageId, replaceText) {
   }
   session._journalStreamRef = nextRef;
   session._journalStreamMsgId = messageId;
-  journalPublisher.stream(convoId, nextRef, replaceText);
+  // A partial quote/PEM/operator pattern cannot be safely redacted. Never send
+  // a raw prefix, even ephemerally; flushResponse publishes the complete text.
+  journalPublisher.stream(convoId, nextRef, session.agent === AGENT_CODEX ? replaceText : PENDING_REDACTION_TEXT);
 }
 
 // Retire a still-open streaming overlay that was NOT already retired by a
@@ -2604,12 +3152,12 @@ function journalFlushForSession(session) {
   }
 }
 
-// Room card for a root-downgraded spawn (lib/permission-prompt.js
-// guardRootBypass). Must run after the session is in `sessions`: sendToRoom
+// Room card for a spawn downgraded from bypass (lib/permission-prompt.js
+// guardSpawnBypass: root, or managed settings that disable bypass). Must run after the session is in `sessions`: sendToRoom
 // mirrors into the journal via sessions.get(roomId) and drops the notice for
 // a room with no live entry.
-function postRootBypassWarning(roomId) {
-  Promise.resolve(sendToRoom(roomId, ROOT_BYPASS_WARNING)).catch(() => {});
+function postBypassDowngradeWarning(roomId, warning) {
+  Promise.resolve(sendToRoom(roomId, warning)).catch(() => {});
 }
 
 // Coordinator role for one spawn (spec 2026-09-23 §2a). createSession is
@@ -2711,17 +3259,21 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
       const noticeConvoId = coordinatorLookup.snapshot().convoId || convoId;
       const text = burstNoticeText({ count: result.count, exits: result.events.map(e => describeExit(e)) });
       journalPublishNotice(noticeConvoId, text, noticeMeta('alert', text, {
-        icon: '⚠️', summary: `${result.count} sessions crashed within ${CRASH_BURST_WINDOW_MS / 1000}s`,
+        icon: '⚠️', summary: `${result.count} sessions crashed within ${CRASH_BURST_WINDOW_MS / 1000}s`, failed: true,
       }));
     }
     if (wasBusy) {
       const text = recoveryPrompt({ exitCode, signal });
+      // The interrupted turn's causes, read now: the recovery turn does the
+      // same work resumed, so an ask made there still names what started it.
+      const interruptedCauses = causesForAsk(session);
       const timer = setTimeout(() => {
         const target = sessions.get(restarted.roomId);
         if (!target || !target.alive) return;
-        // The bridge's carry-on delivery, as a carry-on turn: it is not the
-        // user's own message and must not read as one.
-        void carryOnConvo(convoId, target, null, text, undefined, { causes: [carryOnCause()], keepRestartBudget: true });
+        // The bridge's own recovery turn: not the user's message and not a
+        // Coordinator carry-on, so an `other` cause (bridgeCause), plus the
+        // causes of the turn the crash cut off.
+        void carryOnConvo(convoId, target, null, text, undefined, { causes: mergeCauses([bridgeCause('crash_recovery'), interruptedCauses]), keepRestartBudget: true });
       }, CRASH_RECOVERY_DELAY_MS);
       timer.unref?.();
     }
@@ -2852,12 +3404,21 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const mcpExtras = Array.isArray(options.mcpExtras)
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
+  // A persisted bypassMode may only lower permissions (the sessions file is
+  // writable by the sessions themselves); see trustedPersistedBypass.
   const requestedBypassMode = resolveBypassMode(options.bypass, persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE);
-  // Root guard: the session's persisted choice stays as requested; only the
-  // spawn args downgrade (see guardRootBypass).
-  const { bypass: bypassMode, downgraded: rootDowngraded } = guardRootBypass(requestedBypassMode);
-  if (rootDowngraded) console.warn(`[permissions] ${roomId}: ${ROOT_BYPASS_WARNING}`);
+  const persistedBypassIgnored = typeof options.bypass !== 'boolean'
+    && trustedPersistedBypass(persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE).raised;
+  if (persistedBypassIgnored) console.warn(`[permissions] ${roomId}: persisted bypassMode=true is above the box default (auto); resuming in auto mode`);
+  // Root and managed-policy guard: the session's persisted choice stays as
+  // requested; only the spawn args downgrade (see guardSpawnBypass).
+  const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
+  if (bypassDowngradeWarning) console.warn(`[permissions] ${roomId}: ${bypassDowngradeWarning}`);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
+  const connectors = connectorsEnabledFor(effectiveMcpExtras, cwd);
+  const connectorsOn = connectors.on;
+  const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
+  const printMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
   const shareEnabled = effectiveMcpExtras.includes('share');
   const { pageLinkPinnedRoots, showFilePinnedRoots, showFileToken } = pinSessionRoots({
     cwd, shareEnabled, artifactRoots: SHOW_FILE_ARTIFACT_ROOTS, roomId,
@@ -2888,11 +3449,14 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     ...permissionSpawnArgs(bypassMode),
     '--disallowed-tools', ...printCoord.disallowedTools,
     '--include-partial-messages',
-    '--strict-mcp-config',
-    '--mcp-config', mcpConfigPathFor(effectiveMcpExtras),
+    // A connectors session drops strict mode so claude.ai connectors load; the
+    // inline settings below fence everything but the bridge's servers and the
+    // listed connector tools.
+    ...(connectorsOn ? ['--disallowed-tools', ...CONNECTOR_DISALLOWED_TOOLS] : ['--strict-mcp-config']),
+    '--mcp-config', printMcp.path,
     // Additive inline settings: the bridge's hooks (and, when gated, the MCP
     // permission gate hook) merge with the on-disk settings, which all load.
-    '--settings', JSON.stringify(buildPrintSessionSettings({ bypass: bypassMode, hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) })),
+    '--settings', JSON.stringify(buildPrintSessionSettings({ bypass: bypassMode, hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, connectors: connectorFence, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) })),
   ];
   const printModel = options.model === null
     ? undefined
@@ -2900,7 +3464,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   if (printModel) {
     args.push('--model', printModel);
   }
-  const printEffort = spawnEffortFor({ option: options.effort, persisted: persistedMode, resumed: identity.resumed });
+  const { level: printEffort, implied: printEffortImplied } = spawnEffortFor({ option: options.effort, persisted: persistedMode, resumed: identity.resumed, model: printModel });
   if (printEffort) args.push('--effort', printEffort);
   // Auto mode needs Opus 4.6+/Sonnet 4.6+/Fable-class models; Haiku-class
   // sessions fall back to `default` permission mode and prompt for far more.
@@ -2930,6 +3494,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     pluginCacheDir: PLUGIN_CACHE_DIR,
     showBashOutput: showBashOutputAtSpawn,
     showFileToken,
+    claudeaiConnectors: connectorsOn,
   });
 
   const proc = launchWithCodexSinkEnv({
@@ -2958,7 +3523,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     roomId,
     coordinator: !!options.coordinator,
     // Known from the first turn when the spawn passed --effort (lib/effort-tracker.js).
-    _effort: { level: printEffort || null, pending: null, awaitingConfirm: false },
+    _effort: { level: printEffort || null, implied: printEffortImplied, pending: null, awaitingConfirm: false },
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -2974,6 +3539,10 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     pageLinkPinnedRoots,
     _showFileInFlight: 0,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    // The connectors opt-in refused by managed settings counts as left out too, so status and the start line leave it off.
+    skippedMcpExtras: printMcp.skipped.map((s) => s.extra).concat(connectors.refusal ? [CONNECTORS_EXTRA] : []),
     bypassMode: requestedBypassMode,
     permAllowedTools: new Set(),
     // Spawn-time MCP permission snapshot ({mcpAllow,mcpDeny,mcpAsk} from the
@@ -3227,6 +3796,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         // so its established flag carries as well.
         restarted._journalBuffer = session._journalBuffer;
         restarted._journalTitleHint = session._journalTitleHint;
+        restarted._fallbackTitleApplied = session._fallbackTitleApplied;
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
@@ -3264,10 +3834,13 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   }
   journalSeedTitle(session, { incomingHint: options.journalTitleHint, persistedHint: persistedMode?.journalTitleHint, reattaching: options.journalConvoId != null });
   journalSpawnStatus(session);
-  // The root-downgrade card goes out only now: sendToRoom journals through
+  // The bypass-downgrade card goes out only now: sendToRoom journals through
   // sessions.get(roomId), which is empty until the sessions.set above, so a
   // fresh !start / RPC start / recreateSession spawn would drop it.
-  if (rootDowngraded) postRootBypassWarning(roomId);
+  if (bypassDowngradeWarning) postBypassDowngradeWarning(roomId, bypassDowngradeWarning);
+  else if (persistedBypassIgnored) postBypassDowngradeWarning(roomId, PERSISTED_BYPASS_IGNORED_WARNING);
+  postSkippedExtrasNotice(roomId, printMcp.skipped);
+  postConnectorsRefusal(roomId, connectors.refusal);
   if (interactiveSpawnError) reportInteractiveFallback(session, interactiveSpawnError, persistedMode);
   return session;
 }
@@ -3321,9 +3894,20 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
   const codexJournalConvoId = options.journalConvoId || persisted?.journalConvoId || resumeSessionId || newSessionConvoId();
   const Adapter = CODEX_APP_SERVER ? CodexAppServerSession : CodexExecSession;
+  const codexMcp = CODEX_APP_SERVER
+    ? codexMcpPlan({ baseConfig: RAW_MCP_CONFIG, extras, secrets: MCP_SECRET_STORE,
+      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId),
+      toolRole: toolRoleFor({ coordinator: options.coordinator === true, roleKnown: options.roleKnown === true }) })
+    : { config: {}, skipped: [] };
   const codex = new Adapter({
     cwd,
     threadId: resumeSessionId || null,
+    // The provider the resumed thread was built with, so a cross-provider switch
+    // that was persisted against this thread (model changed, thread not yet
+    // rebuilt) starts fresh on resume instead of resuming across providers.
+    // Undefined on a fresh start and on legacy records (inferred from the model
+    // in the adapter). See lib/codex-app-session.js and lib/agent-handoff.js.
+    threadProvider: resumeSessionId ? persistedCodexState.threadProvider : undefined,
     model,
     effort,
     sandbox: codexCoord.sandbox,
@@ -3331,17 +3915,20 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     developerInstructions: codexCoord.developerInstructions + (CODEX_APP_SERVER ? '' : '\nLegacy exec transport: native approvals, native questions, and Matron MCP tools are unavailable. If blocked, explain it in your final response.'),
     // Journal token stripped on app-server, kept on legacy exec for its /items
     // HTTP fallback (see buildCodexSpawnEnv).
-    env: buildCodexSpawnEnv({
+    // DEEPINFRA_API_KEY is placed whenever a key is configured on the box (not
+    // gated on this session's model), so a later switch onto a DeepSeek model
+    // can authenticate — the app-server child's env is fixed when it spawns. The
+    // provider itself is selected per-thread from the current model, in
+    // CodexAppServerSession.ensureThread (lib/codex-app-session.js).
+    env: { ...buildCodexSpawnEnv({
       roomId,
       convoId: codexJournalConvoId,
       apiPort: API_PORT,
       appServer: CODEX_APP_SERVER,
       journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE,
       apiHeaderFile: apiHeaderFileFor(roomId),
-    }),
-    config: CODEX_APP_SERVER ? codexMcpConfig({ baseConfig: RAW_MCP_CONFIG, extras,
-      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId),
-      toolRole: toolRoleFor({ coordinator: options.coordinator === true, roleKnown: options.roleKnown === true }) }) : {},
+    }), ...deepseekKeyEnv(process.env) },
+    config: codexMcp.config,
   });
   codex.planMode = CODEX_APP_SERVER && persisted?.codexPlanMode === true;
 
@@ -3358,6 +3945,9 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     // The bridge-made worktree this spawn runs in, or null (lib/worktree-service.js).
     worktree: worktreeInfo,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    skippedMcpExtras: codexMcp.skipped.map((s) => s.extra),
     ...(showFileToken ? { showFileToken } : {}),
     showFilePinnedRoots,
     pageLinkPinnedRoots,
@@ -3420,13 +4010,15 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   codex.on('spawn', ({ child, args }) => {
     session.proc = child;
     session._codexTurnFinished = false;
+    // A refusal belongs to the turn it was raised for (guest-refused, below).
+    session._codexGuestRefusal = null;
     session._codexLastError = null;
     session._codexCompletedUsage = null;
     session._codexHadAssistantMessage = false;
     clearInterval(session._codexTelemetryTimer);
     session._codexTelemetryTimer = setInterval(() => {
       void refreshCodexTelemetry(session);
-      void refreshCodexMetadata(session);
+      if (!sessionHasFreshCodexLimits(session)) void refreshCodexMetadata(session);
     }, 5000);
     session._codexTelemetryTimer.unref?.();
     debug(`Spawning codex with args: ${args.join(' ')}`);
@@ -3449,12 +4041,25 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   codex.on('spawn-error', error => {
     session._codexLastError = error?.message || String(error);
   });
+  // The gate for a turn another person started was not in place (the adapter
+  // checks before every such turn): the turn did not start. Said once, in the
+  // notice the Claude side uses; the turn-exit below closes the turn.
+  codex.on('guest-refused', reason => { session._codexGuestRefusal = reason; });
   codex.on('turn-exit', ({ code, signal, stderr, sawTurnCompleted }) => {
     clearInterval(session._codexTelemetryTimer);
     void refreshCodexTelemetry(session, { force: true });
-    if (session.alive) void refreshCodexMetadata(session);
+    if (session.alive && !sessionHasFreshCodexLimits(session)) void refreshCodexMetadata(session);
     session.proc = codex.transport === 'app-server' ? codex.child : null;
     if (session._codexTurnFinished) return;
+    if (session._codexGuestRefusal) {
+      const reason = session._codexGuestRefusal;
+      session._codexGuestRefusal = null;
+      const turn = session.foreignTurn;
+      const text = foreignGateNotice(turn?.person || 'another person', reason);
+      journalPublishNotice(journalConvoIdFor(session), turn?.roomId ? text : text.replace('The message is safe in the room.', 'The comment is safe on the item.'));
+      finishCodexTurn(session);
+      return;
+    }
     if (shuttingDown || !session.alive) {
       // killSession normally performs this synchronously so a replacement
       // session cannot inherit running/thinking state. Keep an exit-side
@@ -3495,7 +4100,14 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   if (!resumeSessionId && !options.journalConvoId && !persisted?.journalConvoId) {
     persistSession(roomId, session.claudeSessionId, cwd, null);
   }
+  postSkippedExtrasNotice(roomId, codexMcp.skipped);
   return session;
+}
+
+// The gate and thread settings for a turn another person started on this
+// Codex session (lib/codex-foreign-gate.js).
+function codexGuestFor(session) {
+  return createGuest({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId: session.roomId, apiHeaderFile: apiHeaderFileFor(session.roomId) });
 }
 
 function codexToolIndicator(item) {
@@ -3561,6 +4173,14 @@ function handleCodexEvent(session, event) {
 
     case 'item.completed': {
       const item = event.item || {};
+      // The result of an MCP call in a turn another person started: when it
+      // is the one call an "Allow once" permitted and it failed, the user is
+      // told on that item (the hook's tool_use_id is the item id).
+      if (item.type === 'mcp_tool_call' && session.foreignTurn) {
+        const failed = item.status === 'failed' || !!item.error || item.result?.isError === true;
+        const text = item.error?.message ?? (Array.isArray(item.result?.content) ? item.result.content.filter((c) => c?.type === 'text').map((c) => c.text).join(' ') : '');
+        foreignSessions.onToolResult(session, { tool_use_id: item.id, is_error: failed, content: text }).catch(() => {});
+      }
       if (item.type === 'agent_message' && typeof item.text === 'string' && item.text.trim()) {
         session._codexHadAssistantMessage = true;
         session.responseBuffer += (session.responseBuffer ? '\n\n' : '') + item.text;
@@ -3636,7 +4256,7 @@ function flushPendingSessionQueue(session) {
     summary: formatQueueSummary(queued),
   });
   if (session.sendCallback) {
-    session.sendCallback(notice.plain);
+    session.sendCallback(notice.plain, noticeOptions('queue', notice.plain, { queueEvent: 'sending', queueCount: queued.length }));
   }
   const sent = flushQueue(session, queued, releaseSnapshot);
   // Only the flushed batch's notifications retire; the deferred entries keep
@@ -3719,6 +4339,9 @@ function finishCodexTurn(session, {
   session.toolCalls = [];
   journalStreamClear(session);
   session.busy = false;
+  // A turn another person started ends here: disarm the gate before anything
+  // else (queued input, room flush) can start the next turn.
+  if (CODEX_FOREIGN_TURNS) foreignSessions.end(session);
   endTurn(session);
   // Authoritative Codex turn-end (idempotent via _codexTurnFinished above) —
   // but ONLY for a turn that actually ended on its own terms. discardOutput is
@@ -3739,7 +4362,10 @@ function finishCodexTurn(session, {
   journalStatus(session);
   if (!discardOutput && error && session.alive) {
     const message = `⚠️ ${error}`;
-    if (session.sendCallback) session.sendCallback(message);
+    // Codex's "thread <id> already has an active writer" is a concurrency
+    // refusal rather than a failed turn: tag it so a client shows a notice row.
+    const taggedWriterNotice = /\bthread \S+ already has an active writer\b/.test(String(error)) && sendKindNotice(session, 'error', message, noticeMeta('error', claudePublish.text(message), { failed: true }));
+    if (!taggedWriterNotice && session.sendCallback) session.sendCallback(message);
   }
 
   if (!preserveQueue && !session._codexSteerPending && !session._codexUncertainSteer) {
@@ -3776,6 +4402,10 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
+  const connectors = connectorsEnabledFor(effectiveMcpExtras, cwd);
+  const connectorsOn = connectors.on;
+  const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
+  const ivMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
   const shareEnabled = effectiveMcpExtras.includes('share');
   const { pageLinkPinnedRoots, showFilePinnedRoots, showFileToken } = pinSessionRoots({
     cwd, shareEnabled, artifactRoots: SHOW_FILE_ARTIFACT_ROOTS, roomId,
@@ -3808,6 +4438,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // The foreign-turn gate below is an authorisation boundary: an on-disk
     // `disableAllHooks: true` must not switch it off.
     disableAllHooks: false,
+    ...(connectorsOn ? { deniedMcpServers: connectorFence.deniedMcpServers } : {}),
     hooks: {
       PreCompact: [{
         hooks: [ivHook('compact-notify', { timeout: 5 })],
@@ -3820,6 +4451,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
       PreToolUse: [
         // The foreign-turn gate (lib/foreign-turn.js), first and on every tool.
         foreignGateEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) }),
+        ...(connectorsOn ? [connectorGateEntry({ hooksDir: path.join(__dirname, 'hooks'), gatePolicy: connectorFence.gatePolicy })] : []),
         { matcher: 'Bash', hooks: [ivHook('matron-bash-tee')] },
       ],
       // The user's on-demand memories that bear on each message
@@ -3837,8 +4469,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // Interactive sessions run bypassed; under root (where Claude Code exits 1
   // on the bypass flag) they fall back to auto mode, whose TUI permission
   // prompts lib/prompt-detector.js already surfaces as Matron yes/no cards.
-  const { bypass: ivBypass, downgraded: ivRootDowngraded } = guardRootBypass(true);
-  if (ivRootDowngraded) console.warn(`[permissions] ${roomId}: ${ROOT_BYPASS_WARNING}`);
+  // Managed settings that disable bypass mode fall back the same way.
+  const { bypass: ivBypass, warning: ivBypassWarning } = guardSpawnBypass(true);
+  if (ivBypassWarning) console.warn(`[permissions] ${roomId}: ${ivBypassWarning}`);
   const matronMd = loadMatronMd(cwd);
   // A bridge-made worktree adds its notice ahead of the repository's MATRON.md.
   const worktreeInfo = worktreeService.info(cwd);
@@ -3854,14 +4487,14 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // The Coordinator runs without file-editing tools (spec §2c). iv mode has
     // no other disallowed tool, so an ordinary session gets no flag at all.
     ...(ivCoord.disallowedTools.length ? ['--disallowed-tools', ...ivCoord.disallowedTools] : []),
-    '--strict-mcp-config',
-    '--mcp-config', mcpConfigPathFor(effectiveMcpExtras),
+    ...(connectorsOn ? ['--disallowed-tools', ...CONNECTOR_DISALLOWED_TOOLS] : ['--strict-mcp-config']),
+    '--mcp-config', ivMcp.path,
     '--settings', JSON.stringify(settings),
   );
   if (model) {
     claudeArgs.push('--model', model);
   }
-  const ivEffort = spawnEffortFor({ option: options.effort, persisted: persistedForRoom, resumed: identity.resumed });
+  const { level: ivEffort, implied: ivEffortImplied } = spawnEffortFor({ option: options.effort, persisted: persistedForRoom, resumed: identity.resumed, model });
   if (ivEffort) claudeArgs.push('--effort', ivEffort);
 
   // Child env (lib/spawn-env.js): same shape as the print spawn.
@@ -3878,6 +4511,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     pluginCacheDir: PLUGIN_CACHE_DIR,
     showBashOutput: showBashOutputAtSpawn,
     showFileToken,
+    claudeaiConnectors: connectorsOn,
   });
 
   debug(`Spawning interactive claude session ${sessionId} in ${cwd}`);
@@ -3911,7 +4545,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     iv,
     roomId,
     coordinator: !!options.coordinator,
-    _effort: { level: ivEffort || null, pending: null, awaitingConfirm: false },
+    _effort: { level: ivEffort || null, implied: ivEffortImplied, pending: null, awaitingConfirm: false },
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -3924,6 +4558,10 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     pageLinkPinnedRoots,
     _showFileInFlight: 0,
     mcpExtras,
+    // Extras left out of this spawn for a missing secret: the status header
+    // must not show them as running, while mcpExtras keeps the request.
+    // The connectors opt-in refused by managed settings counts as left out too, so status and the start line leave it off.
+    skippedMcpExtras: ivMcp.skipped.map((s) => s.extra).concat(connectors.refusal ? [CONNECTORS_EXTRA] : []),
     responseBuffer: '',
     sendCallback: null,
     pendingPlan: null,
@@ -4145,6 +4783,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         // Carry journal-mirror state (see the matching print-mode block).
         restarted._journalBuffer = session._journalBuffer;
         restarted._journalTitleHint = session._journalTitleHint;
+        restarted._fallbackTitleApplied = session._fallbackTitleApplied;
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
@@ -4215,7 +4854,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // Emit collected tool-call summary if the user has !show_working on.
     if (session.toolCalls.length > 0 && session.showWorking && session.sendCallback) {
       const toolSummary = session.toolCalls.join('\n');
-      const chunks = splitMessage(toolSummary);
+      const chunks = splitMessage(claudePublish.text(toolSummary));
       for (const chunk of chunks) session.sendCallback(chunk);
     }
     session.toolCalls = [];
@@ -4264,13 +4903,19 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // Subagent activity watcher — see createSession() for the rationale.
   setupSubagentWatcher(session, cwd, sessionId);
   // After sessions.set for the same reason as in createSession.
-  if (ivRootDowngraded) postRootBypassWarning(roomId);
+  if (ivBypassWarning) postBypassDowngradeWarning(roomId, ivBypassWarning);
+  postSkippedExtrasNotice(roomId, ivMcp.skipped);
+  postConnectorsRefusal(roomId, connectors.refusal);
   return session;
 }
 
 // Surface a detected TUI prompt to the user as a multiple-choice question.
 async function handleInteractivePrompt(session, prompt) {
   if (!session.sendCallback) return;
+  if (prompt.questionComplete === false) {
+    session.sendCallback(INCOMPLETE_PROMPT_NOTICE);
+    return;
+  }
   // Surface claude's explanatory prose (rendered above the menu) BEFORE the
   // question, so the user has the reasoning when choosing. In iv-mode that
   // prose only reaches the transcript after the answer, but it's on the live
@@ -4294,7 +4939,14 @@ async function handleInteractivePrompt(session, prompt) {
         // Self-clear so a stale capture can't suppress an unrelated later message.
         session.suppressPreambleTimer = setTimeout(() => { session._suppressPreambleText = null; }, 600_000);
         if (typeof session.suppressPreambleTimer.unref === 'function') session.suppressPreambleTimer.unref();
-        session.sendCallback(preamble);
+        // The agent's own words before its question: a reply like any
+        // other, tagged with its turn's causes (see flushResponse).
+        flushingReplyCauses = replyTurnCauses(session);
+        try {
+          session.sendCallback(preamble);
+        } finally {
+          flushingReplyCauses = null;
+        }
       }
     } catch (e) { debug('extractPreamble failed:', e?.message); }
   }
@@ -4337,7 +4989,7 @@ async function handleInteractivePrompt(session, prompt) {
   ].join('');
   const plain = [
     'Claude is asking:',
-    prompt.question || '',
+    promptQuestionForDisplay(prompt),
     '',
     ...optionLines,
     '',
@@ -4348,10 +5000,16 @@ async function handleInteractivePrompt(session, prompt) {
 
 // If the session has a pending TUI prompt and the user's message looks like
 // a valid response, send the keystroke and return true (so the message isn't
-// also forwarded to claude as a regular user message).
+// also forwarded to claude as a regular user message). 'refused' consumes
+// unsafe answers without recording them as delivered turn causes.
 function maybeResolveInteractivePrompt(session, userText) {
   const p = session.pendingInteractivePrompt;
   if (!p) return false;
+  if (p.questionComplete === false) {
+    if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
+    session.sendCallback?.(INCOMPLETE_PROMPT_NOTICE);
+    return 'refused';
+  }
   const trimmed = (userText || '').trim().toLowerCase();
   const mirrorAnswer = (text) => recordUserAnswer(session, text);
 
@@ -4605,23 +5263,14 @@ function handleInteractiveScreenUpdate(session, update) {
 // Safety net for iv-mode: the detector emits `unclassified-prompt` when the
 // settled screen looks like a selection menu it couldn't parse into buttons
 // (e.g. option labels too long). Without this the user would be blind while the
-// TUI waits. Surface a best-effort, cleaned screen dump so they can answer; a
-// later bare number/letter reply is sent as raw keystrokes (see the message
-// handler) to drive the open menu. Detector-side dedup prevents repeats.
-function handleUnclassifiedPrompt(session, { screen }) {
+// TUI waits. Surface a refusal with a cancellation route; an unparsed screen
+// cannot establish the full question. Detector-side dedup prevents repeats.
+function handleUnclassifiedPrompt(session, _update) {
   if (!session.sendCallback) return;
-  // Clean the raw screen: drop blank lines, keep the tail (the menu sits at the
-  // bottom), and cap length so we don't dump the whole terminal.
-  const cleaned = String(screen || '')
-    .split('\n')
-    .map(l => l.replace(/\s+$/, ''))
-    .filter(l => l.trim().length > 0)
-    .slice(-20)
-    .join('\n')
-    .slice(0, 1500);
-  if (!cleaned) return;
-  const plain = `⚠️ Claude is waiting for input I couldn't turn into buttons. Reply with the option number shown (or send !esc to cancel):\n\n${cleaned}`;
-  session.sendCallback(plain);
+  // Unparsed screens cannot prove that the command/question is complete.
+  // Do not turn a cropped screen dump into a raw-keystroke approval route.
+  session.pendingInteractivePrompt = null;
+  session.sendCallback(INCOMPLETE_PROMPT_NOTICE);
   session.pendingUnclassifiedPrompt = true;
   // Unconditional (dedupes internally) — see the matching iv-prompt handler.
   journalSessionState(session, 'waiting');
@@ -5094,7 +5743,7 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
       if (text && !isFiller) {
         // Route to the child convo, no 🔀[label] prefix (spec PR B: drop the
         // parent-prefixed path). splitMessage keeps a long dump under the cap.
-        for (const chunk of splitMessage(text)) {
+        for (const chunk of splitMessage(claudePublish.text(text))) {
           journalPublisher.publishText(convoId, { body: chunk, from: 'assistant' });
         }
         session.lastActivityAt = Date.now();
@@ -5120,12 +5769,11 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
         session.lastActivityAt = Date.now();
         continue;
       }
-      const body = formatSubagentToolBody(block.name, block.input || {});
+      const { body, step } = claudePublish.tool(block.name, block.input || {});
       if (!body) continue;
       // `step` is the same call as data (lib/subagent-tool-format.js): clients
       // read it for the plain-English activity line; older clients ignore it
       // and render the body exactly as before.
-      const step = subagentToolStep(block.name, block.input || {});
       journalPublisher.publishText(convoId, { body, from: 'assistant', ...(step ? { step } : {}) });
       session.lastActivityAt = Date.now();
     }
@@ -5158,8 +5806,13 @@ function handleClaudeEvent(session, event) {
   // notification, a scheduled wakeup). What prompted it is unknown, so it is
   // counted as `other` (lib/turn-cause.js) — and a message sent while it runs
   // merges into it instead of beginning a fresh, cleaner-looking turn. The
-  // result event (or onTurnEnd) ends it like any other.
-  if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event')) {
+  // result event (or onTurnEnd) ends it like any other. The CLI opens such a
+  // turn with system/init well before its first output, so the turn starts
+  // there: a message another person sends in that gap must wait for the
+  // turn's result rather than be written under it (the CLI queues it as the
+  // next turn, and the result would end the foreign turn before it runs).
+  if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event'
+    || (event.type === 'system' && event.subtype === 'init'))) {
     beginTurn(session, [plainCause('other')]);
   }
 
@@ -5225,7 +5878,11 @@ function handleClaudeEvent(session, event) {
   }
 
   switch (event.type) {
+    case 'rate_limit_event':
+      receiveClaudeLimits(event);
+      break;
     case 'assistant': {
+      if (claudeLoginConfirmed(event)) claudeLogin.ok();
       // Track the context gauge from each parent assistant event's usage —
       // the last one standing when the turn ends is the final request's
       // footprint, which is what the header should show. The result event's
@@ -5327,12 +5984,20 @@ function handleClaudeEvent(session, event) {
       const content = event.message?.content;
       if (!Array.isArray(content)) break;
 
-      const isPartial = event.message?.stop_reason === null;
+      // Claude emits `assistant` after a content block is complete, in both
+      // stream-json and the interactive transcript. stop_reason can still be
+      // null: it describes the API message, not this block's completeness.
+      // Actual partial text arrives as `stream_event`, which we do not publish.
+      // Interrupted blocks are the exception: stdout and transcripts carry
+      // different explicit abort flags. Their text must stay withheld even if
+      // the following result repeats it without those flags.
+      const isAborted = event.aborted === true || event.isAbortedMidStream === true;
       const messageId = event.message?.id;
 
       let textParts = content.filter(b => b.type === 'text' && b.text).map(b => b.text);
       // An expired login: say what to do instead of posting the raw error.
       if (loginExpiredFromAssistantEvent(event)) {
+        claudeLogin.fail(classifyClaudeAuthText(textParts[0]));
         const line = noteLoginExpired(session, messageId ?? Symbol('login-card'));
         textParts = line ? [line] : [];
       }
@@ -5347,31 +6012,13 @@ function handleClaudeEvent(session, event) {
       }
 
       if (!isFiller && textParts.length > 0) {
-        if (isPartial && messageId && session._lastAssistantMsgId === messageId) {
-          session.responseBuffer = textParts.join('');
-        } else if (!isPartial && messageId && session._lastAssistantMsgId === messageId) {
-          session.responseBuffer = textParts.join('');
-        } else {
-          if (session.responseBuffer.trim() && !session.waitingForAnswer) {
-            flushResponse(session);
-          }
-          session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
+        // Separate completed blocks can share a message id. Publish the prior
+        // block instead of treating the new one as a cumulative replacement.
+        if (session.responseBuffer.trim() && !session.waitingForAnswer) {
+          flushResponse(session);
         }
-        session._lastAssistantMsgId = messageId;
-
-        // Stream in-progress assistant text to viewing Matron clients. Only on
-        // isPartial (stop_reason === null): those are the growing-text deltas
-        // print-mode emits under --include-partial-messages. iv-mode reads
-        // complete messages from the on-disk transcript (no partials), so it
-        // simply gets the durable final message with no overlay — the "they
-        // differ" the brief notes, handled by this gate. Gated on a present
-        // messageId so the overlay keys stably per message. responseBuffer is
-        // the full cumulative text (replace_text, latest-wins). The final
-        // message is retired by the durable publish carrying this ref (see
-        // flushResponse -> sendToRoom), so no stream frame is sent on complete.
-        if (isPartial && messageId) {
-          journalStream(session, messageId, session.responseBuffer);
-        }
+        session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
+        session._responseIsPartial = isAborted && Boolean(session.responseBuffer);
 
         // iv-mode: flush this assistant chunk NOW rather than waiting for
         // /turn-end. Two reasons: (1) the Stop hook races the transcript
@@ -5381,7 +6028,7 @@ function handleClaudeEvent(session, event) {
         // buffer forever, giving the user a stuck "typing…" indicator and
         // no visible progress. Print-mode keeps its existing accumulate-
         // and-flush-on-result flow.
-        if (session.iv && !isPartial && session.responseBuffer.trim() && !session.waitingForAnswer) {
+        if (session.iv && session.responseBuffer.trim() && !session.waitingForAnswer) {
           // If this assistant text is the prose we already surfaced as a
           // preamble (before an AskUserQuestion), drop the post-answer
           // duplicate instead of flushing it again. Only fires for a complete
@@ -5480,7 +6127,7 @@ function handleClaudeEvent(session, event) {
             // writes (`<liveLogDir>/matron-cmd-<tool_use_id>.log`). If MATRON_BASH_TEE
             // was disabled at spawn, the file won't exist and the viewer will
             // show its "Output expired" / WS-failed state.
-            const displayCommand = input.command;
+            const displayCommand = claudePublish.text(input.command);
             const liveToolUseId = block.id;
             const liveLogPath = liveLogPathFor(liveToolUseId);
 
@@ -5509,6 +6156,7 @@ function handleClaudeEvent(session, event) {
                 // uses keep the untruncated displayCommand.
                 const streamCommand = String(displayCommand).slice(0, 2000);
                 const pump = createToolStreamPump({
+                  deferPublication: true,
                   logPath: liveLogPath,
                   convoId: journalConvoId,
                   messageRef: liveToolUseId,
@@ -5571,7 +6219,7 @@ function handleClaudeEvent(session, event) {
           } else if (toolName === 'WebFetch' && input.url) {
             indicator = `🌐 ${input.url}`;
           } else if (toolName === 'Task' || toolName === 'Agent') {
-            const desc = (input.description || input.prompt || '').slice(0, 80);
+            const desc = claudePublish.text(input.description || input.prompt || '').slice(0, 80);
             indicator = `🔀 Subtask: ${desc}`;
             isKeyEvent = true;
             // Trigger the subagent watcher's discovery burst — the new
@@ -5606,6 +6254,7 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'result': {
+      if (!event.is_error) claudeLogin.ok();
       // The turn is over however it ended (success, error, interrupt): no
       // tool call is in flight, so no slow-tool notice may survive it.
       session.slowToolNotices?.reset();
@@ -5699,21 +6348,14 @@ function handleClaudeEvent(session, event) {
       // Header status for Matron clients: the context gauge was tracked from
       // this turn's assistant events (see case 'assistant' — result usage is
       // cumulative across the turn's API calls, so it must not feed the
-      // gauge), limits from the shared cache. A stale cache also kicks off a
-      // throttled background refresh; when it lands, repaint so the header
-      // doesn't wait a whole turn for fresh numbers.
+      // gauge), limits from the shared cache. Stream events and the
+      // heartbeat own refreshes; a turn end never boots /usage.
       journalStatus(session);
-      const limitsRefresh = refreshUsageLimits(session.workdir || DEFAULT_WORKDIR);
-      if (limitsRefresh) {
-        limitsRefresh.then((updated) => {
-          if (updated && session.alive) journalStatus(session);
-        });
-      }
 
       // Send collected tool calls as one message before the result (only if showWorking)
       if (session.toolCalls.length > 0 && session.showWorking && session.sendCallback) {
         const toolSummary = session.toolCalls.join('\n');
-        const chunks = splitMessage(toolSummary);
+        const chunks = splitMessage(claudePublish.text(toolSummary));
         for (const chunk of chunks) {
           session.sendCallback(chunk);
         }
@@ -5735,7 +6377,10 @@ function handleClaudeEvent(session, event) {
         // Print mode's result repeats the error record's text (already
         // swapped in the assistant case); a login error that only arrives
         // here is swapped the same way.
-        if (isLoginExpiredText(text)) text = noteLoginExpired(session);
+        if (isLoginExpiredText(text)) {
+          claudeLogin.fail(classifyClaudeAuthText(text));
+          text = noteLoginExpired(session);
+        }
         if (text) {
           session.responseBuffer = text;
         }
@@ -5781,14 +6426,15 @@ function handleClaudeEvent(session, event) {
         session.pendingPlan = planText;
         session.pendingPlanDenialId = planDenial.tool_use_id;
 
-        const planPreview = planText.length > 500
-          ? planText.slice(0, 500) + '…'
-          : planText;
+        const safePlanText = claudePublish.text(planText);
+        const planPreview = safePlanText.length > 500
+          ? safePlanText.slice(0, 500) + '…'
+          : safePlanText;
 
         const plainPlan = `--- Plan Ready ---\n\n${planPreview}\n\nReply "build" to execute, or send feedback.`;
         session.sendCallback(plainPlan);
         // The card's mirror in the tracker (lib/plan-approval-items.js).
-        void planItems.opened(session, planText, { toolUseId: planDenial.tool_use_id });
+        void planItems.opened(session, safePlanText, { toolUseId: planDenial.tool_use_id });
       }
 
       // Held for a steered turn: the turn-end work below waits for its result.
@@ -5826,6 +6472,7 @@ function handleClaudeEvent(session, event) {
         // steered message started even on a CLI that never reported it).
         session._turnInitSeen = true;
         noteSteerTurnOpened(session, { onStarted: (entry) => commitSteeredMessage(session, entry) });
+        steerQueuedIntoOpenTurn(session);
       } else if (event.subtype === 'compact' || event.subtype === 'context_compaction') {
         // Cooldown: don't send compaction messages more than once per 60s
         const now = Date.now();
@@ -6151,6 +6798,11 @@ function extractTextContent(event) {
 function recordConversationMessage(session, role, text) {
   const normalized = typeof text === 'string' ? text.trim() : '';
   if (!normalized || (role !== 'user' && role !== 'assistant')) return;
+  // A turn another person started on Codex runs in a thread of its own: its
+  // input and output are not part of the user's conversation, so they do not
+  // enter the shared history, move the history cursor, or change what a
+  // pending handoff or a later provider switch carries.
+  if (session.agent === AGENT_CODEX && session.foreignTurn) return;
   if (!session.chatHistory) session.chatHistory = [];
   session.chatHistory.push({
     role,
@@ -6223,6 +6875,10 @@ function flushResponse(session) {
   session.responseBuffer = '';
 
   if (!text) return;
+  if (session.agent !== 'codex') {
+    text = session._responseIsPartial ? '[Output withheld: incomplete assistant message]' : claudePublish.text(text);
+    session._responseIsPartial = false;
+  }
 
   // /context reports get trimmed to their Model/Tokens headline — the full
   // table dump is noise on a phone-sized screen. /context-full (rewritten to
@@ -6257,8 +6913,15 @@ function flushResponse(session) {
 
   if (session.sendCallback) {
     const chunks = splitMessage(text);
-    for (const chunk of chunks) {
-      session.sendCallback(chunk);
+    // The callback drives sendToRoom synchronously (see armReplyRef above),
+    // which tags each chunk's text event with these causes.
+    flushingReplyCauses = replyTurnCauses(session);
+    try {
+      for (const chunk of chunks) {
+        session.sendCallback(chunk);
+      }
+    } finally {
+      flushingReplyCauses = null;
     }
   }
   // Remember which ref this reply's text event carried (session._lastReplyRef)
@@ -6413,13 +7076,26 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     }
   }
 
-  const preparedHandoff = nativeCompact ? { blocks: contentBlocks, pending: null } : applyPendingAgentHandoff(session, contentBlocks);
+  // A turn another person started on Codex runs in a thread of its own: the
+  // user's conversation handoff (their private transcript) is not part of it,
+  // and stays pending, with its history cursor, for the user's next turn.
+  const preparedHandoff = nativeCompact || (foreign && session.agent === AGENT_CODEX)
+    ? { blocks: contentBlocks, pending: null } : applyPendingAgentHandoff(session, contentBlocks);
   contentBlocks = preparedHandoff.blocks;
 
   if (session.agent === AGENT_CODEX) {
     // Native input preserves images; the legacy adapter uses saved-file paths.
     session._codexBuildValue = null;
-    const sent = (nativeCompact ? session.codex.compact() : session.codex?.send(contentBlocks)) === true;
+    // A turn another person started (foreign, with the gate armed by
+    // foreignSessions) runs in a thread of its own behind the gate hook.
+    const guest = CODEX_FOREIGN_TURNS && foreign && session.foreignTurn && session.codex?.transport === 'app-server' ? codexGuestFor(session) : null;
+    // Never on the user's own thread: a foreign turn with no guest thread to
+    // run in is refused, whatever the reason there is none.
+    if (foreign && !guest) {
+      return reportSessionSendFailure(session, 'A turn another person started cannot run on this Codex thread, so it was not started.',
+        { restoreJournalState: true, beganTurn });
+    }
+    const sent = (nativeCompact ? session.codex.compact() : session.codex?.send(contentBlocks, guest ? { guest } : undefined)) === true;
     if (sent) {
       commitDispatchedUserTurn(session, historyText, preparedHandoff.pending);
       if (!skipJournalMirror && journalText) {
@@ -6506,8 +7182,21 @@ function sendTextToSession(session, text, opts) {
 // The CLI started a steered message: record it in chat history now, so the
 // history order matches what the model saw (after the previous turn's reply
 // when it runs as its own turn).
-function commitSteeredMessage(session, entry) {
+function commitSteeredMessage(session, entry, { started = true } = {}) {
   commitDispatchedUserTurn(session, entry?.historyText || '', null);
+  // Claude now has any item replies in this message: tell the journal, so
+  // the item stops saying the reply waits behind the turn. Only on a real
+  // start: a message settled without one (a backstop, an interrupt wedge)
+  // goes into history but is not acknowledged.
+  if (!started) return;
+  const convoId = journalConvoIdFor(session);
+  if (!convoId) return;
+  for (const queued of entry?.queuedEntries || []) {
+    const src = queued?.steerSource;
+    if (typeof src?.item_id === 'string' && typeof src?.comment_id === 'string') {
+      journalPublisher.itemTaken?.(convoId, src.item_id, src.comment_id);
+    }
+  }
 }
 
 // Requeued steers, by queue entry, with the time they were first written —
@@ -6530,7 +7219,7 @@ function requeueSteeredMessages(session, entries) {
   for (const entry of entries.flatMap(entry => entry.queuedEntries
     ? entry.queuedEntries.map(blocks => ({ blocks, causes: blocks.cause, at: entry.at,
       historyText: blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'),
-      source: blocks.steerSource, bridgeOrigin: isBridgeOrigin(blocks) }))
+      source: blocks.steerSource, noSteer: blocks.noSteer === true, bridgeOrigin: isBridgeOrigin(blocks) }))
     : [entry])) {
     if (!Array.isArray(entry.blocks) || !entry.blocks.length) continue;
     // Raw steer entries can carry origin on their blocks instead of the entry.
@@ -6542,6 +7231,9 @@ function requeueSteeredMessages(session, entries) {
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
     if (bridgeOrigin) markBridgeOrigin(queued);
     if (entry.source) queued.steerSource = entry.source;
+    // A reply that must never steer (attachments, a handover) keeps that
+    // mark when it goes back on the queue.
+    if (entry.noSteer || entry.blocks?.noSteer) queued.noSteer = true;
     const at = Number.isFinite(entry.at) ? entry.at : 0;
     requeuedSteerAt.set(queued, at);
     const lockstep = notifs.length === queue.length;
@@ -6579,7 +7271,7 @@ function requeueSteeredMessages(session, entries) {
 // again would deliver them twice. Record them in chat history (as a start
 // would) and let them go.
 function settleDroppedSteers(session, entries) {
-  for (const entry of entries) commitSteeredMessage(session, entry);
+  for (const entry of entries) commitSteeredMessage(session, entry, { started: false });
 }
 
 // Busy force-cleared while the process lives (interrupt wedge): settle what
@@ -7091,24 +7783,52 @@ function steerableBatchText(queued) {
   if (!Array.isArray(queued) || !queued.length) return null;
   const parts = [];
   for (const entry of queued) {
-    if (!Array.isArray(entry) || entry.length !== 1 || entry[0]?.type !== 'text' || typeof entry[0].text !== 'string') return null;
+    if (!Array.isArray(entry) || entry.noSteer || entry.length !== 1 || entry[0]?.type !== 'text' || typeof entry[0].text !== 'string') return null;
     parts.push(entry[0].text);
   }
   return parts.join('\n\n');
 }
 
 // True when `queued` can be written into the session's running print-mode
-// Claude turn right now: the flag is on, every entry is the user's own text
-// (judged by the causes it carries, lib/claude-steer.js), and canSteerClaude
-// agrees about the session's state.
+// Claude turn right now: every entry is the user's own text of a kind whose
+// switch is on (judged by the causes it carries, lib/claude-steer.js), and
+// canSteerClaude agrees about the session's state.
 function claudeSteerEligible(session, queued) {
   if (!CLAUDE_STEER_ENABLED || session?.agent !== AGENT_CLAUDE || !session.busy) return false;
   const text = steerableBatchText(queued);
   if (text === null) return false;
   return canSteerClaude(session, {
-    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued), text,
+    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS), text,
     inputHeld: effortFlowHoldsInput(session), batch: queued,
   }).ok;
+}
+
+// A message that queued only because the turn was not open yet (a session
+// just woken by another message, or the moment between a turn's result and
+// the next turn's init) would otherwise wait out the whole turn. Once the CLI
+// opens the turn, the queue goes into it when every entry could have steered
+// on its own, through the same path as tapping Send on the queued card. A
+// queue holding anything that cannot steer (a command, media, a bridge-made
+// turn) stays queued, in order, as before.
+function steerQueuedIntoOpenTurn(session) {
+  const queued = session?.queuedMessages;
+  if (!Array.isArray(queued) || !queued.length) return false;
+  if (!claudeSteerEligible(session, queued)) return false;
+  // The front message is held for editing: nothing can go yet, and the Send
+  // path would answer with an "is being edited" reply nobody asked for.
+  if (!pendingFlushBatch(session).length) return false;
+  const ctx = journalSessionCommandCtx(session);
+  handleBusyQueueMagicWord(session, 'send', {
+    sendReply: ctx.sendReply,
+    sendQueueNotice: ctx.sendQueueNotice,
+    formatQueueSummary,
+    flushQueue,
+    stripQueueNotificationLinks: clearQueueNotifications,
+    queueRelease: queueReleaseForBatch(session, pendingFlushBatch(session)),
+    convoId: journalConvoIdFor(session),
+    emitRelease,
+  }).catch((e) => console.warn(`[steer] queued messages could not go into the opened turn (room ${session.roomId}): ${e?.message ?? e}`));
+  return true;
 }
 
 // A message typed (or an item reply) while a turn runs: steer it into the
@@ -7144,6 +7864,9 @@ function flushQueue(session, queued, releaseSnapshot = null) {
     journalPublishNotice(journalConvoIdFor(session), '⏳ A restart is pending for this session — queued messages go to the restarted session instead.');
     return false;
   }
+  // A turn another person started has a thread of its own: nothing the user
+  // types is steered into it or interrupts it. It stays queued for the turn's end.
+  if (session.codex?.guestActive) { restore(); return false; }
   session._codexUncertainSteer = false; // an explicit retry may release held input
   if (session.codex?.transport === 'app-server' && session.busy && !hasQueuedCompact(queued)) {
     if (session._codexSteerPending) { restore(); return false; }
@@ -7348,14 +8071,24 @@ function deduplicateFilename(dir, filename) {
 // exactly the re-publish loop the return path must avoid (the journal
 // already has the user's own row for that content), so with the flag set
 // sendToRoom publishes nothing.
-async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null } = {}) {
+// The causes of the reply flushResponse is sending right now (null
+// otherwise): set around its synchronous sendCallback loop.
+let flushingReplyCauses = null;
+
+async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null, failed = notice?.failed, silenceKind = notice?.kind } = {}) {
   // Journal mirror: every session reply and bridge notice that flows through
   // here is fine to mirror as-is (v1 doesn't distinguish the two). Rooms with
   // no active session (control-room chatter) are silently skipped.
   if (!skipJournalMirror) {
     const journalSession = sessions.get(roomId);
     if (journalSession) {
-      const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}) };
+      const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}), ...(noticeSilent(silenceKind, { failed }) ? { silent: true } : {}) };
+      // An agent reply names what started its turn, so a client can show the
+      // replies to the user's own messages apart from the rest. Only a reply
+      // flushResponse is sending carries them (bridge lines that come through
+      // here without a notice tag do not), and they are the causes of the
+      // session that produced it, read when it flushed.
+      if (!notice && flushingReplyCauses) payload.turn_causes = flushingReplyCauses;
       // Thread the streaming overlay's ref into the durable message so a
       // viewing client retires its overlay by ref (payload.message_ref is the
       // only channel the server exposes to a client — the durable event shape
@@ -7390,15 +8123,13 @@ async function sendLiveOutputEvent(session, { command }) {
   // not here: live viewers get the command from the stream meta frames, and
   // history gets it from the finalize payload (spec §5.3). No viewer_url /
   // expires_at anywhere — live output rides the journal protocol.
-  journalActivity(session, 'tool', truncateActivityDetail(command));
+  journalActivity(session, 'tool', truncateActivityDetail(claudePublish.text(command)));
   return true;
 }
 
 // Completion seam for a journal-streamed Bash command: stop the pump, flush
-// whatever it hasn't caught up to yet, read only the tee log's TAIL via a
-// positioned read (never the whole file — see finalizeToolStreamEntry),
-// upload that tail as a media blob (with a truncation marker line prepended
-// when the read was actually capped), and publish the durable tool_output
+// any pending work, read a bounded log, redact complete records (withhold
+// incomplete ones), upload the safe bytes, and publish the durable tool_output
 // completion (spec §5.3) whose payload.message_ref retires the live overlay
 // on viewing clients and frees the server-side buffer. Called from the
 // tool_result handler (normal end, denied included) and killSession
@@ -7458,25 +8189,18 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
           await handle.close().catch(() => {});
         }
       } /* else denied / tee disabled at spawn: no log file — finalize anyway */
+      // A tail slice can begin inside a secret whose key/header was discarded.
+      // Withhold incomplete logs; otherwise redact the complete record BEFORE
+      // producing either a download or a snippet. Never upload raw log bytes.
+      if (logBuf) {
+        logBuf = Buffer.from(claudePublish.log(logBuf, {
+          complete: exitCode !== null && !truncated && logSize <= TOOL_LOG_UPLOAD_MAX_BYTES && logBuf.length === logSize,
+        }), 'utf8');
+      }
       let blobRef = null;
       if (logBuf && logBuf.length > 0) {
-        // logBuf is already the tail-capped read above: the end of a long
-        // log (the failure, the summary) is worth more than its head. When
-        // the true on-disk size exceeded the cap, prepend a marker line to
-        // the UPLOADED bytes only — never the snippet (derived from logBuf
-        // below, untouched by this), and never opts.truncated in the
-        // payload (that field means something else entirely: matron-tee's
-        // own per-command output cap) — so a blob reader knows it's looking
-        // at a silent tail slice, not the whole log.
-        const wasCapped = logSize > TOOL_LOG_UPLOAD_MAX_BYTES;
-        const uploadBytes = wasCapped
-          ? Buffer.concat([
-              Buffer.from(`[log truncated: showing last ${TOOL_LOG_UPLOAD_MAX_BYTES} of ${logSize} bytes]\n`, 'utf-8'),
-              logBuf,
-            ])
-          : logBuf;
         const media = await journalPublisher.uploadMedia({
-          bytes: uploadBytes,
+          bytes: logBuf,
           contentType: 'text/plain; charset=utf-8',
           name: `tool-output-${toolUseId}.log`,
         });
@@ -7491,7 +8215,7 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
       const text = tail ? decodeByteExact(tail).text : '';
       journalPublisher.finalizeToolOutput(entry.convoId, toolUseId, {
         message_ref: toolUseId,
-        command: entry.command,
+        command: claudePublish.text(entry.command),
         exit_code: exitCode,
         denied,
         truncated,
@@ -7577,6 +8301,7 @@ const { maybeSummarizeAtTurnEnd } = createTitleSummary({
   journalUpsertConvo,
   journalPublish,
   debug,
+  isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
 });
 
 // Path of a session's on-disk transcript. Extraction + bounded reading live
@@ -7727,14 +8452,66 @@ function buildSavedMediaBlocks(session, { buffer, mime, dims, isImage, ivFilenam
 
 // --- Command Handler ---
 
-// Run `claude -p "/usage"` as a one-shot and return its stdout. stdin is
+// Auth status and the rare subscription probe are bounded one-shots. Only
+// allowlisted status fields or a classified error escape their output buffers.
+function runClaudeLoginCommand(cwd, args, timeoutMs) {
+  return new Promise(resolve => {
+    let proc;
+    try {
+      proc = spawn('claude', args, {
+        cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+        env: stripJournalCreds({ ...process.env, CLAUDECODE: '' }),
+      });
+    } catch { resolve(null); return; }
+    usageFetchProcs.add(proc);
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      usageFetchProcs.delete(proc);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      void killProcessTree(proc.pid, 'SIGKILL', { kill: sig => { try { proc.kill(sig); } catch { /* gone */ } } });
+      finish(null);
+    }, timeoutMs);
+    proc.stdout.on('data', d => { stdout += d; });
+    proc.stderr.on('data', d => { stderr += d; });
+    proc.on('error', () => finish(null));
+    proc.on('close', code => {
+      if (code === null) { finish(null); return; }
+      if (args[0] !== 'auth') {
+        finish({ code, kind: classifyClaudeAuthText(stdout + '\n' + stderr) });
+        return;
+      }
+      if (code !== 0 && code !== 1) { finish(null); return; }
+      try {
+        const { loggedIn, authMethod, loginExpiresAt } = JSON.parse(stdout);
+        if (typeof loggedIn !== 'boolean') { finish(null); return; }
+        const expiry = typeof loginExpiresAt === 'string' ? Date.parse(loginExpiresAt) : NaN;
+        finish({ loggedIn, authMethod: typeof authMethod === 'string' ? authMethod : undefined,
+          expires_at: Number.isFinite(expiry) ? expiry : undefined });
+      } catch { finish(null); }
+    });
+  });
+}
+
+function readClaudeLogin(cwd) {
+  return runClaudeLoginCommand(cwd, ['auth', 'status', '--json'], 20_000);
+}
+
+// Run `claude -p "/usage"` as a one-shot (USAGE_PROBE_ARGS: no MCP servers)
+// and return its stdout. stdin is
 // ignored (not a pipe) so Claude Code doesn't wait ~3s for stdin data. Rejects
 // on spawn error, non-zero exit, or a timeout (usageFetchTimeoutMs: 180 s by
 // default, USAGE_FETCH_TIMEOUT_MS to change it). Used by the /limits command
 // and the status-frame refresh.
 function fetchUsageLimitsText(cwd) {
   return new Promise((resolve, reject) => {
-    const proc = spawn('claude', ['-p', '/usage', '--output-format', 'text'], {
+    const proc = spawn('claude', [...USAGE_PROBE_ARGS], {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -7750,10 +8527,11 @@ function fetchUsageLimitsText(cwd) {
       // no bridge-only secrets (lib/journal-cred-scope.js).
       env: stripJournalCreds({ ...process.env, CLAUDECODE: '' }),
     });
+    usageFetchProcs.add(proc);
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const finish = (fn, arg) => { if (!settled) { settled = true; clearTimeout(timer); fn(arg); } };
+    const finish = (fn, arg) => { if (!settled) { settled = true; clearTimeout(timer); usageFetchProcs.delete(proc); fn(arg); } };
     const timer = setTimeout(() => {
       void killProcessTree(proc.pid, 'SIGKILL', { kill: (sig) => { try { proc.kill(sig); } catch { /* already gone */ } }, log: debug });
       finish(reject, new Error('timed out'));
@@ -7844,7 +8622,7 @@ async function handleCommand(roomId, text, sendReply) {
       }
       const startModelFlag = extractModelFlag(agentFlags.rest);
       const selectedAgent = resolveAgent({ option: agentFlags.agent, fallback: defaultAgentNow() });
-      if (selectedAgent === AGENT_CODEX && !CODEX_APP_SERVER && mcpExtras.length > 0) {
+      if (selectedAgent === AGENT_CODEX && !CODEX_APP_SERVER && mcpExtras.some((extra) => extra !== CONNECTORS_EXTRA)) {
         await sendReply('--browser is a Claude-only session extra. Start Codex without --browser; Codex uses MCP servers from its own config.');
         return;
       }
@@ -7907,7 +8685,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Mint a fresh conversation id for this session
       const sessionRoomId = newSessionConvoId();
 
-      const sessionSendReply = (reply) => sendToRoom(sessionRoomId, reply);
+      const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
       const sessionSendButtons = (prompt, buttons, mode, payload) =>
         sendButtonMessage(sessionRoomId, prompt, buttons, mode, payload);
 
@@ -7939,7 +8717,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Confirm in the origin room/convo. No link to the new conversation:
       // it appears in Matron on its own.
       // Show what the session actually got: machine defaults plus its own flags.
-      const shownStartExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
+      const shownStartExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS).filter((e) => !session.skippedMcpExtras?.includes(e));
       const extrasNote = shownStartExtras.length > 0 ? ` (extras: ${shownStartExtras.join(', ')})` : '';
       const permNote = permissionNote(session);
       const startModelNote = startModel ? ` on ${aliasLabel(startModel)}` : '';
@@ -8075,7 +8853,7 @@ async function handleCommand(roomId, text, sendReply) {
         persistSession(roomId, restarted.claudeSessionId, restarted.workdir, restarted.originRoomId,
           { model: restartModelFlag.model, ...explicitModelFlag(restartModelFlag.model) });
       }
-      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, DEFAULT_MCP_EXTRAS);
+      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, DEFAULT_MCP_EXTRAS).filter((e) => !restarted.skippedMcpExtras?.includes(e));
       const extrasLine = shownRestartExtras.length > 0
         ? `\nExtras: ${shownRestartExtras.join(', ')}`
         : '';
@@ -8313,7 +9091,7 @@ async function handleCommand(roomId, text, sendReply) {
           : `Resumed ${shortId}`,
         titleMarkerFor({ _journalTitleHint: resumedHint }));
 
-      const sessionSendReply = (reply) => sendToRoom(sessionRoomId, reply);
+      const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
       const sessionSendButtons = (prompt, buttons, mode, payload) =>
         sendButtonMessage(sessionRoomId, prompt, buttons, mode, payload);
 
@@ -8353,9 +9131,12 @@ async function handleCommand(roomId, text, sendReply) {
         ...(selectedAgent === AGENT_CLAUDE
           ? { interactive: resumeState.interactiveMode }
           : {}),
-        // Same undefined-not-false rule as the /restart site above.
+        // Same undefined-not-false rule as the /restart site above. Read
+        // back from the sessions file, so it may only lower permissions
+        // (trustedPersistedBypass); a bypass above an auto box default
+        // falls to that default here.
         bypass: resumeBypass != null ? resumeBypass
-          : (typeof resumePersisted?.bypassMode === 'boolean' ? resumePersisted.bypassMode : undefined),
+          : trustedPersistedBypass(resumePersisted?.bypassMode, DEFAULT_BYPASS_MODE).bypass,
       });
       session.originRoomId = roomId;
       session.firstMessageCaptured = true; // don't re-rename on first message
@@ -8470,7 +9251,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Mint a fresh conversation id for this session
       const sessionRoomId = newSessionConvoId();
 
-      const sessionSendReply = (reply) => sendToRoom(sessionRoomId, reply);
+      const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
       const sessionSendButtons = (prompt, buttons, mode, payload) =>
         sendButtonMessage(sessionRoomId, prompt, buttons, mode, payload);
 
@@ -9136,7 +9917,7 @@ async function handleCommand(roomId, text, sendReply) {
         // here, so `cancel all` names them rather than folding them into a
         // count the user may read as one-shot timers.
         const daily = cancelled.filter(t => t.repeat).length;
-        await sendReply(cancelled.length === 1
+        await sendReminderCancelled(roomId, sendReply, cancelled, cancelled.length === 1
           ? `🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`
           : `🚫 Cancelled ${cancelled.length} timers${daily ? ` (including ${daily} daily check-in${daily === 1 ? '' : 's'})` : ''}.`);
         break;
@@ -9283,16 +10064,40 @@ async function handleCommand(roomId, text, sendReply) {
 // session at all). Fails open like every other journal call.
 // `notice` ({kind, icon, summary}, lib/system-notice.js) marks a notice the
 // apps may show as one compact row that expands to `body`.
+// silenceKind preserves the original notification policy when a tag changes.
+// Use null for a line that previously had no tag.
 // `silent` marks a line that is only a record (see timerCardPayload): the
 // journal and the apps show it and tell nobody.
-function journalPublishNotice(convoId, body, notice = null, { silent = false } = {}) {
+function journalPublishNotice(convoId, body, notice = null, { silent = false, failed = notice?.failed, silenceKind = notice?.kind } = {}) {
+  body = claudePublish.text(body);
   // An empty body is no notice (a retried resume note's later attempts ask for none).
   if (!JOURNAL_ENABLED || !convoId || !body) return;
   try {
-    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent ? { silent: true } : {}) });
+    // The tag's fields are redacted like the body (they are cut from it).
+    if (notice) notice = claudePublish.fields(notice);
+    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent || noticeSilent(silenceKind, { failed }) ? { silent: true } : {}) });
   } catch (e) {
     try { console.warn(`[journal-input] notice publish failed: ${e.message}`); } catch { /* logging must never throw */ }
   }
+}
+
+// Keep the notification policy for a line that was published without a tag.
+function noticeOptions(kind, text, options) {
+  return { notice: noticeMeta(kind, claudePublish.text(text), options), failed: options.failed, silenceKind: null };
+}
+
+// A "sending the queued batch" line, tagged with how many messages it sends.
+function journalPublishQueueSending(convoId, text, queueCount) {
+  const { notice, ...publishOptions } = noticeOptions('queue', text, { queueEvent: 'sending', queueCount });
+  journalPublishNotice(convoId, text, notice, publishOptions);
+}
+
+// Whether a tagged bridge notice goes out silent (MATRON_SILENT_NOTICE_KINDS,
+// or the display mode when MATRON_DISPLAY_MODE_NOTICES is on). The one place
+// that decides it: journalPublishNotice and sendToRoom, the two paths a tagged
+// notice is published through, both ask here.
+function noticeSilent(kind, { failed = false } = {}) {
+  return silentNotices.isSilent({ kind }, { failed });
 }
 
 // Publish a picker card into a convo that has NO live session — the restart
@@ -9342,7 +10147,8 @@ function formatInterruptedAgo(ageMs) {
 // which publishes them into the session's journal convo.
 function journalSessionCommandCtx(session) {
   return {
-    sendReply: (reply) => sendToRoom(session.roomId, reply),
+    sendReply: (reply, options) => sendToRoom(session.roomId, reply, options),
+    sendQueueNotice: (text, queueCount) => sendToRoom(session.roomId, text, noticeOptions('queue', text, { queueEvent: 'sending', queueCount })),
   };
 }
 
@@ -9452,29 +10258,17 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     return;
   }
 
-  if (session.iv && maybeResolveInteractivePrompt(session, trimmed)) {
-    session.pendingUnclassifiedPrompt = false;
-    joinHeldTurn(session, causes);
+  const interactiveAnswer = session.iv && maybeResolveInteractivePrompt(session, trimmed);
+  if (interactiveAnswer) {
+    if (interactiveAnswer === true) {
+      session.pendingUnclassifiedPrompt = false;
+      joinHeldTurn(session, causes);
+    }
     return;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
-    if (/^\d{1,3}$/.test(trimmed)) {
-      session.pendingUnclassifiedPrompt = false;
-      session.iv.respondToPrompt({ kind: 'numbered', key: trimmed }, { resetDetector: false });
-      joinHeldTurn(session, causes);
-      return;
-    }
-    if (/^[a-zA-Z]$/.test(trimmed)) {
-      session.pendingUnclassifiedPrompt = false;
-      session.iv.respondToPrompt({ kind: 'lettered', key: trimmed }, { resetDetector: false });
-      joinHeldTurn(session, causes);
-      return;
-    }
-    // Not a valid selector — do NOT type it into the still-open menu (it
-    // would desync the PTY). Notice instead of silently dropping it.
-    journalPublishNotice(journalConvoIdFor(session),
-      "That doesn't look like one of the options. Reply with the option number shown, or send !esc to cancel the menu.");
+    journalPublishNotice(journalConvoIdFor(session), INCOMPLETE_PROMPT_NOTICE);
     return;
   }
 
@@ -9521,6 +10315,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     sendRescueKeystroke: async (rescue) => {
       const ctx = journalSessionCommandCtx(session);
       if (rescue === 'enter') {
+        if (session.pendingInteractivePrompt?.questionComplete === false || session.pendingUnclassifiedPrompt) {
+          ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
+          return;
+        }
         try {
           session.iv.sendKeystroke('enter');
           ctx.sendReply('↵ Sent Enter to claude. If you had text queued in the input box, it should submit now.');
@@ -9530,8 +10328,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
         return;
       }
       try {
-        session.iv.sendKeystroke('esc');
-        session.pendingUnclassifiedPrompt = false;
+        if (!cancelInteractivePrompt(session)) {
+          ctx.sendReply('Could not send Esc: the interactive session is no longer running.');
+          return;
+        }
         if (session.busy) {
           session.busy = false;
           // Esc cancels the turn: the user deliberately ended it, so there is
@@ -9542,7 +10342,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           inflightMarker.noteTurnEnd(journalConvoIdFor(session));
           endTurn(session);
         }
-        ctx.sendReply('⎋ Sent Esc to claude (cancels the current turn / dismisses prompts).');
+        ctx.sendReply(session.iv.detector?.cancelling
+          ? '⎋ Sent Esc. Replies stay blocked until Claude confirms dismissal. If it does not, use /restart to recover.'
+          : '⎋ Sent Esc to claude (cancels the current turn / dismisses prompts).');
       } catch (err) {
         ctx.sendReply(`Could not send Esc: ${err.message}`);
       }
@@ -9575,6 +10377,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     const ctx = journalSessionCommandCtx(session);
     const handledMagicWord = !bridgeOrigin && await dispatchBusyQueueMagicWord(trimmed, session, {
       sendReply: ctx.sendReply,
+      sendQueueNotice: ctx.sendQueueNotice,
       formatQueueSummary,
       flushQueue,
       stripQueueNotificationLinks: clearQueueNotifications,
@@ -9683,9 +10486,10 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
   // what Matron was actually shown.
   if (session.iv && session.pendingInteractivePrompt) {
     const p = session.pendingInteractivePrompt;
+    if (p.questionComplete === false) return null;
     const built = promptButtons(p);
     if (built) {
-      const resolved = resolvePromptChoice(built.buttons, choice);
+      const resolved = resolveInteractivePromptChoice(p, choice);
       if (resolved) {
         const resp = promptResponseForButton(p, resolved.index);
         if (resp) {
@@ -9700,6 +10504,7 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
         }
       }
     }
+    if (choice != null) return null;
     // No option match (or promptButtons() returned null — a free-text-only /
     // multi-select prompt that was never journaled as structured `prompt`
     // options in the first place). Fall back to the prompt's own free-text
@@ -9770,10 +10575,13 @@ function journalOnText(session, body, { seq, convoId }) {
   // thrown/rejected dispatch can never crash the consumer.
   // The message itself is what starts the turn (lib/turn-cause.js).
   const causes = seq != null && convoId ? [userMessageCause(convoId, seq)] : null;
+  // In flight until delivered, queued or failed: a restart must not drop the
+  // message before `busy` is set (lib/inflight-input.js).
+  const finishInput = beginInflightInput(session);
   journalRouteTextToSession(session, body, { causes }).catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
     journalPublishNotice(journalConvoIdFor(session), `⚠️ Could not deliver your message: ${e.message}`);
-  });
+  }).finally(finishInput);
 }
 
 // media (file/image/voice-note) -> session. Thin wiring around the injectable
@@ -9793,6 +10601,7 @@ function journalOnText(session, body, { seq, convoId }) {
 // installs it.
 const hasLocalWhisper = () => localWhisperAvailable({ modelPath: WHISPER_MODEL_PATH });
 const journalMediaRouter = createJournalMediaRouter({
+  beginInput: beginInflightInput,
   fetchMedia: (blobRef) => journalPublisher.fetchMedia(blobRef),
   transcribe: async (buffer, mime) => transcribeAudio(buffer, mime, { modelPath: WHISPER_MODEL_PATH, language: WHISPER_LANGUAGE, prompt: await whisperPrompt() }),
   // The journal is the transcriber: it has the words already (transcribed at
@@ -9896,13 +10705,19 @@ const journalMediaRouter = createJournalMediaRouter({
 // it never re-mirrors. Async: notifyQueuedMessage awaits the tile send, exactly
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
-async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false }) {
+async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false, noSteer = false }) {
   if (!session.queuedMessages) session.queuedMessages = [];
   const entry = tagCauses([...blocks], cause);
   if (!mirrorToJournal) markJournalOrigin(entry);
   // Bridge-composed text queues silently: the card is for text a person wrote.
   if (bridgeOrigin) markBridgeOrigin(entry);
   attachQueuedCleanup(entry, cleanup);
+  // An item reply keeps its item and comment, so a later steer of the queue
+  // can tell the journal which reply went into the turn.
+  if (!bridgeOrigin && source?.item_id && source?.comment_id) entry.steerSource = source;
+  // An item turn the router would not steer (one with attachments, a
+  // handover) must not steer later either, when the queue goes into a turn.
+  if (noSteer) entry.noSteer = true;
   session.queuedMessages.push(entry);
   const ctx = journalSessionCommandCtx(session);
   // The queued tile is cosmetic: the entry above IS queued and will flush at
@@ -9980,7 +10795,7 @@ const itemTurnRouter = createItemTurnRouter({
     entry.steerSource = source;
     return trySteerEntry(session, entry);
   },
-  queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false }) => journalQueueMedia(session, {
+  queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
     blocks: [{ type: 'text', text }],
     mirrorToJournal: false,
     preview,
@@ -9988,6 +10803,7 @@ const itemTurnRouter = createItemTurnRouter({
     source,
     cause,
     bridgeOrigin,
+    noSteer,
   }),
   publishNotice: journalPublishNotice,
   // The journal strips any client-supplied transcript, so a voice note on an
@@ -10013,20 +10829,26 @@ function journalOnItem(session, item, ctx) {
   // user back in the loop, so it refreshes the self-restart budget.
   session._agentRestartCount = 0;
   rearmPreReapHandoff(session);
+  // An item carrying integration text (a script, a CI job, a monitor) is
+  // never one of the bridge's own cards, so none of the shortcuts below may
+  // act on it: a "build", an "Allow once" or a setup approval written or
+  // tapped on such an item approves nothing. It goes to the agent as a
+  // framed turn (lib/items-turn.js).
+  const integrationText = !!markerIntegrationSource(item?.payload);
   // `build` typed on the plan's own tracker item is the same answer as
   // `build` in the conversation (lib/plan-approval-items.js): approve the
   // plan through the one shared path instead of handing the agent a
   // "📌 alice replied: build" turn it cannot act on. Same pending-plan gate
   // dispatchPlanBuild applies, so a stale item can never trigger a build.
-  if (planItems.consumedReply(item?.payload)) return; // a replay of a build already acted on
+  if (!integrationText && planItems.consumedReply(item?.payload)) return; // a replay of a build already acted on
   // A tap on an "Allow once" ask (foreign_action_request): the answer is the
   // bridge's to apply — one call, once, in a turn that stays restricted —
   // never an ordinary 📌 turn that would hand the agent an unrestricted turn
   // in the middle of another person's conversation.
-  if (foreignSessions.onItemReply(session, item?.payload)) return;
+  if (!integrationText && foreignSessions.onItemReply(session, item?.payload)) return;
   // A tap on the approval card of a worktree's setup script: the bridge's
   // to apply, never a turn for the agent.
-  if (worktreeSetup.isCardReply(item?.payload)) {
+  if (!integrationText && worktreeSetup.isCardReply(item?.payload)) {
     worktreeSetup.onCardReply(item.payload).then((out) => {
       if (!out) return;
       Promise.resolve(itemsClient.close(item.payload.item_id, out.close)).catch(() => {});
@@ -10037,7 +10859,7 @@ function journalOnItem(session, item, ctx) {
     return;
   }
   const hasPendingPlan = !!(session.pendingPlan || session.pendingPlanDenialId);
-  if (hasPendingPlan && planItems.isBuildReply(session, item?.payload)) {
+  if (!integrationText && hasPendingPlan && planItems.isBuildReply(session, item?.payload)) {
     const cmdCtx = journalSessionCommandCtx(session);
     // The build reply itself is what the approval's turn is for, exactly as
     // for any other reply on an item (lib/items-turn.js).
@@ -10049,9 +10871,10 @@ function journalOnItem(session, item, ctx) {
   }
   // Fire-and-forget, matching routeMediaToSession's contract — the route
   // swallows its own failures, so this catch is belt-and-braces.
+  const finishItemInput = beginInflightInput(session);
   itemTurnRouter(session, item, ctx).catch((e) => {
     try { console.warn(`[items-turn] ${e?.message ?? e}`); } catch { /* logging must never throw */ }
-  });
+  }).finally(finishItemInput);
 }
 
 // A journal `coordinator` event (spec 2026-09-23 §2a/§2e; router seam
@@ -10126,9 +10949,11 @@ async function journalOnCoordinator(convoId, { role }) {
     parkedCommand: session._deferredCommandText,
   });
   if (plan.action === 'respawn') {
-    ctx.sendReply(role === 'assigned'
+    const switchLine = role === 'assigned'
       ? '🧭 This chat is now the Coordinator — restarting the session to apply it (history preserved).'
-      : '🧭 This chat is no longer the Coordinator — restarting the session to lift its restrictions (history preserved).');
+      : '🧭 This chat is no longer the Coordinator — restarting the session to lift its restrictions (history preserved).';
+    // Tagged so a client can show it as a short notice row without matching the wording.
+    if (!sendKindNotice(session, 'control', switchLine)) ctx.sendReply(switchLine);
     const next = recreateSession(roomId, plan.model ? { model: plan.model } : {}, ctx);
     if (next && plan.model) {
       // Same tail as applyModelSwitch: the replacement's live snapshot cannot
@@ -10305,7 +11130,10 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
       // the turn-end "📬 Sending …" flush — and a compact split says the
       // other cards are still waiting rather than leaving them silently
       // un-actioned.
-      notify: (message) => journalPublishNotice(convoId, message),
+      // Only a sending batch passes a count; edit and save warnings stay untagged.
+      notify: (message, queueCount) => (queueCount
+        ? journalPublishQueueSending(convoId, message, queueCount)
+        : journalPublishNotice(convoId, message)),
       formatQueueSummary,
       // Edit on a queued card (lib/queue-edit-hold.js): the saved text
       // arrives as the reply's own text.
@@ -10470,7 +11298,10 @@ function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText) {
   if (existing && existing.alive) return null;
   if (existing) sessions.delete(roomId);
   console.log(`[journal-input] auto-resuming reaped session in ${roomId}`);
-  if (noticeConvoId) journalPublishNotice(noticeConvoId, noticeText);
+  if (noticeConvoId) {
+    const { notice, ...options } = noticeOptions('resume', noticeText, { resumeEvent: 'resuming' });
+    journalPublishNotice(noticeConvoId, noticeText, notice, options);
+  }
   return resumePersistedSession(roomId, prev, { skipJournalMirror: !!noticeConvoId });
 }
 
@@ -10582,16 +11413,20 @@ async function fireTimer(record) {
   let session = findSessionByClaudeSessionId(record.convoId);
   if (!session || !session.alive) session = journalResumeConvo(record.convoId);
   if (!session) {
-    journalPublishNotice(record.convoId,
-      `⏰ Timer #${record.id} fired, but this conversation's session can't be found or resumed — "${record.text}" was not delivered.`);
+    // Redacted before the notice's summary is cut from it, so a cap can never
+    // split a secret the redactor would have caught whole.
+    const failedLine = claudePublish.text(`⏰ Timer #${record.id} fired, but this conversation's session can't be found or resumed — "${record.text}" was not delivered.`);
+    journalPublishNotice(record.convoId, failedLine,
+      noticeMeta('reminder', failedLine, { reminderIds: [record.id], reminderEvent: 'failed', reminderRepeats: !!record.repeat, failed: true }),
+      { failed: true });
     return;
   }
   if (record.source === 'agent') {
     // Set by the agent through reminder_create: the delivered turn says so,
     // or the model reads its own reminder as something the user just typed.
     const repeats = record.repeat ? `, ${formatRepeat(record.repeat)}` : '';
-    const reminderLine = `⏰ Reminder #${record.id} (set by the agent${repeats}): "${record.text}"`;
-    journalPublishNotice(journalConvoIdFor(session), reminderLine, noticeMeta('reminder', reminderLine));
+    const reminderLine = claudePublish.text(`⏰ Reminder #${record.id} (set by the agent${repeats}): "${record.text}"`);
+    journalPublishNotice(journalConvoIdFor(session), reminderLine, noticeMeta('reminder', reminderLine, { reminderIds: [record.id], reminderEvent: 'sending', reminderRepeats: !!record.repeat }));
     // A reminder turn, naming the turn that set it (lib/reminder-tools.js).
     // A later line of the text cannot open a frame of its own.
     await journalRouteTextToSession(session,
@@ -10599,8 +11434,8 @@ async function fireTimer(record) {
       { bridgeOrigin: true, causes: mergeCauses([plainCause('reminder'), record.causes]) });
     return;
   }
-  const timerLine = `⏰ Timer #${record.id}: sending "${record.text}"`;
-  journalPublishNotice(journalConvoIdFor(session), timerLine, noticeMeta('reminder', timerLine));
+  const timerLine = claudePublish.text(`⏰ Timer #${record.id}: sending "${record.text}"`);
+  journalPublishNotice(journalConvoIdFor(session), timerLine, noticeMeta('reminder', timerLine, { reminderIds: [record.id], reminderEvent: 'sending', reminderRepeats: !!record.repeat }));
   await journalRouteTextToSession(session, record.text, { bridgeOrigin: true, causes: [plainCause('reminder')] });
 }
 
@@ -10773,6 +11608,15 @@ async function announceAgentReminder(session, record) {
   }
 }
 
+// reminder_cancel (the agent, through /reminders/cancel): the chat says so,
+// tagged like a typed /timer cancel so the cards' buttons retire.
+async function announceAgentReminderCancel(session, cancelled) {
+  const text = cancelled.length === 1
+    ? `🚫 The agent cancelled reminder #${cancelled[0].id} ("${cancelled[0].text}").`
+    : `🚫 The agent cancelled ${cancelled.length} reminders.`;
+  await sendReminderCancelled(session?.roomId, (t) => journalPublishNotice(journalConvoIdFor(session), t), cancelled, text);
+}
+
 // One boot identity per bridge process — the whole of restart-carry-on
 // detection is "this marker carries a bootId that isn't mine, so the run that
 // wrote it is gone" (see lib/inflight-marker.js).
@@ -10819,7 +11663,23 @@ function cancelTimerFromButton(session, timerId, sendReply) {
     sendReply(`No timer #${timerId} in this conversation — it may have already fired or been cancelled. /timer lists the active ones.`);
     return;
   }
-  sendReply(`🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`);
+  sendReminderCancelled(session?.roomId, sendReply,
+    cancelled, `🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`);
+}
+
+// The confirmation of a cancel, tagged as a reminder notice naming the
+// cancelled ids (reminder_event 'cancelled'), so a client retires those
+// reminder cards' buttons. A live journal session sends it through
+// sendToRoom with the tag; anything else falls back to the plain reply.
+function sendReminderCancelled(roomId, sendReply, cancelled, rawText) {
+  // Redact first: the notice's summary is cut from this text.
+  const text = claudePublish.text(rawText);
+  const meta = noticeMeta('reminder', text, { reminderIds: cancelled.map((r) => r.id), reminderEvent: 'cancelled' });
+  if (meta && roomId && sessions.get(roomId)) {
+    // sendToRoom is async: a failure comes back as a rejection, never a throw.
+    return sendToRoom(roomId, text, { notice: meta }).catch(() => sendReply(text));
+  }
+  return sendReply(text);
 }
 
 // A tap on the same card's Send-now button (value timer:send:<id>): deliver
@@ -10965,6 +11825,7 @@ function pendingPeerFor(roomId) {
 function sessionOccupiedForRoomDelivery(session) {
   return !!session.busy || !!session._awaitingInputReady
     || !!session.waitingForAnswer || !!session.pendingInteractivePrompt
+    || !!session.pendingUnclassifiedPrompt
     || effortFlowHoldsInput(session) || signInDialogHoldsInput(session);
 }
 
@@ -11031,7 +11892,7 @@ async function fireAutoResume(roomId, convoId, slot) {
     ? '🕒 Model switched — carrying on.'
     : slot.source === 'coordinator'
       ? '🕒 The usage limit has reset — sending the Coordinator\'s carry-on now.'
-      : '🕒 The usage limit has reset — carrying on automatically.', 'control');
+      : '🕒 The usage limit has reset — carrying on automatically.', 'resume', { resumeEvent: 'resumed', silenceKind: 'control' });
   try {
     if (shouldCompactBefore(session._lastContextTokens, contextWindowForSession(session))) {
       await journalRouteTextToSession(session, '/compact', { bridgeOrigin: true });
@@ -11080,7 +11941,8 @@ async function restartGateHoldReason() {
 
 // The live sessions that hold a restart back right now: mid-turn, a live
 // background work child, a running subagent, a pending answer, or input queued
-// for delivery. Background work, subagents, pending answers and queued input
+// for delivery (including a message or media frame still being delivered, before
+// busy is set). Background work, subagents, pending answers and queued input
 // use the idle reaper's age cap; a running turn never does. One process-table
 // read per call, shared by every live session. `unreadable` reports a failed
 // `ps`: the verdict then rests on in-memory signals alone.
@@ -11093,7 +11955,8 @@ function sessionsHoldingRestart() {
   for (const s of live) {
     const last = handoffIdleSince(s);
     const awaitingAnswer = !!(s.pendingInteractivePrompt || s.pendingUnclassifiedPrompt || s.waitingForAnswer);
-    const queuedInput = (s.queuedMessages?.length > 0) || (s._resumeOutbox?.length > 0) || !!s._awaitingInputReady;
+    const queuedInput = (s.queuedMessages?.length > 0) || (s._resumeOutbox?.length > 0) || !!s._awaitingInputReady
+      || hasInflightInput(s);
     // A quiet tool call can outlast the age cap without ending its turn.
     // Subagent tracking and queued input survive a failed ps read.
     const hold = s.busy
@@ -11136,7 +11999,7 @@ function startCodeUpdateWatcher() {
     // Share the idle reaper's age cap for background work, while a running
     // turn always holds the update unless forcing is explicitly enabled.
     busySessions: () => sessionsHoldingRestart().holders.length,
-    preflight: () => defaultPreflight(__dirname),
+    preflight: () => defaultPreflight(__dirname, { bootDotenvKeys: BOOT_DOTENV_KEYS, bootDotenvPrior: BOOT_DOTENV_PRIOR }),
     // Optional hook; unset = no gate. Never consulted for a forced restart.
     // POST /restart and deploy.sh --when-quiet go through this watcher and
     // are held by the gate like an update; POST /restart with { "force": true }
@@ -11182,6 +12045,55 @@ function startCodeUpdateWatcher() {
   const timer = setInterval(() => {
     watcher.tick().catch(e => { try { console.warn(`[code-update] tick failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ } });
   }, CODE_UPDATE_POLL_MS);
+  if (typeof timer.unref === 'function') timer.unref();
+  return timer;
+}
+
+// Counts of what the bridge holds in memory, for the [heap] log lines: when
+// the heap grows, these show which part grew.
+function heapCensus() {
+  let alive = 0;
+  for (const s of sessions.values()) if (s.alive) alive++;
+  const mem = process.memoryUsage();
+  const toMb = (b) => Math.round(b / (1024 * 1024));
+  const parts = [`rss ${toMb(mem.rss)} MB, external ${toMb(mem.external)} MB (buffers ${toMb(mem.arrayBuffers)} MB)`, `sessions ${sessions.size} (${alive} live)`];
+  if (sessionsFileStats) parts.push(`sessions file ${Math.round(sessionsFileStats.bytes / (1024 * 1024))} MB, ${sessionsFileStats.records} records`);
+  let threadItems = 0;
+  for (const items of codexThreadLists.values()) threadItems += Array.isArray(items) ? items.length : 0;
+  if (codexThreadLists.size) parts.push(`codex thread lists ${codexThreadLists.size} (${threadItems} items)`);
+  try {
+    const q = journalPublisher.queueStats();
+    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}`);
+  } catch { /* the census must never break the check */ }
+  return parts.join(', ');
+}
+
+// Restart before the heap runs out — lib/heap-guard.js has the policy and
+// the why. The restart is the same graceful exit as a restart onto new code,
+// with the same exit code, so every supervisor starts the bridge again.
+function startHeapGuard() {
+  if (!HEAP_GUARD) {
+    console.log('[heap] restart near the heap limit: OFF (MATRON_HEAP_GUARD)');
+    return null;
+  }
+  const guard = createHeapGuard({
+    heapStats: () => v8.getHeapStatistics(),
+    busySessions: () => sessionsHoldingRestart().holders.length,
+    census: heapCensus,
+    softPct: HEAP_SOFT_PCT,
+    hardPct: HEAP_HARD_PCT,
+    log: (m) => console.log(m),
+    warn: (m) => console.warn(m),
+    restart: (info) => {
+      if (shuttingDown) return;
+      try { journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, `⚠️ The bridge is restarting because it is using ${info.pct}% of its memory limit (${info.usedMb} of ${info.limitMb} MB)${info.forced && info.busy ? `; ${info.busy} session(s) with work in flight were cut off` : ''}.`); } catch { /* a notice must never block the restart */ }
+      void gracefulShutdown('heap', { exitCode: CODE_UPDATE_EXIT_CODE });
+    },
+  });
+  console.log(`[heap] restart near the heap limit: ON (when idle over ${HEAP_SOFT_PCT}%, at once over ${Math.max(HEAP_SOFT_PCT, HEAP_HARD_PCT)}%)`);
+  const timer = setInterval(() => {
+    try { guard.tick(); } catch (e) { try { console.warn(`[heap] check failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ } }
+  }, HEAP_SAMPLE_MS);
   if (typeof timer.unref === 'function') timer.unref();
   return timer;
 }
@@ -11295,16 +12207,16 @@ function boxLabelForControl() {
   try { return journalPublisher.identity?.()?.name || SERVER_LABEL || os.hostname(); } catch { return SERVER_LABEL || 'this box'; }
 }
 
-function postControlNotice(session, text, kind = null) {
+function postControlNotice(session, text, kind = null, { failed = false, resumeEvent = null, silenceKind = kind } = {}) {
   // A tagged notice takes sendCallback's own path (sendToRoom), with the tag.
-  const meta = kind ? noticeMeta(kind, text) : null;
+  const meta = kind ? noticeMeta(kind, claudePublish.text(text), { failed, resumeEvent }) : null;
   if (meta && session?.roomId && typeof session.sendCallback === 'function' && sessions.get(session.roomId) === session) {
-    try { sendToRoom(session.roomId, text, { notice: meta }); return; } catch { /* fall through */ }
+    try { sendToRoom(session.roomId, text, { notice: meta, failed, silenceKind }); return; } catch { /* fall through */ }
   }
   if (session && typeof session.sendCallback === 'function') {
     try { session.sendCallback(text); return; } catch { /* fall through */ }
   }
-  journalPublishNotice(journalConvoIdFor(session), text, meta);
+  journalPublishNotice(journalConvoIdFor(session), text, meta, { failed, silenceKind });
 }
 
 function persistControlState(session) {
@@ -11340,7 +12252,7 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
   const plan = planSessionControl({ params, session, canSwitch: canSwitchAgent });
   switch (plan.kind) {
     case 'error':
-      postControlNotice(session, controlNotice(params, { error: plan.detail || plan.code, agent: session.agent }), controlNoticeKind(params.action));
+      postControlNotice(session, controlNotice(params, { error: plan.detail || plan.code, agent: session.agent }), controlNoticeKind(params.action), { failed: true });
       return { ok: false, error: { code: plan.code, ...(plan.detail ? { detail: plan.detail } : {}) } };
     case 'park':
       // The id is what the drain settles by: a print-mode recreate rebuilds
@@ -11361,7 +12273,7 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
       postControlNotice(session, controlNotice(params, { phase: 'now', agent: session.agent }), controlNoticeKind(params.action));
       const r = await applyControlSteps(session, plan.steps);
       if (!r.ok) {
-        postControlNotice(sessions.get(session.roomId) || session, controlNotice(params, { error: r.error.detail || r.error.code, agent: session.agent }), controlNoticeKind(params.action));
+        postControlNotice(sessions.get(session.roomId) || session, controlNotice(params, { error: r.error.detail || r.error.code, agent: session.agent }), controlNoticeKind(params.action), { failed: true });
         return { ok: false, error: r.error };
       }
       return { ok: true, result: { applied: 'now', box, ...(r.detail ? { detail: r.detail } : {}) } };
@@ -11507,14 +12419,14 @@ function drainDeferredControls(session) {
           const r = await applyControlSteps(current, plan.steps);
           current = sessions.get(current.roomId) || current;
           settle(current, kind);
-          if (!r.ok) postControlNotice(current, controlNotice(params, { error: r.error.detail || r.error.code, agent: current.agent }), controlNoticeKind(params.action));
+          if (!r.ok) postControlNotice(current, controlNotice(params, { error: r.error.detail || r.error.code, agent: current.agent }), controlNoticeKind(params.action), { failed: true });
           else if (r.startedTurn || plan.steps.some((st) => TURN_STARTING_OPS.has(st.op))) startedTurn = true;
         } else if (plan.kind === 'park') {
           // Still not free for this one (an agent switch needs a fully idle
           // session): it simply stays in its slot for the next seam.
         } else if (plan.kind === 'error') {
           settle(current, kind);
-          postControlNotice(current, controlNotice(params, { error: plan.detail || plan.code, agent: current.agent }), controlNoticeKind(params.action));
+          postControlNotice(current, controlNotice(params, { error: plan.detail || plan.code, agent: current.agent }), controlNoticeKind(params.action), { failed: true });
         } else if (plan.kind === 'schedule') {
           current._autoResume = { at: plan.at, text: plan.text, kind: 'usage_limit', source: 'coordinator', ...(plan.carryOnId ? { carryOnId: plan.carryOnId } : {}) };
           settle(current, kind);
@@ -11582,7 +12494,7 @@ function flushRoomInbox(session) {
   const sent = queued - roomDelivery.pendingCount(session.roomId);
   const flushLine = flushed ? formatRoomDeliveredNotice(sent) : formatRoomDeliveryFailedNotice(sent);
   // A failed delivery stays a full-width warning.
-  journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine) : null);
+  journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }) : null);
 }
 
 // Hybrid idle/busy delivery of room messages into local sessions
@@ -11629,13 +12541,16 @@ const foreignSessions = createForeignSessions({
   items: itemsClient,
   journalConvoIdFor,
   sendText: (session, text) => sendTextToSession(session, text, { skipJournalMirror: true, foreign: true }),
-  publishNotice: (convoId, text) => journalPublishNotice(convoId, text),
+  publishNotice: journalPublishNotice,
   isOccupied: sessionOccupiedForForeignTurn,
   flag: { set: setForeignFlags, clear: clearForeignFlags },
   // A turn another person started needs the PreToolUse gate. Where Claude
   // Code's managed settings keep the bridge's own hooks from running and no
-  // managed gate stands in, the turn is not taken (as for Codex).
-  gateBlocked: (session) => (session?.codex ? null : foreignGateBlocked(session)),
+  // managed gate stands in, the turn is not taken. A Codex session takes one
+  // only with MATRON_CODEX_FOREIGN_TURNS=1 (the rest of its gate is checked
+  // before the turn starts, in the adapter); otherwise it never does.
+  gateBlocked: (session) => foreignGateBlocked(session),
+  codexForeign: () => CODEX_FOREIGN_TURNS,
   trackerBase: () => trackerUrlBaseNow(),
   roomTitle: (id) => { const r = agentRooms.get(id); return r?.title || r?.topic || null; },
   store: {
@@ -11706,6 +12621,8 @@ function readForeignGatePolicy() {
 // hook to end the turn (iv-mode's turn-end seam), and managed-only hooks keep
 // that from running too.
 function foreignGateBlocked(session = null) {
+  // Claude's managed settings do not reach Codex.
+  if (session?.codex) return codexForeignStaticBlock({ transport: session.codex.transport });
   const { reason, bridgeHooksRun } = readForeignGatePolicy();
   if (reason) return reason;
   if (session?.iv && !bridgeHooksRun) {
@@ -11716,9 +12633,9 @@ function foreignGateBlocked(session = null) {
 const foreignGateNotice = (person, reason) => `⚠️ Not delivered: a turn started by another person (${person}) needs the bridge's safety gate, and it cannot run on this machine: ${reason}. The message is safe in the room.`;
 
 function injectForeignRoomTurn(session, text, foreign) {
-  // Codex has no PreToolUse gate: a Codex session never takes a turn from
-  // another person (deliverRoomFrameTo refuses earlier; belt and braces).
-  if (session?.codex) return false;
+  // Without MATRON_CODEX_FOREIGN_TURNS a Codex session never takes a turn
+  // from another person (deliverRoomFrameTo refuses earlier; belt and braces).
+  if (session?.codex && !CODEX_FOREIGN_TURNS) return false;
   // The same for a machine where the gate cannot run: a message already in
   // the inbox when the managed settings changed is not delivered either.
   const gateReason = foreignGateBlocked(session);
@@ -11733,7 +12650,7 @@ function injectForeignRoomTurn(session, text, foreign) {
 // Another person's comment on a tracker item (lib/foreign-session.js
 // deliverItemTurn). Codex has no gate, so it never takes the turn.
 function deliverForeignItemTurn(session, payload, person) {
-  if (session?.codex) {
+  if (session?.codex && !CODEX_FOREIGN_TURNS) {
     journalPublishNotice(journalConvoIdFor(session), `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}, on a tracker item). Switch this session to Claude to answer them.`);
     return;
   }
@@ -11976,7 +12893,7 @@ function deliverRoomFrameTo(room, frame) {
   if (person) {
     // A Codex session has no PreToolUse gate, so it never takes a turn from
     // another person. The message stays in the room; the user is told.
-    if (session.codex) {
+    if (session.codex && !CODEX_FOREIGN_TURNS) {
       journalPublishNotice(journalConvoIdFor(session), `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}). Switch this session to Claude to talk with them.`);
       return;
     }
@@ -11993,7 +12910,7 @@ function deliverRoomFrameTo(room, frame) {
   // journal to see a relay of the Coordinator's, and in the Coordinator's
   // own turn so that a peer's words it took in count against its own asks.
   if (!person && roomReplyWaiters.resolve(replyWaiterKey(frame.convo_id, room.sessionRoomId), { from, body })) {
-    joinHeldTurn(session, [roomMessageCause(frame.convo_id, frame.seq)]);
+    joinHeldTurn(session, [roomFrameCause(frame.convo_id, frame.seq, frame.idem)]);
     return;
   }
   if (person) {
@@ -12004,10 +12921,10 @@ function deliverRoomFrameTo(room, frame) {
     const deliverForeign = () => {
       const queuedBeforeF = roomDelivery.pendingCount(session.roomId);
       roomDelivery.deliver(session, session.roomId, {
-        roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, foreign: { person },
+        roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem, foreign: { person },
       });
       if (echoFrom && queuedBeforeF === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
-        journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE));
+        journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE, { queueEvent: 'queued', queueCount: 1 }));
       }
     };
     foreignSessions.refreshContext(frame.convo_id).then(deliverForeign, deliverForeign);
@@ -12024,12 +12941,13 @@ function deliverRoomFrameTo(room, frame) {
   // busy-means-queued line published earlier would be a lie in exactly the
   // case the agent responded fastest.
   const queuedBefore = roomDelivery.pendingCount(session.roomId);
-  // The frame's seq names the message for the turn's cause (lib/turn-cause.js).
+  // The frame's seq names the message for the turn's cause (lib/turn-cause.js);
+  // a same-bridge hand-off has no seq and names it by its publish idem key.
   roomDelivery.deliver(session, session.roomId, {
-    roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq,
+    roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem,
   });
   if (echoFrom && queuedBefore === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
-    journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE));
+    journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE, { queueEvent: 'queued', queueCount: 1 }));
   }
 }
 
@@ -12101,12 +13019,14 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   journalPublishNotice(convoId,
     `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.`);
   const line = formatUserUnmuteAnnouncement({ who: roomMuteAgentLabel(session) });
-  journalPublisher.publishText(roomId, { body: line, from: 'agent' });
+  // The key names this line for the peer's turn cause (lib/turn-cause.js roomIdemCause).
+  const idemKey = room.guestSessionRoomId != null ? randomUUID() : undefined;
+  journalPublisher.publishText(roomId, { body: line, from: 'agent' }, idemKey ? { idemKey } : undefined);
   // A same-bridge peer never hears the journal echo of an own-device frame, so
   // the room line alone would reach every audience except the peer AGENT — the
   // one that needs to know it can be heard again. Same hop chatSend takes.
   if (room.guestSessionRoomId != null) {
-    try { routeLocalRoomMessage(roomId, sessionKey, line); } catch (e) {
+    try { routeLocalRoomMessage(roomId, sessionKey, line, idemKey); } catch (e) {
       try { console.warn(`[agent-chat] unmute local routing threw: ${e.message}`); } catch { /* logging must never throw */ }
     }
   }
@@ -12221,7 +13141,7 @@ function journalInjectInviteRequest(frame) {
   // session has no gate for the restricted turns such a room starts, so it
   // declines, saying why; anything else joins as usual and is told, below,
   // what that room's turns may do.
-  if (!isJoin && !frame.local && frame.person && session.codex) {
+  if (!isJoin && !frame.local && frame.person && session.codex && !CODEX_FOREIGN_TURNS) {
     agentInvites.answer({ roomId: frame.room_id, peerDeviceId: null, accept: false, reason: 'this session runs on Codex, which cannot hold a room with another person yet' });
     noticeCodexDeclinedPersonRoom(session, frame);
     return;
@@ -12460,15 +13380,17 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
 // same per-recipient delivery a journal frame takes (💬 user notice,
 // reply-waiter resolve, busy coalescing all included). Only 'joined'
 // recipients: a pending guest gets the backlog via the accept backfill.
-function routeLocalRoomMessage(roomId, fromSessionKey, body) {
-  routeLocalRoomFrame(roomId, fromSessionKey, { type: 'text', payload: { body } });
+function routeLocalRoomMessage(roomId, fromSessionKey, body, idem = null) {
+  routeLocalRoomFrame(roomId, fromSessionKey, { type: 'text', payload: { body }, idem });
 }
 
-function routeLocalRoomFrame(roomId, fromSessionKey, { type, payload }) {
+// `idem` is the key the same message was published under: it has no journal
+// seq here, so the receiving turn cites it as `room:<id>#<idem>`.
+function routeLocalRoomFrame(roomId, fromSessionKey, { type, payload, idem = null }) {
   const room = agentRooms.get(roomId);
   if (!room || room.guestSessionRoomId == null) return;
   const name = journalPublisher.identity()?.name || 'agent';
-  const frame = { convo_id: roomId, type, sender: `agent:${name}`, payload, ts: Date.now() };
+  const frame = { convo_id: roomId, type, sender: `agent:${name}`, payload, ts: Date.now(), ...(idem ? { idem } : {}) };
   for (const key of [room.sessionRoomId, room.guestSessionRoomId]) {
     if (!key || key === fromSessionKey) continue;
     const state = key === room.sessionRoomId ? room.state : room.guestState;
@@ -12851,7 +13773,7 @@ async function approvePlanBuild(session, { sendReply, causes = null }) {
 // posts its own richer "Session was idle" notice first, and without the
 // skip Matron users would see both.
 function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}) {
-  const sendReply = (reply) => sendToRoom(roomId, reply);
+  const sendReply = (reply, options) => sendToRoom(roomId, reply, options);
   const history = Array.isArray(prev.chatHistory) ? prev.chatHistory : [];
   // A legacy record with no agent ran as the env default; the live box
   // default is for new sessions only.
@@ -12894,7 +13816,8 @@ function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}
 
   const shortId = resumeSessionId ? resumeSessionId.slice(0, 8) : 'new';
   const verb = resumeSessionId ? 'Auto-resuming' : 'Restoring';
-  Promise.resolve(sendToRoom(roomId, `${verb} ${agentLabel(newSession.agent)} session ${shortId}…`, { skipJournalMirror })).catch(() => {});
+  const text = `${verb} ${agentLabel(newSession.agent)} session ${shortId}…`;
+  Promise.resolve(sendToRoom(roomId, text, { skipJournalMirror, ...noticeOptions('resume', text, { resumeEvent: 'resuming' }) })).catch(() => {});
   // Hold the triggering (and any further) message until the resumed TUI is
   // ready — claude --resume + auto-compaction can take seconds, far longer
   // than the paste→Enter window, so an immediate type-in is silently dropped.
@@ -12922,10 +13845,21 @@ const secretRequests = createSecretRequests({
   // in the 0700 SECRETS_DIR created at startup.
   writeSecretFile: (secretId, value) => {
     const filePath = path.join(SECRETS_DIR, `${secretId}.txt`);
-    fs.writeFileSync(filePath, value, { mode: 0o600 });
+    // Exclusive create: never through a file or symlink already at the name.
+    // One left by an earlier failed attempt at this request is removed first.
+    try {
+      fs.writeFileSync(filePath, value, { mode: 0o600, flag: 'wx' });
+    } catch (e) {
+      if (e?.code !== 'EEXIST') throw e;
+      fs.unlinkSync(filePath);
+      fs.writeFileSync(filePath, value, { mode: 0o600, flag: 'wx' });
+    }
     return filePath;
   },
   removeSecretFile: (filePath) => { fs.unlink(filePath, () => {}); },
+  // store_as: kept for an MCP extra in the bridge's own store, never given to the agent.
+  storeSecret: (name, value) => { MCP_SECRET_STORE.write(name, value); },
+  hasStoredSecret: (name) => MCP_SECRET_STORE.has(name),
   // The file's hour starts when its turn is delivered; restamping mtime lets
   // the startup sweep count from the same moment after a restart.
   touchSecretFile: (filePath, mtimeMs) => {
@@ -12951,6 +13885,49 @@ const secretRequests = createSecretRequests({
       // No directory yet (first boot, before main()'s mkdir) — nothing to do.
       return [];
     }
+  },
+  // link_file requests: the form link as `<uuid>.link`, 0600 in the 0700
+  // SECRETS_DIR, for a tool the agent hands its own form to. Agent reads hide
+  // viewer links, so this file is the agent's only copy.
+  linkFiles: {
+    write: (secretId, link) => {
+      const filePath = path.join(SECRETS_DIR, `${secretId}.link`);
+      // Exclusive create; a write that fails after the create removes the
+      // partial file it made, never one that was already there.
+      const writeOwned = () => {
+        const fd = fs.openSync(filePath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, `${link}\n`);
+        } catch (e) {
+          try { fs.unlinkSync(filePath); } catch { /* the request is refused either way */ }
+          throw e;
+        } finally {
+          fs.closeSync(fd);
+        }
+      };
+      try {
+        writeOwned();
+      } catch (e) {
+        if (e?.code !== 'EEXIST') throw e;
+        fs.unlinkSync(filePath);
+        writeOwned();
+      }
+      return filePath;
+    },
+    // Synchronous, so a failure reaches the store's warning instead of
+    // vanishing in a callback. Already gone is fine.
+    remove: (secretId) => {
+      try { fs.unlinkSync(path.join(SECRETS_DIR, `${secretId}.link`)); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+    },
+    list: () => {
+      try {
+        return fs.readdirSync(SECRETS_DIR)
+          .map((name) => /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.link$/i.exec(name)?.[1])
+          .filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
   },
   items: itemsClient,
   generateLink: (secretId, { label, context, convoId, roomId, multiline, ttlMs }) =>
@@ -12996,6 +13973,63 @@ const secretRequests = createSecretRequests({
 
 const pendingSensitiveData = new Map(); // Map<sensitiveId, { label, content, viewed, expiresAt }>
 
+// Why a share cannot be taken now, as {status, body}, or null when it can.
+function sensitiveState(sensitiveId) {
+  const s = pendingSensitiveData.get(sensitiveId);
+  if (!s) return { status: 404, body: { error: 'Sensitive data not found or already viewed', code: 'viewed' } };
+  if (Date.now() > s.expiresAt) {
+    pendingSensitiveData.delete(sensitiveId);
+    return { status: 410, body: { error: 'Sensitive data has expired', code: 'expired' } };
+  }
+  // `!== false` rather than a truthy test, so this read side defaults the
+  // same way the write side does (`oneTime: oneTime !== false`). An entry
+  // that somehow reached the store without the field then fails closed —
+  // consumed once — instead of silently becoming a multi-use share.
+  if (s.oneTime !== false && s.viewed) return { status: 403, body: { error: 'Sensitive data has already been viewed (one-time link)', code: 'viewed' } };
+  return null;
+}
+
+// Releases a share: marks it viewed and, for a one-time share, forgets it a
+// minute later. approved: the caller checked a Face ID share's signed tap;
+// without it a Face ID share is refused.
+function takeSensitive(sensitiveId, { approved }) {
+  const refused = sensitiveState(sensitiveId);
+  if (refused) return refused;
+  const s = pendingSensitiveData.get(sensitiveId);
+  if (s.requireApproval && approved !== true) {
+    return { status: 403, body: { error: 'This secret opens only in the Matron app, with Face ID or Touch ID', code: 'approval_required' } };
+  }
+  // Multi-use shares stay retrievable until expiresAt (cleanup is the
+  // expiry timeout scheduled at creation); one-time shares are consumed.
+  s.viewed = true;
+  if (s.oneTime !== false) {
+    setTimeout(() => {
+      pendingSensitiveData.delete(sensitiveId);
+      debug(`Cleaned up viewed sensitive data: ${sensitiveId}`);
+    }, 60000);
+  }
+  return { status: 200, body: { label: s.label, content: s.content, filename: s.filename } };
+}
+
+// View cards whose value this process no longer holds (a restart loses the
+// in-memory store and its expiry timers) are closed with a note, shortly
+// after start and then every few minutes (lib/sensitive-view.js).
+const VIEW_CARD_SWEEP_FIRST_MS = 60_000;
+const VIEW_CARD_SWEEP_EVERY_MS = 10 * 60_000;
+async function sweepLostViewCards() {
+  if (!journalHttpBase) return;
+  const r = await sweepViewCards({
+    list: (q) => itemsClient.list(q),
+    close: (id, body) => itemsClient.close(id, body),
+    boxName: () => journalPublisher.identity()?.name ?? null,
+    isLive: (secretId) => pendingSensitiveData.has(secretId),
+    log: console,
+  });
+  if (r.closed > 0) console.log(`[sensitive-view] closed ${r.closed} View card(s) whose value this box no longer holds`);
+}
+setTimeout(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_FIRST_MS).unref();
+setInterval(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_EVERY_MS).unref();
+
 // Pending print-mode permission prompts (spec 2026-08-10-auto-permission-mode).
 // The ask-user permission_request tool POSTs + polls; taps answer via the
 // journal prompt_reply perm: path. The TTL resolves from the same env var the
@@ -13013,14 +14047,18 @@ const API_PORT = parseInt(process.env.MATRON_BRIDGE_API_PORT || '9802', 10);
 // configured text, the way a timer firing does — resuming a reaped session.
 // Off unless both env vars are set; the request can choose neither.
 // POST /wake/<name> does the same for each named target in
-// MATRON_WAKE_TARGETS, each with its own coalescing.
+// MATRON_WAKE_TARGETS, each with its own coalescing. Templates with numeric
+// references use /wake-references or /wake-references/<name>.
 function makeWakeHandler(convoId, text) {
   return createWakeHandler({
     convoId,
     text,
     findSession: (id) => findSessionByClaudeSessionId(id),
     resumeConvo: (id) => journalResumeConvo(id),
-    routeText: (session, t) => journalRouteTextToSession(session, t, { bridgeOrigin: true }),
+    routeText: (session, t) => {
+      const finishInput = beginInflightInput(session);
+      return journalRouteTextToSession(session, t, { bridgeOrigin: true }).finally(finishInput);
+    },
     publishNotice: (message, session) => journalPublishNotice(
       session ? journalConvoIdFor(session) : convoId, message),
     isPending: (session) => !!(session.busy || session.queuedMessages?.length || session._resumeOutbox?.length),
@@ -13087,8 +14125,14 @@ function transferTargetsFor(roomId, fromConvoId) {
   }
   return out;
 }
+// One cap for room files both ways: the largest file sent and received.
+const TRANSFER_MAX_BYTES = (() => {
+  const n = Number(process.env.MATRON_TRANSFER_MAX_BYTES);
+  return Number.isSafeInteger(n) && n > 0 ? n : 10737418240;
+})();
 transferReceiver = createTransferReceiver({
   client: transferClient,
+  maxBytes: TRANSFER_MAX_BYTES,
   approvals: approvalPaths,
   accountLocked: () => accountLock.isLocked(),
   stateFile: TRANSFER_INBOX_FILE,
@@ -13108,10 +14152,6 @@ transferReceiver = createTransferReceiver({
     });
   },
 });
-const TRANSFER_MAX_BYTES = (() => {
-  const n = Number(process.env.MATRON_TRANSFER_MAX_BYTES);
-  return Number.isSafeInteger(n) && n > 0 ? n : 10737418240;
-})();
 const handleSendAttachment = createSendAttachmentHandler({
   sessions,
   publisher: journalPublisher,
@@ -13139,6 +14179,7 @@ const handlePageLink = createPageLinkHandler({
 // loopback routes in the /send-attachment pattern. awaitRoomMessage is the
 // per-room once-listener seam defined next to journalOnRoomFrame.
 const agentChatHandlers = createAgentChatHandlers({
+  codexForeign: () => CODEX_FOREIGN_TURNS,
   sessions,
   publisher: journalPublisher,
   rooms: agentRooms,
@@ -13367,14 +14408,15 @@ function journalHandleUnseenFrame(frame) {
 
 // The four memory_* tool routes (lib/memory-tools.js), mounted below.
 // memory_list's audience (spec 2026-10-01 memory scopes): the same
-// Coordinator test as the consent and projects tools, and the repo name of
-// the session's workdir.
+// Coordinator test as the consent and projects tools, the repo name of
+// the session's workdir, and this box's own name.
 const memoryHandlers = createMemoryHandlers({
   sessions,
   journalConvoIdFor,
   client: memoryClient,
   isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
   repoFor: (session) => repoNames.nameFor(session?.workdir),
+  boxName: () => journalPublisher.identity()?.name ?? null,
 });
 
 // Plan approvals mirrored into the tracker (lib/plan-approval-items.js,
@@ -13400,6 +14442,7 @@ const reminderHandlers = createReminderHandlers({
   journalConvoIdFor,
   timerStore,
   announce: announceAgentReminder,
+  announceCancel: announceAgentReminderCancel,
   restartNotes,
 });
 
@@ -13418,7 +14461,7 @@ sessionControlHandlers = createSessionControlHandlers({
   // Same test as the consent tools: the spawn-time flag, or the journal's
   // current role holder.
   isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
-  notify: (convoId, text) => journalPublishNotice(convoId, text, noticeMeta('control', text)),
+  notify: (convoId, text, { failed = false } = {}) => journalPublishNotice(convoId, text, noticeMeta('control', claudePublish.text(text), { failed }), { failed }),
   compactSelf: (d) => selfCompactHandler(d),
   log: console,
 });
@@ -13453,8 +14496,9 @@ agentSpawnHandlers = createAgentSpawnHandlers({
   // always exists (upserted at boot when JOURNAL_ENABLED), so the notice
   // lands somewhere the user can actually read it instead of being dropped
   // on the floor.
-  notifyParent: ({ session, convoId, text, requestId }) => {
-    if (convoId) journalPublishNotice(convoId, text, noticeMeta('spawn', text));
+  notifyParent: ({ session, convoId, text, requestId, outcome }) => {
+    const failed = outcome !== 'started';
+    if (convoId) journalPublishNotice(convoId, text, noticeMeta('spawn', claudePublish.text(text), { failed }), { failed });
     if (session) {
       // The turn names the spawn the journal decided; the 'spawn' bucket is
       // no real room, so with no request id there is no cause at all.
@@ -13540,6 +14584,10 @@ async function respondAgentChatRoute(res, data, handler, describe) {
   let status, resBody;
   try { ({ status, body: resBody } = await handler(data)); }
   catch (e) { status = 500; resBody = { error: e?.message || 'internal error' }; }
+  // Tracker, search and room tools can read the same prose as the journal
+  // proxy. Redact only this response copy, after tap verification and writes;
+  // the owner's apps still receive the stored link through their own channel.
+  resBody = redactViewerLinkFields(resBody);
   try { describe(status, resBody); } catch { /* debug lines must never break the response */ }
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(resBody));
@@ -13662,50 +14710,19 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
 
-  // GET /sensitive/:id — Viewer retrieves sensitive data (one-time view)
-  if (req.method === 'GET' && url.pathname.startsWith('/sensitive/')) {
-    const sensitiveId = url.pathname.split('/')[2];
-    const s = pendingSensitiveData.get(sensitiveId);
-    if (!s) {
-      res.writeHead(404);
-      res.end(JSON.stringify({ error: 'Sensitive data not found or already viewed' }));
-      return;
-    }
-    if (Date.now() > s.expiresAt) {
-      pendingSensitiveData.delete(sensitiveId);
-      res.writeHead(410);
-      res.end(JSON.stringify({ error: 'Sensitive data has expired' }));
-      return;
-    }
-    // `!== false` rather than a truthy test, so this read side defaults the
-    // same way the write side does (`oneTime: oneTime !== false`). An entry
-    // that somehow reached the store without the field then fails closed —
-    // consumed once — instead of silently becoming a multi-use share.
-    if (s.oneTime !== false && s.viewed) {
-      res.writeHead(403);
-      res.end(JSON.stringify({ error: 'Sensitive data has already been viewed (one-time link)' }));
-      return;
-    }
-
-    // Multi-use shares stay retrievable until expiresAt (cleanup is the
-    // expiry timeout scheduled at creation); one-time shares are consumed.
-    s.viewed = true;
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ label: s.label, content: s.content, filename: s.filename }));
-
-    if (s.oneTime !== false) {
-      // Delete after 1 minute to allow time for the page to render, but prevent repeated access
-      setTimeout(() => {
-        pendingSensitiveData.delete(sensitiveId);
-        debug(`Cleaned up viewed sensitive data: ${sensitiveId}`);
-      }, 60000);
-    }
+  // GET /sensitive/:id — Viewer retrieves sensitive data (one-time view).
+  // Kept for a viewer from before POST /sensitive/:id/reveal; a Face ID
+  // share is refused here.
+  const sensitiveMatch = req.method === 'GET' ? url.pathname.match(/^\/sensitive\/([^/]+)$/) : null;
+  if (sensitiveMatch) {
+    const r = takeSensitive(sensitiveMatch[1], { approved: false });
+    res.writeHead(r.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(r.body));
     return;
   }
 
-  // POST /wake and /wake/<name> — handled before the body is read: they take
-  // no input, so the body is drained unread (an empty one never reaches the
-  // JSON parse below).
+  // Wake routes use only their configured target and optional numeric query
+  // references. Drain the unused body before the generic JSON parser below.
   if (wakeName !== null) {
     req.resume();
     if (req.method !== 'POST') {
@@ -13728,7 +14745,7 @@ const apiServer = createServer(async (req, res) => {
     }
     let result;
     try {
-      result = await handleWake();
+      result = await handleWake(url.searchParams.getAll('ids'));
     } catch (e) {
       console.warn(`[wake] delivery failed: ${e.message}`);
       result = { status: 500, body: { error: 'wake delivery failed' } };
@@ -13798,32 +14815,27 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
 
+  // Every route's body is capped (lib/api-body-limit.js); /show-file's
+  // refusal is audited like its other outcomes.
   let body = '';
-  let bodyBytes = 0;
   const decodeBody = utf8ChunkDecoder();
-  let showFileBodyTooLarge = false;
-  req.on('data', chunk => {
-    if (showFileBodyTooLarge) return;
-    bodyBytes += chunk.length;
-    if (url.pathname === '/show-file' && bodyBytes > 64 * 1024) {
-      showFileBodyTooLarge = true;
+  const bodyCap = createApiBodyCap({
+    req,
+    res,
+    limit: apiBodyLimit(url.pathname),
+    onTooLarge: () => {
       body = '';
-      auditShowFile({ result: 'request-too-large' });
-      // Connection: close tears the socket down after the 413 flushes, so the
-      // client sees the status. Do NOT req.destroy() here: destroying the socket
-      // can discard the just-written 413 before it's flushed, and the adapter
-      // then reports a generic "internal error" instead of "too large". Pause the
-      // request so we stop buffering the oversized body; the 'data'/'end'
-      // handlers are already guarded by showFileBodyTooLarge.
-      res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
-      res.end(JSON.stringify({ error: 'request body too large' }));
-      req.pause();
-      return;
-    }
+      if (url.pathname === '/show-file') auditShowFile({ result: 'request-too-large' });
+      else console.warn(`[api] ${url.pathname}: request body over ${apiBodyLimit(url.pathname)} bytes refused`);
+    },
+  });
+  if (!bodyCap.check()) return;
+  req.on('data', chunk => {
+    if (!bodyCap.accept(chunk)) return;
     body += decodeBody(chunk);
   });
   req.on('end', guardApiListener(res, async () => {
-    if (showFileBodyTooLarge) return;
+    if (bodyCap.tooLarge) return;
 
     if (url.pathname === '/show-file') {
       const { status, headers, body: resBody } = await processShowFile({
@@ -13883,6 +14895,13 @@ const apiServer = createServer(async (req, res) => {
           return;
         }
         const fSession = room ? sessions.get(room) : null;
+        // The Codex gate hook (hooks/codex-foreign-gate.mjs) asks strictly:
+        // no foreign turn on record is a deny, not an allow.
+        if (url.searchParams.get('strict') === '1' && !fSession?.foreignTurn) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(foreignHookOutput({ decision: 'deny', reason: 'No turn another person started is running, so this call is blocked.' })));
+          return;
+        }
         // No such session or no foreign turn on record: nothing for this
         // gate to decide. The hook only asks while a flag exists, so this
         // is a flag a missed seam left behind — clear it and allow.
@@ -13963,6 +14982,7 @@ const apiServer = createServer(async (req, res) => {
           getSession: (roomId) => sessions.get(roomId),
           convoIdFor: journalConvoIdFor,
           requests: secretRequests,
+          knownStoreNames: () => referencedSecretNames(RAW_MCP_CONFIG),
         });
         // Invalid context/origin or per-room cap: nothing was minted, filed or
         // announced, so the caller can correct the request and retry.
@@ -13972,9 +14992,11 @@ const apiServer = createServer(async (req, res) => {
           return;
         }
 
-        const { secretId, itemNum, itemError } = created;
+        // linkFile is a path, never the link: the requesting agent passes it
+        // to the tool that fills its form (a credential-delivery script).
+        const { secretId, itemNum, itemError, linkFile } = created;
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ secretId, itemNum, itemError }));
+        res.end(JSON.stringify({ secretId, itemNum, itemError, ...(linkFile ? { linkFile } : {}) }));
         return;
       } else if (url.pathname === '/permission-check') {
         // The gated-session PreToolUse hook (hooks/permission-gate.mjs) asks
@@ -14334,6 +15356,13 @@ const apiServer = createServer(async (req, res) => {
         return;
       }
 
+      const secretStateMatch = url.pathname.match(/^\/secret\/([^/]+)\/state$/);
+      if (secretStateMatch) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ pending: secretRequests.isPending(secretStateMatch[1]) }));
+        return;
+      }
+
       const secretSubmitMatch = url.pathname.match(/^\/secret\/([^/]+)\/submit$/);
       if (secretSubmitMatch) {
         // `value` is written verbatim — no trim, no line-ending conversion.
@@ -14373,18 +15402,36 @@ const apiServer = createServer(async (req, res) => {
         const ttlSeconds = Math.min(Math.max(ttl || 3600, 60), 86400); // Min 1 min, max 24 hours, default 1 hour
         const expiresAt = Date.now() + ttlSeconds * 1000;
 
+        // Face ID to view (lib/sensitive-view.js): when the account has an
+        // approval key, the value waits for a signed tap on a View card in
+        // the tracker. An account whose keys cannot be read is refused
+        // rather than given a bare link it might not have wanted.
+        const activeSession = target.session;
+        const convoId = journalConvoIdFor(activeSession);
+        // Off unless MATRON_SENSITIVE_FACE_ID=1: a View card needs a Matron
+        // app that can open it, so a box turns this on once those are out.
+        const needsApproval = convoId && process.env.MATRON_SENSITIVE_FACE_ID === '1' ? await sensitiveView.required() : false;
+        if (needsApproval === null) {
+          res.writeHead(503);
+          res.end(JSON.stringify({ error: 'Could not check whether this account views secrets with Face ID (the journal did not answer). Nothing was shared; try again shortly.' }));
+          return;
+        }
+
         // Generate secure link before storing data — if viewer is misconfigured, don't leak sensitive content in memory
-        const link = generateSensitiveLink(sensitiveId, label, ttlSeconds, {
+        const made = generateSensitiveLink(sensitiveId, label, ttlSeconds, {
           download: download === true,
           oneTime: oneTime !== false,
+          approval: needsApproval,
+          both: true,
         });
+        const link = made?.link || null;
         if (!link) {
           res.writeHead(500);
           res.end(JSON.stringify({ error: 'Viewer not configured (missing HMAC_SECRET or VIEWER_BASE_URL)' }));
           return;
         }
 
-        pendingSensitiveData.set(sensitiveId, {
+        const record = {
           label,
           content,
           // Suggested download filename; the viewer sanitizes it to a safe
@@ -14395,33 +15442,123 @@ const apiServer = createServer(async (req, res) => {
           oneTime: oneTime !== false,
           viewed: false,
           expiresAt,
-        });
+          requireApproval: needsApproval === true,
+          itemId: null,
+          itemNum: null,
+          subject: null,
+        };
+
+        if (record.requireApproval) {
+          const boxName = journalPublisher.identity()?.name || null;
+          if (!boxName) {
+            res.writeHead(503);
+            res.end(JSON.stringify({ error: 'This box does not know its name on the journal yet, so the View card cannot name it. Nothing was shared; try again shortly.' }));
+            return;
+          }
+          record.subject = sensitiveView.subject({ box: boxName, secretId: sensitiveId });
+          let filed;
+          try {
+            filed = await itemsClient.create({
+              kind: 'question',
+              title: viewItemTitle(label),
+              body: viewItemBody({ label, expiresAt }),
+              labels: [VIEW_LABEL],
+              links: [{ title: 'View secret', url: made.appLink }],
+              actions: [VIEW_ACTION],
+              step_up: true,
+              subject: record.subject,
+              convo_id: convoId,
+              // Owner-only: the card carries the live link.
+              private: true,
+            });
+          } catch (e) {
+            filed = { status: 0, data: { error: e?.message ?? String(e) } };
+          }
+          const item = filed?.data?.item;
+          if (!((filed?.status === 200 || filed?.status === 201) && item?.id) || filed?.data?.step_up_ignored === true) {
+            if (item?.id) itemsClient.close(item.id, { resolution: 'cancelled', comment: 'Not used: the card could not be made a Face ID card.' }).catch(() => {});
+            res.writeHead(502);
+            res.end(JSON.stringify({ error: `Could not file the View card in the tracker (${filed?.data?.error || (filed?.data?.step_up_ignored ? 'step_up was ignored' : `HTTP ${filed?.status ?? '?'}`)}). Nothing was shared; try again.` }));
+            return;
+          }
+          record.itemId = item.id;
+          record.itemNum = Number.isInteger(item.num) ? item.num : null;
+        }
+
+        pendingSensitiveData.set(sensitiveId, record);
 
         // Send notification to user in the chat. Use the session
         // resolveShareTarget already vetted — it guaranteed one of these two
         // channels exists, which is what makes the `notified` field below
         // true rather than merely hopeful.
-        const activeSession = target.session;
-
         const verb = download === true ? 'Download' : 'View';
         if (activeSession && activeSession.sendCallback) {
-          activeSession.sendCallback(`🔐 Secure data: ${label} — ${verb}: ${link}`);
+          activeSession.sendCallback(record.requireApproval
+            ? `🔐 Secure data: ${label} — view it with Face ID on its card in the tracker${record.itemNum ? ` (#${record.itemNum})` : ''}, in the Matron app.`
+            : `🔐 Secure data: ${label} — ${verb}: ${link}`);
         }
 
         // Schedule cleanup after expiry
         setTimeout(() => {
           pendingSensitiveData.delete(sensitiveId);
+          // A one-time card closed when it was viewed; a multi-use one stays
+          // open until now.
+          if (record.itemId && (!record.viewed || record.oneTime === false)) {
+            itemsClient.close(record.itemId, record.viewed
+              ? { resolution: 'done', comment: 'Expired. It was viewed with Face ID.' }
+              : { resolution: 'cancelled', comment: 'Expired before it was viewed.' }).catch(() => {});
+          }
           debug(`Cleaned up expired sensitive data: ${sensitiveId}`);
         }, ttlSeconds * 1000);
 
+        // Face ID is on but the account has no approval key: the link above
+        // went out plainly, so tell the person a key would put Face ID in
+        // front of it. After the share, never awaited, never failing it.
+        if (needsApproval === false && convoId && process.env.MATRON_SENSITIVE_FACE_ID === '1') {
+          approvalKeyNotice.maybeFile({ convoId, label, oneTime: record.oneTime }).catch(() => {});
+        }
+
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          url: link,
+          url: record.requireApproval ? null : link,
           expiresAt: new Date(expiresAt).toISOString(),
+          ...(record.requireApproval ? { face_id: true, item_id: record.itemId, item_num: record.itemNum } : {}),
           // Which chat the courtesy notification was posted in — callers
           // should surface this so a wrong-but-live room is caught at once.
           notified: target.description,
         }));
+        return;
+      }
+
+      // POST /sensitive/:id/reveal {approval} — the viewer's one way to the
+      // value. A Face ID share needs the app's signed View tap, checked here
+      // (lib/sensitive-view.js); any other share ignores `approval`.
+      const sensitiveRevealMatch = url.pathname.match(/^\/sensitive\/([^/]+)\/reveal$/);
+      if (sensitiveRevealMatch) {
+        const sensitiveId = sensitiveRevealMatch[1];
+        const answer = (r) => { res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(r.body)); };
+        const before = sensitiveState(sensitiveId);
+        if (before) return answer(before);
+        const s = pendingSensitiveData.get(sensitiveId);
+        let keyId = null;
+        if (s.requireApproval) {
+          if (data.approval === undefined || data.approval === null) {
+            return answer({ status: 403, body: { error: 'This secret opens only in the Matron app, with Face ID or Touch ID', code: 'approval_required' } });
+          }
+          const verdict = await sensitiveView.check(data.approval, s);
+          if (!verdict.ok) {
+            console.warn(`[sensitive-view] refused a view of ${sensitiveId}: ${verdict.reason}`);
+            return answer({ status: 403, body: { error: 'The Face ID approval did not check out on this box', code: 'approval_refused', reason: verdict.reason } });
+          }
+          keyId = verdict.keyId;
+        }
+        // Taken after the await: a second request may have won the race,
+        // and takeSensitive checks again.
+        const r = takeSensitive(sensitiveId, { approved: true });
+        answer(r);
+        if (r.status === 200 && s.itemId && s.oneTime !== false) {
+          itemsClient.close(s.itemId, { resolution: 'done', comment: `Viewed with Face ID (key ${String(keyId || '').slice(0, 8)}).` }).catch(() => {});
+        }
         return;
       }
 
@@ -14474,7 +15611,7 @@ const apiServer = createServer(async (req, res) => {
             summary: formatQueueSummary(queued),
           });
           if (session.sendCallback) {
-            session.sendCallback(notice.plain);
+            session.sendCallback(notice.plain, noticeOptions('queue', notice.plain, { queueEvent: 'sending', queueCount: queued.length }));
           }
           sent = flushQueue(session, queued, releaseSnapshot);
           if (sent === true) session.queueNotifications = notifications.slice(batchSize);
@@ -14880,7 +16017,9 @@ function scheduleEffortFlowReturn(session, delayMs, attempt = 0) {
       return;
     }
     const sendReply = current.sendCallback || (() => {});
-    const applied = trackedEffort(current) === level;
+    // A committed write, not a launch default that happens to match: the
+    // implied Opus default on a replacement process proves nothing.
+    const applied = chosenEffort(current) === level;
     const switched = applyModeSwitch(roomId, current, false, {
       sendReply,
       announcement: applied
@@ -15227,8 +16366,9 @@ function recreateSession(roomId, overrides, { sendReply }) {
     model: recreateSpawnModel({ agent: existing.agent, currentModel: existing._modelAlias || existing.currentModel, pendingModel: existing._coordinatorModel }),
     // The live Claude effort rides the swap as the replacement's --effort
     // (a committed /effort is not on disk until the next persist). Unknown
-    // leaves it to the persisted level.
-    ...(existing.agent === AGENT_CLAUDE && trackedEffort(existing) ? { effort: trackedEffort(existing) } : {}),
+    // leaves it to the persisted level, as does the implied Opus default,
+    // which the replacement works out again for its own model.
+    ...(existing.agent === AGENT_CLAUDE && chosenEffort(existing) ? { effort: chosenEffort(existing) } : {}),
     ...overrides,
   });
   next.sendCallback = sendReply;
@@ -15736,7 +16876,7 @@ function startIdleReaper() {
       // A pending hold-awake reminder (reminder_create hold_awake: true) is
       // the agent saying the work in between must not be interrupted — the
       // box stays up for it (KEEPAWAKE_FILE), and so does the session.
-      // Bounded by MAX_TIMER_MS, and the store drops the record at fire
+      // Bounded by MAX_HOLD_AWAKE_MS, and the store drops the record at fire
       // time, so this can never pin a session for good.
       const holdUntil = timerStore.holdAwakeUntil(journalConvoIdFor(session));
       if (holdUntil && holdUntil > now) {
@@ -15778,8 +16918,8 @@ function startIdleReaper() {
 
 // --- Startup ---
 
-// Hand a resume note to its chat as the first turn after the restart (the same
-// carry-on cause as the other bridge-made turns). Unlike carryOnConvo this
+// Hand a resume note to its chat as the first turn after the restart (a
+// bridge-made turn: bridgeCause, never a Coordinator carry-on). Unlike carryOnConvo this
 // reports whether it worked, so lib/restart-note-delivery.js can retry: false
 // when the chat cannot be resumed or the session refused the text.
 async function deliverRestartNote(note) {
@@ -15793,7 +16933,7 @@ async function deliverRestartNote(note) {
     if (!target) return false;
     const result = await journalRouteTextToSession(target,
       restartNoteTurnText(note.text, note.ageMs, frameSafeBody, note.interrupted),
-      { bridgeOrigin: true, causes: [carryOnCause()] });
+      { bridgeOrigin: true, causes: mergeCauses([bridgeCause('restart_note'), note.causes]) });
     return result !== false;
   } catch (e) {
     try { console.warn(`[restart-note] delivery to convo=${note.convoId} failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
@@ -15931,10 +17071,40 @@ function publishRestartCarryOnCards() {
 }
 
 async function main() {
-  // Ensure secrets directory exists with restricted permissions
+  // First, so a bridge that wedges during boot is restarted too.
+  const stallWatchdog = startStallWatchdog({
+    stallMs: STALL_EXIT_MS,
+    onError: (e) => { try { console.warn(`[stall-watchdog] could not start: ${e?.message ?? e}`); } catch { /* logging must never throw */ } },
+  });
+  console.log(stallWatchdog
+    ? `[stall-watchdog] kill the bridge after ${STALL_EXIT_MS}ms without JavaScript running: ON`
+    : `[stall-watchdog] OFF (${STALL_EXIT_MS > 0 ? 'could not start' : 'MATRON_STALL_EXIT_MS=0'})`);
+  // `kill -USR2 <pid>`: a private heap snapshot for finding what grows the
+  // heap (lib/heap-snapshot.js). Windows has no SIGUSR2.
+  if (process.platform !== 'win32') {
+    process.on('SIGUSR2', () => {
+      try {
+        const r = writePrivateHeapSnapshot({
+          dir: path.join(os.homedir(), '.matron-bridge-heap'),
+          pauseWatchdog: (ms) => stallWatchdog?.pause(ms),
+          resumeWatchdog: () => stallWatchdog?.resume(),
+        });
+        console.log(r.ok
+          ? `[heap] wrote a heap snapshot to ${r.file}; summarise it on this box with scripts/heap-snapshot-summary.mjs`
+          : `[heap] no heap snapshot: ${r.reason}`);
+      } catch (e) {
+        console.warn(`[heap] heap snapshot failed: ${e?.message ?? e}`);
+      }
+    });
+  }
+
+  // Ensure secrets directory exists with restricted permissions, an
+  // existing one included.
   try {
-    await fs.promises.mkdir(SECRETS_DIR, { mode: 0o700, recursive: true });
-  } catch {}
+    await ensurePrivateDir(SECRETS_DIR);
+  } catch (e) {
+    console.warn(`[secrets] could not make ${SECRETS_DIR} private: ${e?.message ?? e}`);
+  }
 
   if (!JOURNAL_WS_URL || !_journalToken) {
     console.error('JOURNAL_WS_URL and a journal agent token (JOURNAL_TOKEN_FILE or JOURNAL_TOKEN) are required.');
@@ -15979,16 +17149,17 @@ async function main() {
   // Gated on JOURNAL_ENABLED: the sampler exists only to feed status.vitals on
   // journal frames, so there's nothing to sample for when journal mode is off.
   if (JOURNAL_ENABLED) startCpuSampler(HOST_VITALS_SAMPLE_MS, publishBoxVitals);
-  // box_status heartbeat, Codex boxes only: it exists so the Codex quota lines
-  // (account-scoped, no session to trigger them) do not go stale on an idle
-  // box. A Claude-only box has no Codex lines to refresh and keeps its
-  // turn-driven publishes. publishBoxStatus is a no-op while disconnected
-  // (sendRoomOp refuses), so this only reports while connected.
+  // box_status heartbeat, every box: the account meters (no session needed
+  // to change them — the same login can be in use elsewhere) must not go
+  // stale on an idle box. Codex lines refresh on their own throttle where
+  // Codex runs; Claude lines per claudeLimitsHeartbeatDue (live fallback
+  // or just before a weekly reset on a recently active box). Both
+  // re-publish on their own when new lines land; the publish below carries
+  // whatever is cached so the heartbeat itself stays cheap. publishBoxStatus is a no-op while
+  // disconnected (sendRoomOp refuses), so this only reports while connected.
   _boxStatusRepublishHandle = setInterval(() => {
-    if (!codexSpawnable()) return;
-    // Throttled, and republishes on its own when new lines land; the publish
-    // below carries whatever is cached so the heartbeat itself stays cheap.
-    refreshCodexLimits();
+    if (codexSpawnable()) refreshCodexLimits();
+    heartbeatClaudeLimits();
     publishBoxStatus('heartbeat');
   }, BOX_STATUS_REPUBLISH_MS);
   if (typeof _boxStatusRepublishHandle.unref === 'function') _boxStatusRepublishHandle.unref();
@@ -16018,6 +17189,7 @@ async function main() {
   // After the carry-on cards: a self-restart for new code must never land
   // before the previous process's interruptions have been surfaced.
   startCodeUpdateWatcher();
+  startHeapGuard();
 }
 
 main().catch(err => {
@@ -16047,8 +17219,10 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
   try {
     // Last box-status report before this process goes: with the host
     // idle-stopping the VM right after, these are the numbers every client
-    // will see for this box until it wakes again. Sent before the sessions
-    // are killed so `activity` still describes what was running.
+    // will see for this box until it wakes again — so they are re-read first
+    // when stale (bounded wait). Sent before the sessions are killed so
+    // `activity` still describes what was running.
+    await refreshLimitsBeforeShutdown(signal);
     publishBoxStatus('shutdown');
     stopCpuSampler();
     for (const [, session] of sessions) {

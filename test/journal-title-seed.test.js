@@ -1,6 +1,6 @@
 import { readFileSync } from 'fs';
 import { describe, it, expect, vi } from 'vitest';
-import { seedJournalTitle, applyFallbackTitle, parseTitlePassResponse, withSessionShort, sessionShortFromTitle, titleMarkerFor, hintIsEarnedTitle, recordTitleEarned } from '../lib/journal-title-seed.js';
+import { seedJournalTitle, applyFallbackTitle, parseTitlePassResponse, cutAutoTitle, withSessionShort, sessionShortFromTitle, titleMarkerFor, hintIsEarnedTitle, recordTitleEarned } from '../lib/journal-title-seed.js';
 
 describe('seedJournalTitle (workdir-sourced)', () => {
   it('titles the convo from the workdir basename, with no server-label prefix', async () => {
@@ -204,15 +204,30 @@ describe('applyFallbackTitle (no-Gemini first-user-message naming)', () => {
     expect(d.updateRoomName).toHaveBeenCalledTimes(1);
   });
 
-  it('strips tags, collapses whitespace, and truncates to 60 chars with an ellipsis', () => {
+  it('strips tags, collapses whitespace, and truncates to 24 chars with an ellipsis', () => {
     const long = 'refactor <ide-opened-file></ide-opened-file> the whole\n\n  session   store so that every folder ever used shows up in the picker';
     const session = { roomId: '!abc', claudeSessionId: 'f0aa', chatHistory: [{ role: 'user', text: long }] };
     const d = deps();
     expect(applyFallbackTitle(session, d)).toBe(true);
     const title = d.updateRoomName.mock.calls[0][1];
-    expect(title.startsWith('[f0] refactor the whole session store')).toBe(true);
+    expect(title.startsWith('[f0] refactor the whole sess')).toBe(true);
     expect(title.endsWith('…')).toBe(true);
-    expect(title.length).toBe(66); // '[f0] ' + 60 chars + ellipsis
+    expect(title.length).toBe(30); // '[f0] ' + 24 chars + ellipsis
+  });
+
+  it('cuts the fallback title on a character boundary, never inside an emoji', () => {
+    const run = (text) => {
+      const session = { roomId: '!abc', claudeSessionId: 'f0aa', chatHistory: [{ role: 'user', text }] };
+      const d = deps();
+      applyFallbackTitle(session, d);
+      return d.updateRoomName.mock.calls[0][1];
+    };
+    // 23 ASCII then an astral emoji: the old UTF-16 slice(0, 24) kept half of it.
+    const astral = run(`${'a'.repeat(23)}😀 and more words`);
+    expect(astral).toBe(`[f0] ${'a'.repeat(23)}😀…`);
+    expect(astral).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    // A ZWJ sequence that straddles the cut is dropped whole.
+    expect(run(`${'a'.repeat(22)}👩‍💻 and more words`)).toBe(`[f0] ${'a'.repeat(22)}…`);
   });
 
   it('survives a missing history and applies once one arrives, shorting the room id when the session id is unknown', () => {
@@ -363,7 +378,7 @@ describe('spawned-session titles (🐣 marker + task-derived fallback)', () => {
     };
     const d = deps();
     expect(applyFallbackTitle(session, d)).toBe(true);
-    expect(d.updateRoomName).toHaveBeenCalledWith('!abc', '🐣 [f0] port the flaky auth tests to the new harness');
+    expect(d.updateRoomName).toHaveBeenCalledWith('!abc', '🐣 [f0] port the flaky auth test…');
   });
 
   it('cleans and truncates the task exactly like a first-message title', () => {
@@ -466,6 +481,40 @@ describe('parseTitlePassResponse (Gemini title-pass parsing)', () => {
       title: null, summary: null, added: null, roster: null,
     });
   });
+
+  it('reads a blank TITLE as no title instead of taking the next line', () => {
+    const parsed = parseTitlePassResponse('TITLE:   \nNEW: did x\nROSTER: Working.');
+    expect(parsed.title).toBeNull();
+    expect(parsed.added).toBe('did x');
+    expect(parsed.roster).toBe('Working.');
+    for (const sep of ['\r', '\r\n', '\u2028', '\u2029']) {
+      expect(parseTitlePassResponse(`TITLE: ${sep}NEW: did x`).title).toBeNull();
+    }
+  });
+});
+
+describe('cutAutoTitle', () => {
+  it('cuts a title with nothing visible in it to the empty string', () => {
+    expect(cutAutoTitle('   ')).toBe('');
+    expect(cutAutoTitle('\u3000\u00a0\t')).toBe('');
+    expect(cutAutoTitle('\u200b')).toBe('');
+    expect(cutAutoTitle(' \u200b\u2060 ')).toBe('');
+    expect(cutAutoTitle('\u034f')).toBe('');
+    expect(cutAutoTitle('\ufe0f')).toBe('');
+    expect(cutAutoTitle('\u2800')).toBe('');
+    // Nothing visible survives the cut: the letters fall past the limit, or
+    // no whole grapheme fits.
+    expect(cutAutoTitle(`${'\u200b'.repeat(19)}AB`)).toBe('');
+    expect(cutAutoTitle(`a${'\u0301'.repeat(25)}`)).toBe('');
+    expect(cutAutoTitle(null)).toBe('');
+  });
+
+  it('keeps a visible title, collapsing whitespace and capping the length', () => {
+    expect(cutAutoTitle('  voice   note  ')).toBe('voice note');
+    expect(cutAutoTitle('👍')).toBe('👍');
+    expect(cutAutoTitle('❤\ufe0f')).toBe('❤\ufe0f');
+    expect(cutAutoTitle('a'.repeat(30))).toBe(`${'a'.repeat(19)}…`);
+  });
 });
 
 describe('title-pass wiring in index.js and lib/title-summary.js (source inspection)', () => {
@@ -496,7 +545,8 @@ describe('title-pass wiring in index.js and lib/title-summary.js (source inspect
     // rename can never reach — and it is what made two boxes both read
     // "DEV" in the chat list. The 2-char session short is the part that
     // tells two sessions on the SAME box apart, so it stays.
-    expect(passSrc).toMatch(/const name = withSessionShort\(session\.claudeSessionId \|\| session\.roomId, parsed\.title\.slice\(0, 60\), titleMarkerFor\(session\)\);/);
+    expect(passSrc).toMatch(/const autoTitle = wantTitle \? cutAutoTitle\(parsed\.title\) : '';\n\s+if \(autoTitle\) \{/);
+    expect(passSrc).toMatch(/const name = withSessionShort\(session\.claudeSessionId \|\| session\.roomId, autoTitle, titleMarkerFor\(session\)\);/);
   });
 
   it('names a resumed session with the session short but no SERVER_LABEL prefix, inferring the 🐣 marker from the persisted title', () => {
@@ -531,6 +581,23 @@ describe('hintIsEarnedTitle (a record from before the llmTitleEarned flag)', () 
     roomId: 'r', lastSummaryMsgCount: 4,
     chatHistory: [{ role: 'user', text: 'Fix the <b>export</b> please' }, { role: 'assistant', text: 'ok' }],
     ...extra,
+  });
+
+  it('the current 24-char fallback (cut + ellipsis) is not earned', () => {
+    const long = { chatHistory: [{ role: 'user', text: 'refactor the whole session store so that every folder shows up' }] };
+    expect(hintIsEarnedTitle(base({ ...long, _journalTitleHint: '[ab] refactor the whole sessi…' }), opts)).toBe(false);
+  });
+
+  it('a fallback made under the old 60-code-unit cut is not earned either, cut or not', () => {
+    const text = 'refactor the whole session store so that every folder ever used shows up in the picker';
+    const legacyCut = `${text.slice(0, 60)}…`;
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: `[ab] ${legacyCut}` }), opts)).toBe(false);
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: `🐣 [ab] ${legacyCut}` }), opts)).toBe(false);
+    // Between 25 and 60 chars the old fallback was the whole message, uncut.
+    const mid = 'fix the flaky auth tests in the harness';
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text: mid }], _journalTitleHint: `[ab] ${mid}` }), opts)).toBe(false);
+    // An LLM title that merely resembles the start is still earned.
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: '[ab] session store refactor' }), opts)).toBe(true);
   });
 
   it('an LLM title after a successful pass is earned, behind a marker or not', () => {
@@ -568,5 +635,13 @@ describe('recordTitleEarned (what a /resume carries over)', () => {
     expect(recordTitleEarned({ journalTitleHint: '[ab] Fix the export', chatHistory: history, workdir: '/w/app' })).toBe(false);
     expect(recordTitleEarned({ journalTitleHint: 'app', chatHistory: history, workdir: '/w/app' })).toBe(false);
     expect(recordTitleEarned(null)).toBe(false);
+  });
+});
+
+describe('crash restart carries the fallback-title flag (index.js source inspection)', () => {
+  it('copies _fallbackTitleApplied next to the title hint in both restart blocks', () => {
+    const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const carries = index.match(/restarted\._journalTitleHint = session\._journalTitleHint;\n\s*restarted\._fallbackTitleApplied = session\._fallbackTitleApplied;/g) || [];
+    expect(carries).toHaveLength(2);
   });
 });

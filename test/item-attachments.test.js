@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import nodeFs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createItemAttachmentSaver, safeAttachmentFilename } from '../lib/item-attachments.js';
 
 function memFs(initial = {}) {
@@ -83,6 +86,22 @@ describe('createItemAttachmentSaver', () => {
     const out = await save({}, [csv, { ...csv, blob_ref: 'b9' }]);
     expect(new Set(out.map((a) => a.path))).toEqual(new Set(['/files/repo/audit.csv', '/files/repo/audit-1.csv']));
     expect(fsImpl.writeFileSync).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not ask for an expired attachment: the journal deleted its file', async () => {
+    const { deps, save } = fixture();
+    const gone = { ...csv, expired: true };
+    const out = await save({}, [gone]);
+    expect(out[0]).toEqual(gone);
+    expect(deps.fetchMedia).not.toHaveBeenCalled();
+  });
+
+  it('keeps the path of a copy saved before the journal deleted the file', async () => {
+    const { deps, save } = fixture();
+    const [first] = await save({}, [csv]);
+    const out = await save({}, [{ ...csv, expired: true }]);
+    expect(out[0]).toEqual({ ...csv, expired: true, path: first.path });
+    expect(deps.fetchMedia).toHaveBeenCalledTimes(1);
   });
 
   it('a failed download leaves that attachment as a name and its siblings still save', async () => {
@@ -178,5 +197,38 @@ describe('createItemAttachmentSaver', () => {
     const noRef = { name: 'x.csv', mime: 'text/csv' };
     expect((await save({}, [noRef]))[0]).toBe(noRef);
     expect(deps.fetchMedia).not.toHaveBeenCalled();
+  });
+});
+
+describe('item attachment saver on a real file system', () => {
+  it('creates the file exclusively, never writing through something planted at the name', async ({ skip }) => {
+    if (process.platform === 'win32') skip();
+    const dir = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'item-attach-wx-'));
+    try {
+      const victim = path.join(dir, 'victim.txt');
+      nodeFs.writeFileSync(victim, 'untouched');
+      // freePath sees no audit.csv, then a symlink lands there before the write.
+      const racingFs = {
+        ...nodeFs,
+        existsSync: (p) => {
+          const seen = nodeFs.existsSync(p);
+          if (!seen && p === path.join(dir, 'audit.csv')) nodeFs.symlinkSync(victim, p);
+          return seen;
+        },
+      };
+      const warn = vi.fn();
+      const save = createItemAttachmentSaver({
+        fetchMedia: async () => ({ buffer: Buffer.from('new bytes') }),
+        dirFor: () => dir,
+        fsImpl: racingFs,
+        log: { warn },
+      });
+      const [out] = await save({}, [csv]);
+      expect(out.path).toBeUndefined();
+      expect(nodeFs.readFileSync(victim, 'utf8')).toBe('untouched');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/could not save/));
+    } finally {
+      nodeFs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

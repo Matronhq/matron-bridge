@@ -32,8 +32,8 @@ describe('turn causes reach sendToSession from every turn source', () => {
     expect(route).toContain('submitAnswer(session, `${header}${answerText}`, { causes });');
     // iv and Codex: the answer joins the turn that is waiting on it.
     expect(route.match(/joinHeldTurn\(session, causes\);/g)).toHaveLength(3);
-    // A typed answer into an iv prompt (classified or not) or a Codex one joins it the same way.
-    expect(fnBody('async function journalRouteTextToSession(').match(/joinHeldTurn\(session, causes\);/g)).toHaveLength(4);
+    // A typed answer into a classified iv prompt or a Codex one joins it the same way.
+    expect(fnBody('async function journalRouteTextToSession(').match(/joinHeldTurn\(session, causes\);/g)).toHaveLength(2);
   });
 
   it('a Codex async question\'s answer, sent as a message of its own, carries the replies\' causes', () => {
@@ -65,7 +65,7 @@ describe('turn causes reach sendToSession from every turn source', () => {
 
   it('an item reply\'s cause rides the inject and the queue', () => {
     expect(index).toContain("injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),");
-    expect(index).toMatch(/queueText: \(session, \{ text, preview, source, cause = null, bridgeOrigin = false \}\) => journalQueueMedia\(session, \{[\s\S]{0,160}?\n {4}cause,\n {4}bridgeOrigin,\n/);
+    expect(index).toMatch(/queueText: \(session, \{ text, preview, source, cause = null, bridgeOrigin = false, noSteer = false \}\) => journalQueueMedia\(session, \{[\s\S]{0,160}?\n {4}cause,\n {4}bridgeOrigin,\n/);
   });
 
   it('room turns forward their causes; reminders and timers are reminder turns', () => {
@@ -75,7 +75,7 @@ describe('turn causes reach sendToSession from every turn source', () => {
     // by a wait joins the running turn with its own.
     const deliverTo = fnBody('function deliverRoomFrameTo(');
     expect(deliverTo.match(/at: frame\.ts, seq: frame\.seq,/g)).toHaveLength(2);
-    expect(deliverTo).toContain('joinHeldTurn(session, [roomMessageCause(frame.convo_id, frame.seq)]);');
+    expect(deliverTo).toContain('joinHeldTurn(session, [roomFrameCause(frame.convo_id, frame.seq, frame.idem)]);');
     const fire = fnBody('async function fireTimer(');
     // The user's /timer is a reminder turn; the agent's own reminder names
     // the turn that set it beside it.
@@ -109,15 +109,17 @@ describe('a running turn only ever gains causes', () => {
     expect(report).toContain('if (beganTurn) endTurn(session);');
     expect(report.match(/endTurn\(/g)).toHaveLength(1);
     const send = fnBody('function sendToSession(');
-    // The four dispatch failures after the turn starts pass the flag; the
-    // validation rejects before it pass nothing, so they never end a turn.
-    expect(send.match(/\{ restoreJournalState: true, beganTurn(, preserveRunningTurn: steering)? \}/g)).toHaveLength(4);
-    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(8);
+    // The five dispatch failures after the turn starts pass the flag (the
+    // fifth: a turn another person started that has no Codex guest thread to
+    // run in, refused after the turn began); the validation rejects before it
+    // pass nothing, so they never end a turn.
+    expect(send.match(/\{ restoreJournalState: true, beganTurn(, preserveRunningTurn: steering)? \}/g)).toHaveLength(5);
+    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(9);
   });
 
-  it('agent output with no turn on the session begins one of unknown origin', () => {
+  it('agent output, or the CLI opening a turn (system/init), with no turn on the session begins one of unknown origin', () => {
     const handler = fnBody('function handleClaudeEvent(');
-    const guard = handler.indexOf("if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event')) {\n    beginTurn(session, [plainCause('other')]);");
+    const guard = handler.indexOf("if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event'\n    || (event.type === 'system' && event.subtype === 'init'))) {\n    beginTurn(session, [plainCause('other')]);");
     expect(guard).toBeGreaterThan(handler.indexOf('if (isSidechainEvent(event)) return;'));
     expect(guard).toBeLessThan(handler.indexOf('switch (event.type)'));
   });
@@ -171,5 +173,19 @@ describe('a user\'s answer or plan approval carries its causes', () => {
     const onItem = fnBody('function journalOnItem(');
     expect(onItem).toContain('const buildCause = itemCause(item?.payload);');
     expect(onItem).toContain('approvePlanBuild(session, { sendReply: cmdCtx.sendReply, causes: buildCause ? [buildCause] : null })');
+  });
+});
+
+describe('replies carry their turn causes into the journal', () => {
+  it('a reply names its turn causes; a notice never does', () => {
+    const body = fnBody('async function sendToRoom(');
+    expect(body).toContain('if (!notice && flushingReplyCauses) payload.turn_causes = flushingReplyCauses;');
+    // Set only while flushResponse sends a reply, from the flushing session.
+    const flush = fnBody('function flushResponse(');
+    expect(flush).toContain('flushingReplyCauses = replyTurnCauses(session);');
+    expect(flush).toContain('flushingReplyCauses = null;');
+    // flushResponse and the interactive prompt's preamble: set and cleared.
+    expect(index.match(/flushingReplyCauses = replyTurnCauses\(session\);/g)).toHaveLength(2);
+    expect(index.match(/^\s+flushingReplyCauses = null;/gm)).toHaveLength(2);
   });
 });

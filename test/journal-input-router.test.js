@@ -1141,7 +1141,7 @@ describe('index.js journal input consumer — auto-resume wiring (source inspect
     const sStart = src.indexOf('function resumeSleepingSession(');
     expect(sStart).toBeGreaterThan(-1);
     const shared = src.slice(sStart, src.indexOf('\nfunction ', sStart + 1));
-    expect(shared).toMatch(/if \(noticeConvoId\) journalPublishNotice\(noticeConvoId, noticeText\);/);
+    expect(shared).toMatch(/if \(noticeConvoId\) \{[\s\S]*?journalPublishNotice\(noticeConvoId, noticeText, notice, options\);\s*\}/);
     expect(shared).toMatch(/resumePersistedSession\(roomId, prev, \{ skipJournalMirror: !!noticeConvoId \}\)/);
 
     const start = src.indexOf('function journalResumeConvo(');
@@ -1163,7 +1163,7 @@ describe('index.js journal input consumer — auto-resume wiring (source inspect
     expect(hEnd).toBeGreaterThan(hStart);
     const hBody = src.slice(hStart, hEnd);
     expect(hBody).toMatch(/skipJournalMirror = false/);
-    expect(hBody).toMatch(/sendToRoom\(roomId, `\$\{verb\} [^`]*`, \{ skipJournalMirror \}\)/);
+    expect(hBody).toMatch(/sendToRoom\(roomId, text, \{ skipJournalMirror, \.\.\.noticeOptions\('resume', text, \{ resumeEvent: 'resuming' \}\) \}\)/);
   });
 
   it('resumes the active provider with its provider-specific native session ID', () => {
@@ -1252,7 +1252,7 @@ describe('promptExpectsReply', () => {
 // Client-sent media (file/image/voice-note) events: a `type:'file'|'image'`
 // frame from a user:* sender carries a blob_ref the caller fetches out of the
 // journal blob store. The router only CLASSIFIES and resolves the frame into a
-// {type, blobRef, contentType, name, size, dims} shape and hands it to the
+// {type, blobRef, contentType, name, size, dims, as_file, caption, batch} shape and hands it to the
 // injected routeMediaToSession seam (the fetch + transcribe/save + inject
 // lives in index.js/lib/journal-media.js, exercised separately). Media routing
 // is gated on the seam being present, so a bridge without it keeps the old
@@ -1287,11 +1287,27 @@ describe('createJournalInputConsumer — media (file/image) routing', () => {
     expect(session).toEqual({ claudeSessionId: 'convo-1' });
     expect(media).toEqual({
       type: 'file', blobRef: 'blob-1', contentType: 'application/pdf',
-      name: 'report.pdf', size: 1234, dims: null, caption: null, batch: null,
+      name: 'report.pdf', size: 1234, dims: null, as_file: false, caption: null, batch: null,
     });
     // seq + convoId name the message for the turn's cause, as for text.
     expect(ctx).toEqual({ username: 'alice', seq: 1, convoId: 'convo-1' });
     expect(deps.routeTextToSession).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false, undefined, 'true', 1])('opts out of voice-note routing only for boolean as_file:true (got %s)', (as_file) => {
+    const deps = makeDeps();
+    const consumer = createJournalInputConsumer(deps);
+    consumer(fileFrame({
+      payload: {
+        blob_ref: 'music', content_type: 'audio/mpeg', name: 'music.mp3',
+        ...(as_file === undefined ? {} : { as_file }),
+        batch_id: 'B1', batch_index: 1, batch_total: 2,
+      },
+    }));
+    expect(deps.routeMediaToSession).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      blobRef: 'music', contentType: 'audio/mpeg', name: 'music.mp3', as_file: as_file === true,
+      batch: { id: 'B1', index: 1, total: 2 },
+    }), expect.anything());
   });
 
   it('carries the composer caption off the payload', () => {
@@ -1333,7 +1349,7 @@ describe('createJournalInputConsumer — media (file/image) routing', () => {
     const [, media] = deps.routeMediaToSession.mock.calls[0];
     expect(media).toEqual({
       type: 'image', blobRef: 'img-9', contentType: 'image/png',
-      name: 'shot.png', size: 55, dims: { w: 800, h: 600 }, caption: null, batch: null,
+      name: 'shot.png', size: 55, dims: { w: 800, h: 600 }, as_file: false, caption: null, batch: null,
     });
   });
 
@@ -1978,6 +1994,23 @@ describe('agent-chat room carve-out', () => {
     expect(deps.routeTextToSession).not.toHaveBeenCalled();
   });
 
+  it('drops every integration: frame, in a room or not, whatever its type and text', () => {
+    const deps = makeRoomDeps({ onCoordinatorEvent: vi.fn(), onMemoryEvent: vi.fn() });
+    const consumer = createJournalInputConsumer(deps);
+    for (const body of ['yes', 'approve', '!restart', 'build']) {
+      consumer(roomFrame({ sender: 'integration:CI', payload: { body } }));
+      consumer(baseFrame({ sender: 'integration:CI', payload: { body } }));
+      consumer(baseFrame({ convo_id: 'control', sender: 'integration:CI', payload: { body } }));
+    }
+    consumer(baseFrame({ sender: 'integration:CI', type: 'prompt_reply', payload: { choice: 'yes' } }));
+    consumer(baseFrame({ sender: 'integration:CI', type: 'coordinator', payload: { role: 'assigned' } }));
+    consumer(baseFrame({ sender: 'integration:CI', type: 'memory', payload: { action: 'saved' } }));
+    expect(deps.routeRoomFrame).not.toHaveBeenCalled();
+    expect(deps.routeTextToSession).not.toHaveBeenCalled();
+    expect(deps.onCoordinatorEvent).not.toHaveBeenCalled();
+    expect(deps.onMemoryEvent).not.toHaveBeenCalled();
+  });
+
   it('routes a USER frame in an active room to routeRoomFrame, not routeTextToSession', () => {
     const deps = makeRoomDeps();
     const consumer = createJournalInputConsumer(deps);
@@ -2377,7 +2410,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
     // agentSpawnHandlers; onOpError tries the spawn side FIRST (its `true`
     // return means it consumed the ref) before falling through to invites.
     expect(args).toMatch(/onSpawnFrame: \(frame\) => agentSpawnHandlers\?\.onSpawnFrame\(frame\)/);
-    expect(args).toMatch(/onOpError: \(e\) => \{ if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return; if \(agentSpawnHandlers\?\.onOpError\?\.\(e\)\) return; agentInvites\?\.onOpError\(e\); \}/);
+    expect(args).toMatch(/onOpError: \(e\) => \{ warnRejectedConvoUpsert\(e\); if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return; if \(agentSpawnHandlers\?\.onOpError\?\.\(e\)\) return; agentInvites\?\.onOpError\(e\); \}/);
   });
 });
 

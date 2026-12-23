@@ -627,12 +627,12 @@ describe('index.js + ask-user.js spawn wiring (source inspection)', () => {
   });
 
   it('notifyParent falls back to JOURNAL_CONTROL_CONVO_ID when both session and convoId are absent (ctx-null bridge-restart case)', () => {
-    const start = indexSrc.indexOf('notifyParent: ({ session, convoId, text, requestId }) => {');
+    const start = indexSrc.indexOf('notifyParent: ({ session, convoId, text, requestId, outcome }) => {');
     expect(start).toBeGreaterThan(-1);
     const end = indexSrc.indexOf('\n  },', start);
     const body = indexSrc.slice(start, end);
     // The normal cases are untouched…
-    expect(body).toMatch(/if \(convoId\) journalPublishNotice\(convoId, text, noticeMeta\('spawn', text\)\)/);
+    expect(body).toMatch(/if \(convoId\) journalPublishNotice\(convoId, text, noticeMeta\('spawn', claudePublish\.text\(text\), \{ failed \}\), \{ failed \}\)/);
     expect(body).toMatch(/if \(session\) \{/);
     // …and the parent's turn names the spawn the journal decided (none without an id).
     expect(body).toContain("const cause = typeof requestId === 'string' && requestId ? spawnOutcomeCause(requestId) : null;");
@@ -652,7 +652,7 @@ describe('index.js + ask-user.js spawn wiring (source inspection)', () => {
     // Answered from cache only — never awaited, never blocking a reply on a
     // subprocess boot.
     expect(args).toMatch(/getActivity: \(\) => buildActivity\(\{ sessions, persisted: loadPersistedSessions\(\) \}\)/);
-    expect(args).toMatch(/getLimits: \(\) => \{ refreshUsageLimits\(DEFAULT_WORKDIR\); return buildLimits\(usageLimitsCache, codexLimits\.cache\); \}/);
+    expect(args).toMatch(/getLimits: \(\) => \{ heartbeatClaudeLimits\(\); return buildLimits\(usageLimitsCache, codexLimits\.cache\); \}/);
     expect(args).toMatch(/getDisk: \(\) => buildDisk\(\{ path: DEFAULT_WORKDIR \}\)/);
     expect(args).toMatch(/bindSpawnRoom: \(roomId, session\) => \{[\s\S]{0,200}agentRooms\.record\(roomId, \{ role: 'guest', state: 'joined', sessionRoomId: session\.roomId \}\)/);
     expect(args).toMatch(/unbindSpawnRoom: \(roomId\) => agentRooms\.remove\(roomId\)/);

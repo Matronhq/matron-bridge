@@ -180,7 +180,10 @@ setup\service.ps1       # registers two Scheduled Tasks at logon and starts them
 The tasks (`\Matron\matron-bridge` and `\Matron\matron-bridge-viewer`) run in
 your **desktop session**, so a Claude session on that box can drive GUI
 applications; the flip side is that the bridge only runs while you are logged
-on. For an unattended machine, configure auto-logon. After editing `.env`, run
+on. For an unattended machine, configure auto-logon. The tasks start
+PowerShell through `conhost.exe --headless`, so no console window opens, even
+where Windows Terminal is the default terminal; an install registered before
+this change picks it up when `setup\service.ps1` is run again. After editing `.env`, run
 `.\restart.ps1` for the bridge. It does not restart the viewer task, so restart
 that too:
 
@@ -207,6 +210,8 @@ The `share_html_page` tool gives an agent a signed `/page` link that renders one
 The viewer origin also serves the secret-request and sensitive-data pages, so pages are served with a `Content-Security-Policy: sandbox` header that has no `allow-same-origin`. The browser then runs the page in an opaque origin of its own. Its scripts cannot read from or post as the viewer origin, and it gets no cookies or storage. The policy also blocks network reads, form posts and framing by other sites, and `Referrer-Policy: no-referrer` keeps the link token out of the Referer of anything the page links to. To serve pages from a hostname of their own anyway, point a second public hostname at the same viewer and set `VIEWER_PAGE_BASE_URL`.
 
 ### Short links
+
+The Matron iPhone and Mac apps answer a secret request in the app as well as in the browser. The bridge puts the form's own address, `<viewer>/secret?token=…`, on the request's tracker item (the item's text keeps the short link; when a long explanation would push that address past the journal's limit on item links, the apps' copy leaves the explanation out), and the `secret` label is reserved for those items: an agent cannot file or relabel an item as `secret`. If a login proxy such as Cloudflare Access sits in front of the viewer, the apps cannot sign in to it, so let the `/secret` path through without the login and keep every other path behind it. The form is still guarded by its signed, expiring, one-use token. The app opens that link with `Accept: application/json` and gets the label, whether the value is multi-line, and whether the request is still open. It then posts `{token, value}` as JSON back to that link (long or short). The checks are the same as the browser form's: the signed token, its expiry, the rate limit, and the bridge taking only the first answer. A second device gets `409` with `code: "answered"`. The value goes from the app to this box only, never through the journal.
 
 Page, sensitive-data and secret-request links go out short, as `<viewer>/l/<code>`, instead of carrying the whole signed token. The code is 12 random letters and digits (about 71 bits) and stands for exactly one token: the bridge stores the pair in `~/.matron-bridge-short-links.json` (owner-only, pruned as codes expire; no code may outlive the longest link, 30 days, and a store found corrupt is set aside and deleted once that long has passed), and the viewer looks the code up and serves the same response the long link would, in place rather than by redirect, so the long token never reaches the address bar, the browser history or a Referer. A code expires with its token, a one-time sensitive link is still consumed once, and an unknown, expired or malformed code gets the same answer as an expired token. Long links keep working. File links in diff cards stay long. Set `MATRON_SHORT_LINKS=off` to hand out long links only. The bridge and the viewer must run as the same user, since the bridge rewrites the store owner-only on every save. If their home directories differ, give both the same `MATRON_SHORT_LINKS_FILE`.
 
@@ -256,10 +261,12 @@ For `SCOPE=system` setups, replace `gui/$UID` with `system` and `~/Library/Launc
 | Stop | `.\restart.ps1 -StopOnly` (graceful; disables the task until the next `.\restart.ps1`) |
 | Uninstall | `setup\service.ps1 -Uninstall` |
 
-The task restarts the bridge within a minute if it exits with a non-zero
-code, and a five-minute watchdog trigger relaunches it whenever it is not
-running (a no-op while it is). A plain `Stop-ScheduledTask` is therefore
-undone within five minutes; use `-StopOnly`, which disables the task.
+A one-minute watchdog trigger relaunches the bridge whenever it is not
+running (a no-op while it is), so a crash or a code-update exit is followed
+by a fresh start within a minute. Task Scheduler never sees the bridge's exit
+code, because `conhost.exe --headless` reports 0. A plain
+`Stop-ScheduledTask` is therefore undone within a minute; use `-StopOnly`,
+which disables the task.
 `restart.ps1` run from inside a bridge session (a Claude tool call,
 `deploy.ps1`) hands itself to a one-shot Scheduled Task a few seconds out,
 because Task Scheduler would otherwise stop it along with the bridge.
@@ -269,6 +276,17 @@ because Task Scheduler would otherwise stop it along with the bridge.
 before it reads `.env` or starts anything. `deploy.sh`, `deploy.ps1` and the
 self-restart check below all use it. Startup code added to `index.js` must stay
 below that early exit.
+
+**Config preflight:** `MATRON_BRIDGE_PREFLIGHT=gate node index.js` loads
+`.env` from the working directory and validates the configuration the way
+startup reads it (malformed `.env` lines, an invalid port, an unknown agent,
+model, effort or permission mode, bad `MATRON_CODE_UPDATE_*` values, a
+malformed `mcp-config.local.json`, a missing journal URL or token), then exits
+0 or 1 without starting anything. The self-restart check runs it after the
+import preflight, against the new checkout's current `.env`, when that
+checkout's `index.js` has the `PREFLIGHT_PROTOCOL` line (older revisions skip
+it). A move onto a tree whose `.env` no longer loads is refused like one
+whose imports no longer resolve.
 
 **Self-restart onto new code (every platform):** a deploy that finds a live
 session (`deploy.sh --dry-run`, a fleet updater script) leaves the
@@ -318,6 +336,42 @@ viewer signs its calls to the bridge cannot leave secret forms and one-time
 links failing until the machine reboots. `MATRON_CODE_UPDATE_RESTART=0` in
 the viewer's environment turns it off.
 
+### When the bridge runs low on memory
+
+A bridge whose heap grows to Node's limit does not crash cleanly: V8 spends
+its time on garbage collection and the bridge stops logging and answering,
+sometimes for an hour, before it aborts. Two checks keep that short:
+
+- **Heap guard.** Every 30 s the bridge reads how much of its heap limit is
+  in use. Over 75% for five minutes, it restarts at the first moment no
+  session holds work (the same test as a restart onto new code). Over 90%
+  for a minute, it restarts at once; interrupted chats may get a "Carry
+  on" card. Either way it exits with 75 for the supervisor to relaunch it.
+- **Stall watchdog.** A worker thread kills the bridge with SIGKILL when the
+  main thread has run no JavaScript for two minutes, and the supervisor
+  starts it again. A machine that slept does not trip it. Before the kill it
+  logs a `[stall-watchdog]` line naming the functions on the stuck main
+  thread's stack (names and file:line only), so the cause can be found.
+
+The bridge logs a `[heap]` line every hour, and whenever usage crosses
+another tenth of the limit. The line gives heap use, RSS and external memory,
+sessions, the size of the sessions file, the Codex thread-list cache and the
+journal send queue. To see what fills the heap, send the bridge `SIGUSR2`
+(`kill -USR2 <pid>`, not on Windows). It writes a heap snapshot into
+`~/.matron-bridge-heap/` (mode 0700, the newest two kept) and logs the path.
+It refuses when the heap is already over 60% of its limit, because the
+snapshot needs about as much memory again. A snapshot holds everything in
+memory, tokens and conversation text included, so keep it on the box and
+summarise it there:
+
+```
+node --max-old-space-size=4096 scripts/heap-snapshot-summary.mjs ~/.matron-bridge-heap/<file>.heapsnapshot
+```
+
+The summary lists total size and count by kind of object (constructor and
+function names, never contents). Compare two snapshots taken hours apart to
+see what grew.
+
 ### Asking for a bridge restart
 
 A bridge restart can also be requested without any code change, for example
@@ -349,7 +403,7 @@ that POST instead of restarting at once.
 | `DEFAULT_WORKDIR` | Default working directory for coding-agent sessions; `~` expands to the service user's home directory | `process.cwd()` if unset |
 | `MATRON_DEFAULT_AGENT` | Default coding agent (`claude` or `codex`) for new sessions; override per command with `--claude` / `--codex`. The box's own default set in the apps (Settings ▸ Devices, journal `PUT /devices/:id/defaults`, or the `box_defaults_set` tool) takes precedence | `claude` |
 | `MATRON_DEFAULT_MODEL` | Claude model for fresh starts when none is picked (New Chat picker, `/start` without `--model`); an alias such as `fable`, `opus`, `sonnet` or a full `claude-*` name. The `default` alias resolves to this too. Resumed rooms keep their own model. The box's own default model (Settings ▸ Devices, when Claude is its default agent) and then the user's own default model (Settings in the apps, journal `GET /defaults`) take precedence when this box can run them. Claude only; the effective default is reported to the picker as `default_model`. | `fable` |
-| `MATRON_DEFAULT_EFFORT` | Claude reasoning effort for fresh starts when none is picked (New Chat, `agent_session_start` without `effort`), passed as `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. Empty means Claude Code's own default; an unknown level is ignored with a warning. Resumed rooms keep the level they last ran at. The user's own default effort (Settings in the apps) takes precedence. Claude only; the effective default is reported to the picker as `default_effort` alongside `effort_options`. After a person changes a chat's model or effort, the bridge asks "Use … for new chats too?" (No / Yes; no answer means No) and Yes saves it as their default. | _(empty)_ |
+| `MATRON_DEFAULT_EFFORT` | Claude reasoning effort for fresh starts when none is picked (New Chat, `agent_session_start` without `effort`), passed as `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. Empty means Claude Code's own default, except that an Opus-family session (`opus`, `opus[1m]`, any `claude-opus-*`; not `opusplan`) with no level chosen anywhere runs at `xhigh`, fresh or resumed, since Claude Code starts Opus 5.6 at medium; an unknown level is ignored with a warning. Resumed rooms keep the level they last ran at. The user's own default effort (Settings in the apps) takes precedence. Claude only; the effective default is reported to the picker as `default_effort` alongside `effort_options`. After a person changes a chat's model or effort, the bridge asks "Use … for new chats too?" (No / Yes; no answer means No) and Yes saves it as their default. | _(empty)_ |
 | `MATRON_CODEX_DEFAULT_MODEL` | Codex model for fresh Codex starts when none is picked and the box's own default (Settings ▸ Boxes) sets none: a Codex model id such as `gpt-6-astra`. `default` is ignored (the ChatGPT account refuses it). Empty leaves it to Codex's own config. | _(empty)_ |
 | `MATRON_CODEX_DEFAULT_EFFORT` | Codex reasoning effort for fresh Codex starts when none is picked and the box's own default sets none: `minimal`, `low`, `medium`, `high` or `xhigh`. Empty or unknown means `xhigh`. | `xhigh` |
 | `SESSION_IDLE_TIMEOUT_MS` | Idle time after which a session is silently reaped (next user message auto-resumes it). Set to `0` to disable, or `86400000` to restore the previous 24h default. | `3600000` (1 hour) |
@@ -363,6 +417,12 @@ that POST instead of restarting at once.
 | `MATRON_CODE_UPDATE_WARN_EVERY_MS` | How often the bridge logs that it is still waiting for a running turn before it can restart onto new code | `1800000` (30 minutes) |
 | `MATRON_CODE_UPDATE_FORCE_AFTER_MS` | Opt-in: after this long waiting for a running turn, restart anyway (the turn is cut off and carries on by itself, see the next row). `0` never forces. | `0` (never) |
 | `MATRON_CODE_UPDATE_AUTO_CARRY_ON` | After a forced self-restart (`MATRON_CODE_UPDATE_FORCE_AFTER_MS`) that cut turns off, resume those chats automatically with an `[auto-continue after bridge update]` turn instead of publishing a "Carry on" card. `0`/`false`/`off` keeps the card. | on |
+| `MATRON_HEAP_GUARD` | `0`/`false`/`off` turns off the restart near the heap limit (see "When the bridge runs low on memory"). | on |
+| `MATRON_HEAP_RESTART_PCT` | Share of the V8 heap limit (1-99) that, held for five minutes, restarts the bridge once no session holds work | `75` |
+| `MATRON_HEAP_FORCE_PCT` | Share of the heap limit (1-99) that, held for a minute, restarts the bridge at once; never below `MATRON_HEAP_RESTART_PCT` | `90` |
+| `MATRON_STALL_EXIT_MS` | How long the main thread may run no JavaScript before the stall watchdog kills the bridge for its supervisor to restart. `0` turns it off; less than `60000` counts as `60000`. | `120000` (2 minutes) |
+| `MATRON_DISPLAY_MODE_NOTICES` | Opt-in. `1` or `true`: the journal's per-person `display_mode` setting picks which bridge notice kinds are published as silent events (shown in the chat, no push, never counted unread): `quiet` silences `routine`, `queue`, `room`, `invite`, `control` and `spawn` (never `unseen`: the nudge about important things left unseen still interrupts); `standard` silences `routine` and `queue`; `developer` silences none. The mode is read from `hello_ok` on every connect and follows live settings changes; a missing or unknown `display_mode` in `hello_ok` means `quiet`, and a live settings change without one keeps the current mode. Unset or anything else: the mode is ignored and the bridge behaves as before. Failures always stay loud under the mode: a control notice that reports an error and a spawn outcome other than `started` are never silenced by it. `MATRON_SILENT_NOTICE_KINDS` overrides the mode (and may silence those too). Only the bridge's tagged notices are affected, never an agent's replies and never an approval card. | off |
+| `MATRON_SILENT_NOTICE_KINDS` | Which bridge notice kinds are published as silent events: a comma list of kinds (`consent`, `unseen`, `routine`, `alert`, `control`, `room`, `invite`, `spawn`, `reminder`, `handoff`, `queue`, `restart`, `slow_tool`), `all`, or `none` (nothing silent). `all` leaves out `unseen` and `alert`, which exist to interrupt; list them by name to quiet them too. An unknown name is logged and ignored. Names are trimmed and case-insensitive. When set (not blank), it decides, and overrides the display mode of `MATRON_DISPLAY_MODE_NOTICES`. Agent replies are never quieted. | none |
 | `BASH_DEFAULT_TIMEOUT_MS` | Default timeout for a bridge-spawned Claude session's Bash tool call when the model sets none. Raises Claude Code's 120000 (2 min) built-in so long Codex reviews / test suites aren't SIGTERM'd mid-run. Positive integer ms; out-of-range (>`3600000` = 1h) is clamped, malformed is ignored. Applies at session spawn — restart to take effect. | `1200000` (20 min) |
 | `BASH_MAX_TIMEOUT_MS` | Ceiling for an explicit per-call Bash timeout in a bridge-spawned Claude session. Same parsing/clamping/restart semantics as `BASH_DEFAULT_TIMEOUT_MS`; raised to the resolved default if set lower. | `1800000` (30 min) |
 | `USAGE_FETCH_TIMEOUT_MS` | How long the `claude -p /usage` one-shot behind the account meters (status frame, `/limits`) may run before it is killed. It scans the box's local session transcripts, so it slows on boxes with many sessions. Whole milliseconds, at least `1000`; anything else uses the default. | `180000` (3 minutes) |
@@ -390,9 +450,12 @@ that POST instead of restarting at once.
 | `BRIDGE_COORDINATOR_MD_PATH` | Markdown appended to the Coordinator session's instructions | `BRIDGE_COORDINATOR.md` |
 | `BRIDGE_COORDINATOR_DIR` | Directory of the Coordinator's procedures and routines | `coordinator/` |
 | `BRIDGE_COORDINATOR_OVERLAY_DIR` | Optional second directory with `procedures/` and `routines/`, outside the checkout. A file there replaces the built-in file of the same name; any other `.md` file is added. Use it to keep a few procedures of your own and still get updates to the rest | unset |
-| `SECRET_RATE_LIMIT` | Viewer requests per minute for secret-request forms | `30` |
+| `SECRET_RATE_LIMIT` | Failed token checks per minute on secret-request form submissions (a request with a valid token is never counted or refused) | `30` |
+| `MATRON_SENSITIVE_FACE_ID` | `1`: when the account has an approval key, `share_sensitive_data` files a View card that opens only in the Matron app with Face ID / Touch ID, checked on this box (pinned keys, else the account's live keys from the journal). Turn on once the apps can open the card. When the account has no key the secret still goes out as a plain link, and the bridge files one notice labelled `approval-key-setup` (at most once a week per account on this box), on which the apps show a Set Up Approval Key button | off |
+| `SECRET_READ_RATE_LIMIT` | Failed token checks per minute on opening a secret request (the form, or the apps' JSON) | `60` |
 | `MATRON_REDACT_OVERSIZE_POLICY` | What the Codex output redactor does with text too large to scan: `truncate`, `drop` or `skip` | `truncate` |
 | `LIMITS_REFRESH_MS` | Shortest gap between two refreshes of the account usage meters | `300000` (5 minutes) |
+| `SHUTDOWN_LIMITS_WAIT_MS` | How long a stopping bridge waits for a fresh usage reading before its last report, when the cached one is older than `LIMITS_REFRESH_MS`; a read still running then is killed. `0` sends the cached reading. Not used on a restart (a self-restart onto new code, or `restart.ps1` on Windows). At most `8000`, inside the service managers' stop timeouts. | `8000` |
 | `HOST_VITALS_SAMPLE_MS` | How often the box's CPU, memory and disk are sampled (at least 5 s) | `10000` |
 | `HOST_VITALS_DELTA_PCT` | Change, in percentage points, that sends a new host-vitals report straight away | `8` |
 | `HOST_VITALS_HEARTBEAT_MS` | Longest gap between two host-vitals reports (at least 5 s) | `45000` |
@@ -403,7 +466,9 @@ that POST instead of restarting at once.
 | `MATRON_INTERACTIVE_MODE` | Set to `1` to spawn Claude Code as a real PTY (instead of `--print` stream mode) so interactive flows like `/login` work | `0` |
 | `MATRON_DUMP_PTY` | When `MATRON_INTERACTIVE_MODE=1`, set to `1` to dump raw PTY bytes for each session to a private per-session temp dir, e.g. `/tmp/iv-pty-XXXXXX/<roomId>.log` (exact path is printed to the bridge log at session start), for debugging stuck-prompt issues | `0` |
 | `MATRON_CLAUDE_QUEUE_IN_MATRON` | Messages typed during a running print-mode Claude turn wait in Matron's queue. Set to `0` (or `false`/`off`) to write plain messages straight into the running turn instead (see Mid-turn steering) | `1` (queue in Matron) |
+| `MATRON_CLAUDE_QUEUE_ITEM_REPLIES` | Replies and one-tap answers on tracker items go straight into a running print-mode Claude turn. Set to `1` (or `true`/`on`) to queue them in Matron like typed messages. Independent of `MATRON_CLAUDE_QUEUE_IN_MATRON` | `0` (into the running turn) |
 | `HMAC_SECRET` | Shared secret for signed file viewer URLs | — |
+| `MATRON_CHILD_ENV_PASS` | Comma-separated names of `.env` keys to pass on to agent sessions and other child processes anyway. Children get the environment the bridge was started in (your login or service environment) as before, but a key set in the bridge's `.env` reaches them only if it is on the bridge's allowlist: system variables (`PATH`, `HOME`, `LANG`, `LC_*`, proxies, CA bundles, ...), the agents' own settings (`ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*`, `OPENAI_*`, `MCP_*`, `ENABLE_*`, `DISABLE_*`, `BASH_*`, `AWS_*`, `GH_*`, `GITHUB_TOKEN`, ...) and the few bridge settings the bridge's own MCP servers and hooks read. The bridge's secrets (`HMAC_SECRET`, `MATRON_WAKE_TOKEN`, the journal token, the summariser key) are never passed, whatever this says | _(empty)_ |
 | `VIEWER_BASE_URL` | Public URL for file viewer | — |
 | `LINK_EXPIRY_MS` | Signed URL expiry in ms | `900000` (15 min) |
 | `MATRON_APPROVAL_KEYS_FILE` | Path of the pinned approval keys file. Set, the box verifies the user's signed approval itself before it starts a session, joins a chat or takes a file (see "Approval keys"). The file must not be owned by the bridge's user, writable by group or others, or a symlink | _(unset: off)_ |
@@ -429,14 +494,15 @@ that POST instead of restarting at once.
 | `BRIDGE_TOOL_FILTER` | Coordinator-only `ask-user` MCP tools are hidden from every session that is known not to be the Coordinator (Claude print and interactive, and Codex app-server sessions), which keeps each session's tool definitions about a quarter smaller. Set to `0` to give every session every tool. A session whose role is not known yet keeps the full list. | on |
 | `BRIDGE_TOOL_ROLE` | Set per session by the bridge unless filtering is off: `worker`, `coordinator`, or `full`. Only `worker` hides tools; unset or unknown values keep every tool. | unset |
 | `MATRON_CONVO_ID` | Set per session by the bridge: the session's journal conversation id, the same id the journal and `agent_sessions` use (not the bridge-internal room key in `BRIDGE_ROOM_ID`). Commands the agent runs inherit it, so a tool can mark results that belong to the current conversation. The agent can change it on a box where its commands run unrestricted, so use it to sort or label, never to allow or refuse. A tool that runs its commands through `sudo` must list it in `env_keep`, since `sudo` resets the environment. Any value in the bridge's own environment is ignored | set per session |
-| `DOWNLOAD_RATE_LIMIT` | Viewer requests per minute for file downloads and sensitive-link shell pages | `30` |
-| `PAGE_RATE_LIMIT` | Viewer requests per minute for rendered HTML pages (`/page`) | `60` |
+| `DOWNLOAD_RATE_LIMIT` | Failed token checks per minute on file views, file downloads and sensitive-link shell pages (`/view` has a counter of its own) | `30` |
+| `FILE_READ_RATE_LIMIT` | Requests per minute with a valid token on each file-reading route (`/view`, `/download`, `/page`), counted apart from failed checks | `300` |
+| `PAGE_RATE_LIMIT` | Failed token checks per minute on rendered HTML pages (`/page`) | `60` |
 | `VIEWER_PAGE_BASE_URL` | Optional separate public URL (pointed at the same viewer) for `share_html_page` links | `VIEWER_BASE_URL` |
 | `MATRON_SHORT_LINKS` | Set to `off` to hand out long signed links instead of short `/l/<code>` ones (see "Short links") | on |
 | `MATRON_SHORT_LINKS_FILE` | The short-link store, written by the bridge and read by the viewer | `~/.matron-bridge-short-links.json` |
-| `SHORT_LINK_RATE_LIMIT` | Viewer requests per minute for `/l/<code>` lookups, before the route's own limit | `120` |
-| `MATRON_VIEWER_TRUST_PROXY` | Express `trust proxy` for the viewer, so its rate limits count per visitor instead of one shared budget behind a proxy. `loopback` for a tunnel daemon or reverse proxy on the same host (e.g. cloudflared); also a hop count or a comma-separated list of addresses/subnets. `true`/`on` are refused (they would trust a client-written X-Forwarded-For). Leave unset when nothing sits in front of the viewer: X-Forwarded-For is then ignored and cannot be forged | off |
-| `REVEAL_RATE_LIMIT` | Viewer requests per minute for `POST /sensitive/reveal`, counted separately so shell loads cannot exhaust it | `30` |
+| `SHORT_LINK_RATE_LIMIT` | Failed `/l/<code>` lookups per minute (a code that resolves is never counted), before the route's own limit | `120` |
+| `MATRON_VIEWER_TRUST_PROXY` | Express `trust proxy` for the viewer, so its rate limits count per visitor instead of one shared budget behind a proxy. `loopback` for a tunnel daemon or reverse proxy on the same host (e.g. cloudflared); also a hop count or a comma-separated list of addresses/subnets. `true`/`on` are refused (they would trust a client-written X-Forwarded-For). `off` turns it off. Unset, it is `loopback` when `VIEWER_BASE_URL` or `VIEWER_PAGE_BASE_URL` is a public `https` URL (something on this host publishes the viewer) and off otherwise, so X-Forwarded-For is ignored and cannot be forged | `loopback` with a public `https` base URL, else off |
+| `REVEAL_RATE_LIMIT` | Failed token checks per minute on `POST /sensitive/reveal` | `30` |
 | `WHISPER_MODEL_PATH` | whisper.cpp model for the optional local voice-note fallback. Used only when this file, and the `whisper-cli` built beside it, exist; the journal transcribes first, and the bridge never installs whisper itself | `~/.local/share/whisper-cpp/models/ggml-small.bin` |
 | `WHISPER_LANGUAGE` | Language for the local whisper fallback | `en` |
 | `WHISPER_PROMPT` | Vocabulary hint for the local whisper fallback, passed to whisper-cli as `--prompt`: names and terms it should spell right (box names, `sudo`, `PR`). Set it to your own list, or to the empty string to send no prompt | _(built-in Matron vocabulary)_ |
@@ -447,7 +513,20 @@ that POST instead of restarting at once.
 | `GEMINI_API_KEY` | Optional local fallback: Gemini summariser key (`gemini-3-flash-preview` by default) | — |
 | `SUMMARY_MODEL` | Model override for the OpenAI and Gemini summarisers | — |
 
+A wake text may contain `{{ids}}`. Such a target requires a single `ids` query
+parameter on its POST to `/wake-references` or `/wake-references/<name>`,
+for example `/wake-references/tasks?ids=12,34`. Older bridges do not recognise this path
+and refuse it instead of acknowledging an unsubstituted template. It accepts one to
+100 positive decimal references (at most 15 digits each), substitutes them
+into the configured text, and refuses all other values. No caller-supplied
+prose or destination is accepted. Targets without the placeholder refuse
+references. Different reference lists are delivered separately even while a
+session is busy; identical lists retain the usual coalescing.
+
+
 Voice notes are transcribed by the journal: at upload when it has a cloud speech-to-text key (`MATRON_STT_AZURE_KEY`), falling back to its own whisper when the cloud call fails; tracker-item voice notes also use the journal's whisper when it has no key (see the journal's protocol doc). For a voice note sent in chat the bridge asks `GET /media/:id/transcript`; when the journal has no words for it (its job failed, or never ran) the bridge asks it to try again with `POST /media/:id/transcript` and waits for the answer. A voice note on a tracker item follows the same order, and the words are written back to the item's comment. Only when the journal still has no words does the bridge run its own whisper, and only where it is installed (see `WHISPER_MODEL_PATH`); otherwise a chat voice note is not delivered (any text typed with it still is) and the user is told why, and a tracker item's turn goes out with `(transcription failed)` in place of the words (`(no transcript)` when the journal heard none). Videos sent in chat arrive as key frames, which needs ffmpeg and ffprobe on this machine, narrated from the journal's timestamped transcript of their audio, or by the local whisper fallback where installed.
+
+For an audio file picked from disk, clients send `as_file: true` in the chat media frame's payload, alongside `blob_ref`, `content_type` and `name`. The bridge skips voice-note transcription and saves and delivers the audio as an ordinary file attachment, including in a multi-attachment send (`batch_id`, `batch_index`, `batch_total`). Only boolean `true` opts out; absent or false flags retain the existing voice-note behavior, regardless of the filename or whether transcription finds words.
 
 ## Memory & MCP tuning
 
@@ -467,9 +546,83 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   per-machine; e.g. `circleci`). Enable per session with `!start --<name>`
   (e.g. `!start --browser --circleci`). Sessions run with `--strict-mcp-config`,
   so servers from your personal `~/.claude.json` do NOT leak in.
+- **Secrets for extras** — a stdio extra can name a secret instead of holding
+  a literal: `"env": {"CIRCLECI_TOKEN": {"secret": "circleci-token"}}` (names
+  are lower-case words joined by dashes). The value is entered through the
+  secure form: the agent calls `request_secret` with `store_as` set to the
+  name, and the bridge keeps the submission in a 0600 file under
+  `~/.secrets/mcp-extras/` instead of handing it to the agent. The server is
+  started through `bin/mcp-secret-exec.js`, which reads the file at server
+  start and puts the value in that server's environment only, so it is kept
+  out of chat, config, argv and the agent's environment. It is not protected
+  from a same-user agent's file tools: agents run as the same user as the
+  bridge and could read the file or the server's process environment. Real
+  isolation needs a separate system user or a proxy, which is a follow-up. A
+  session
+  that starts with an extra whose secret is not stored yet leaves that extra
+  out and says so in chat; start a new session once the secret is saved. Secret
+  refs are supported only for stdio servers inside `mcpExtras`: a ref on an
+  HTTP server (`bearerToken`) or in `mcpServers` drops that server, with a
+  warning at boot.
+- **Extra metadata** — an extra may carry an optional `_meta` entry (not a
+  server): `{"description": "...", "ram": <rough MB per session>, "needsSecret":
+  true|false}`, validated at boot and exposed by `mcpExtrasCatalogue()` in
+  `lib/mcp-config.js` for a client that lists extras.
 - **Per-machine default** — `MCP_DEFAULT_EXTRAS=circleci` turns an extra on for
   every session on this machine. Explicit `--flags` stack on top (no per-session
   opt-out; change the env and restart to go lean).
+- **claude.ai connectors** (Claude sessions only; opt-in, allow-list) — the
+  connectors on your claude.ai login (Notion, Gmail, ...) are blocked by
+  `--strict-mcp-config`. List the connector tools you want in `mcp-config.json`
+  or `mcp-config.local.json`:
+
+  ```json
+  "connectors": { "Claude Docs": { "allow": ["guide", "read"] } }
+  ```
+
+  `mcp-config.local.example.json` carries this block under the inert name
+  `_connectors_example`; rename it to `connectors` to turn the feature on.
+  A connector listed in `mcp-config.local.json` replaces the committed
+  `mcp-config.json` entry for that connector, whichever spelling either uses; the
+  local file can widen the list as well as narrow it, since it is the operator's
+  own. Entries for one connector within the same file are combined.
+
+  Names are as claude.ai shows them; tools are bare names, no `mcp__` prefix,
+  no wildcards. Find a connector's real tool names in the `tools` array of a
+  session's stream-json `init` event (they appear as
+  `mcp__claude_ai_<Name>__<tool>`); a name that matches nothing allows nothing. A connector, or a tool the provider adds later, that is not
+  listed stays off. Then `!start --connectors` turns it on for a session, or
+  `BRIDGE_CLAUDEAI_CONNECTORS=1` for every session on this machine (the flag
+  exists only while at least one tool is listed). Such a session drops
+  `--strict-mcp-config`, forces `ENABLE_TOOL_SEARCH=true` (connector tool
+  definitions are otherwise sent with every request), keeps `ask-user` and
+  `show-file` fully loaded, and blocks every MCP call that is not a bridge
+  server or a listed connector tool, in bypass mode too. The box needs a
+  claude.ai subscription login with the connectors permission and Claude Code
+  2.1.295 or newer (older releases ignore the hook's `onFailure`; on an older or
+  unreadable version the opt-in is refused and the session stays strict). Codex sessions
+  are not affected. The three built-in MCP resource tools (`ListMcpResourcesTool`,
+  `ReadMcpResourceTool`, `ReadMcpResourceDirTool`) are disallowed in these
+  sessions, and `connectors` is reserved as a name (an `mcpExtras` group of
+  that name is ignored with a warning). If Claude Code's managed settings
+  stop the bridge's inline hooks (`disableAllHooks`, `allowManagedHooksOnly`),
+  the opt-in is refused: the session stays strict, says why in chat once it has
+  started, and does not list `connectors` among its extras.
+
+  What the gate guarantees: a Claude Code hook denies every `mcp__` call that
+  is not a bridge server's tool or a listed connector tool. The hook entry
+  carries `onFailure: "block"`, so a call is also denied when the hook times
+  out (10 s limit), is killed, cannot load or read its policy, or is missing
+  (without that field Claude Code lets a call through on a timeout or on any
+  exit code other than 2). What it does not cover: managed policy that only a
+  macOS configuration profile or the Windows registry carries is not read (the
+  bridge looks at the managed settings files only), so such a policy that turns
+  inline hooks off is not noticed and connectors would run without the gate; unlisted tools stay visible
+  to the model by name and are refused when called; `deniedMcpServers` only
+  covers servers found in `~/.claude.json` and `.mcp.json`, so the hook is the
+  real fence; and a local server named `claude_ai_<Name>` that appears after
+  spawn would share that connector's allow list. Details:
+  `lib/claudeai-connectors.js`.
 - **Plugin MCP servers** (context7, serena, …) — disabled by default via an
   empty `CLAUDE_CODE_PLUGIN_CACHE_DIR`. Set `BRIDGE_PLUGIN_CACHE_DIR` to
   `~/.claude/plugins` (all plugins) or a curated dir to re-enable. Your
@@ -514,7 +667,7 @@ Any other message is forwarded directly to the selected agent. Claude Code slash
 
 ### Permissions
 
-Print-mode Claude sessions run with `--dangerously-skip-permissions` by default. Opting a session in with `--auto` switches it to Claude Code's `auto` permission mode: routine work is auto-approved, dangerous actions are blocked, and the remaining prompts appear in Matron as Allow once / Always allow this tool (session) / Deny cards (an unanswered card denies itself after 5 minutes). `--bypass` returns a session to the default. Both flags persist across restarts until changed again, and `MATRON_PERMISSION_MODE=auto` flips the box-wide default for Claude print sessions. Interactive Claude sessions run bypassed. Codex defaults to YOLO (no sandbox or approvals); an explicit sandbox setting enables native on-request approval cards. These Claude flags do not change Codex settings. `MATRON_CODEX_TRANSPORT=exec` selects the legacy Codex backend, where approvals cannot be answered. See [Codex setup and security](docs/codex.md). Note: Haiku-class models don't support auto mode and fall back to Claude Code's `default` mode, which prompts more often; the bridge warns about this at spawn time. Also note: Claude Code refuses `--dangerously-skip-permissions` when it runs as root (it exits with "cannot be used with root/sudo privileges"). If the bridge runs as root, every Claude session falls back to auto mode and the bridge warns at boot and at each spawn. Run the bridge as an unprivileged user; if it genuinely must run as root inside a container, set `IS_SANDBOX=1` in its environment to restore bypass.
+Print-mode Claude sessions run with `--dangerously-skip-permissions` by default. Opting a session in with `--auto` switches it to Claude Code's `auto` permission mode: routine work is auto-approved, dangerous actions are blocked, and the remaining prompts appear in Matron as Allow once / Always allow this tool (session) / Deny cards (an unanswered card denies itself after 5 minutes). `--bypass` returns a session to the default. Both flags persist across restarts until changed again, and `MATRON_PERMISSION_MODE=auto` flips the box-wide default for Claude print sessions. A saved choice can only lower a session's permissions: on a box whose default is `auto`, a session saved with `--bypass` resumes in auto mode after a bridge restart or `/resume` (the room is told), and `/restart --bypass` turns bypass on again. Interactive Claude sessions run bypassed. Codex defaults to YOLO (no sandbox or approvals); an explicit sandbox setting enables native on-request approval cards. These Claude flags do not change Codex settings. `MATRON_CODEX_TRANSPORT=exec` selects the legacy Codex backend, where approvals cannot be answered. See [Codex setup and security](docs/codex.md). Note: Haiku-class models don't support auto mode and fall back to Claude Code's `default` mode, which prompts more often; the bridge warns about this at spawn time. Also note: Claude Code refuses `--dangerously-skip-permissions` when it runs as root (it exits with "cannot be used with root/sudo privileges"). If the bridge runs as root, every Claude session falls back to auto mode and the bridge warns at boot and at each spawn. A policy set only through a macOS configuration profile or the Windows registry isn't detected. Run the bridge as an unprivileged user; if it genuinely must run as root inside a container, set `IS_SANDBOX=1` in its environment to restore bypass. Likewise, when Claude Code's file-based managed settings (`managed-settings.json` or a drop-in beside it) set `permissions.disableBypassPermissionsMode` to `"disable"`, the bridge doesn't spawn a bypass session (Claude would refuse every command that needs approval, with no card to approve it): each such session falls back to auto mode with permission cards, and the bridge warns at boot and at each spawn.
 
 ## Matron journal transport
 
@@ -541,6 +694,19 @@ Get the agent token by pairing with the Matron app (`npm run pair`, or the first
 The journal also exposes an HTTP **search API** (`GET /search?q=` on the https base derived from `JOURNAL_WS_URL`, authenticated with the same agent token) that full-text searches every one of the user's conversations across all their devices, plus an `around_seq` context mode on `GET /convo/:id/messages` for reading prose around a hit. Bridge sessions are told how to use it in `BRIDGE_CLAUDE.md` / `BRIDGE_CODEX.md`; the full spec lives in matron-journal's [`docs/protocol.md`](https://github.com/Matronhq/matron-journal/blob/master/docs/protocol.md) ("Journal search").
 
 The `item_*` MCP tools and the `/items` HTTP routes they wrap (the task & decision tracker, described for sessions in `BRIDGE_CLAUDE.md` / `BRIDGE_CODEX.md`) need a matron-journal with the items routes. Against an older journal, the tools answer `journal unreachable` or the routes answer `HTTP 404`.
+
+### System notice tags
+
+Bridge notices can include `payload.notice` with a `kind`, an `icon`, and a one-line `summary`. Clients can use the optional fields below to render notice state directly.
+
+| Field | When present |
+|---|---|
+| `reminder_ids`, `reminder_event`, `reminder_repeats` | `reminder` notices identify the reminders and report `sending`, `cancelled`, or `failed`. `reminder_repeats: true` means the reminder recurs. |
+| `queue_event`, `queue_count` | `queue` notices report `queued`, `sending`, or `delivered` and give the number of messages as a positive safe integer. |
+| `resume_event` | `resume` notices report `resuming` or `resumed` (`failed` is reserved). |
+| `failed` | A tagged notice that reports a failure (a crash burst, a failed reminder, a spawn or control failure, the Codex active-writer error) carries `failed: true`. Other notices omit it. |
+
+Failure lines that have no tag (a session that ended or crashed, a message or queued batch not delivered, a resume that failed) stay untagged, so every client keeps drawing them as full-width warnings. Wake announcements keep their previous notification behavior. The automatic carry-on notice still follows the `control` silencing rules.
 
 ## Agent-to-agent chat
 
@@ -591,13 +757,14 @@ The journal lets a user enrol *approval keys*: key pairs held in a phone's or a 
 
 `MATRON_STEP_UP_ALL=1` marks every question this box files, and every comment with buttons, as step-up.
 
-A tap the journal accepted with a signature reaches the agent as `tapped "Approve" (signed with the user's device key 7734f909)`, and `item_get` shows the same on that comment.
+A tap the journal accepted with a signature reaches the agent as `tapped "Approve" (signed with the user's device key 7734f909)`, and `item_get` shows the same on that comment. A tap confirmed with a browser passkey, which a box is not given the signature of, reads `(confirmed with the user's browser passkey; checked by the journal, not on this box)`: the journal checked it, and says so only to a box that has no pinned keys and is not locked.
 
 ### The approval gate
 
 Set `MATRON_APPROVAL_KEYS_FILE` to a file of pinned keys and the bridge stops taking the journal's word for the user's approval. It then refuses, with `approval_required`:
 
 - a session start, whether an approved spawn from another agent or a client's own New Chat, unless it carries a statement signed by a pinned key over this box's name, the working directory and the hash of the task;
+  the start's other choices (agent, model, effort, browser tools, the chat room to report to and the mission) count as signed only when the statement also carries `params_sha256`, the SHA-256 of a JSON object of exactly those of `agent`, `browser`, `effort`, `mission_num`, `model` and `room_id` the start names, keys sorted. Without it, a start naming a chat room or an agent other than the box's default is refused (`unsigned_params`), and a named model, effort, browser tools or mission is dropped with a log line, so the box's defaults apply;
 - an inbound chat invite or join request, unless it carries one over the room, the device and the hash of the justification;
 - a file transfer, unless it carries one over the transfer's id, size and SHA-256 (the downloaded bytes must then match that hash before the file is released);
 - another person's talk request, always;
@@ -615,6 +782,24 @@ The keys file:
 - It must be owned by root (or any user other than the one the bridge runs as), must not be writable by its group or by everyone, and must not be a symlink. Agents run as the bridge's user, and a file that user could write would let an agent pin a key of its own. The bridge refuses to start when the rule is broken, and it re-checks the rule and re-reads the file on every approval, so a change takes effect without a restart and a loosened file is refused at once.
 - To produce it: on a signed-in machine, `GET /approval-keys` on the journal lists the account's keys with their `key_id` and `public_key`, and its `journal` field is the host a statement names. Copy the entries for the devices you trust, and compare each `key_id` with the fingerprint that device itself shows (compare the whole id where the device shows it; the short fingerprint is its first 8 characters). An entry whose `public_key` does not hash to its `key_id` is ignored. Never let a box fetch its keys from the journal by itself.
 - Install it with your configuration management, for example `install -o root -g root -m 0644 approval-keys.json /etc/matron/approval-keys.json`.
+
+#### Browser passkeys
+
+A user can also confirm a step-up tap in a browser, with a passkey. A box with pinned keys checks such a tap only when you pin that passkey too, in an array of its own beside `keys`:
+
+```json
+{ "keys": [ { "key_id": "…", "public_key": "…", "name": "phone" } ],
+  "passkeys": [ { "key_id": "…", "public_key": "…", "name": "laptop browser",
+                  "rp_id": "chat.example", "origin": "https://chat.example",
+                  "allow": ["item_tap"], "allow_synced": false } ] }
+```
+
+- `rp_id` is the host of the web app the passkey was made on, and `origin` its web origin: scheme, host and a port only when it is not the default, with no path and no trailing slash (`https://chat.example`, not `https://chat.example/app` or `https://chat.example/`). Write them yourself; do not copy them from the journal. An entry without its key, its `rp_id` or an exact `origin` is ignored, as if the passkey were not pinned, and the bridge says so in its log when it starts.
+- `allow` must list `item_tap`. A passkey confirms taps on tracker items and nothing else: it never starts a session, joins a chat, takes a file, unlocks a locked box, clears a lockdown or shows a secret, whatever the file says.
+- `allow_synced` is false unless you set it to `true`: a passkey that is, or can be, backed up to a cloud account (iCloud Keychain, Google Password Manager) is then refused with `synced_not_allowed`.
+- Never put a passkey in `keys`. A bridge that predates passkeys reads only `keys` and would count every tap by that passkey as forged.
+
+A bridge whose file pins at least one passkey tells the journal so when it connects, and only then is it handed a passkey's signed tap; restart the bridge (or let it reconnect) after pinning the first one. A tap by a passkey you did not pin is `unknown_key`, which is never counted. An assertion no honest browser makes (a wrong origin, a missing user-verified flag, a wrong challenge) is `webauthn` and counts towards a lockdown like a bad signature. A verified tap reads `(signed with the user's browser passkey 7734f909, verified on this box)`.
 
 A statement names the journal by its public host. When the bridge dials the journal by another address, set `MATRON_APPROVAL_JOURNAL_HOST` to that public host.
 
@@ -692,9 +877,14 @@ CLAUDE.md and AGENTS.md are read by every Claude Code or Codex run in a reposito
 
 ### Mid-turn steering (Claude, print mode)
 
-Off by default: messages queue in Matron. With `MATRON_CLAUDE_QUEUE_IN_MATRON=0`, a plain message typed while a print-mode Claude turn is running goes straight into the running `claude` process instead of the busy queue, through the same `flushQueue` seam that Codex steering uses. The chat shows `↪ Sent into the running turn` in place of the queued card. Steering is not an interrupt: no tool call is cut off. Claude sees the message once the current tool call finishes, in the same turn, or, if the turn ends first, as its own turn right after it; the session stays busy through that follow-up turn so queued work does not jump ahead of it. The message's cause (the user's message, or the item reply) is merged into the running turn, as for a Codex steer. A steered message Claude never ran goes back on the queue when the session carries on (a failed write, a cancellation by an interrupt, or a crash that respawns the session).
+Two switches decide which messages steer:
 
-Anything that cannot steer is queued exactly as before: slash and `!` commands, reminders, timers and carry-on taps, media, room messages, a turn another person started, a session with an open question or plan, a pending interrupt, a parked restart or command, a turn the CLI has not opened yet, and any message arriving while something is already queued (order is preserved). `send` and `cancel` still apply to whatever is queued.
+- Messages typed in a conversation queue in Matron by default. With `MATRON_CLAUDE_QUEUE_IN_MATRON=0` they steer.
+- Replies and one-tap answers on tracker items steer by default. With `MATRON_CLAUDE_QUEUE_ITEM_REPLIES=1` they queue. People often answer an item away from its conversation, where there is no queued card to tap Send on, so the reply would otherwise wait for the whole turn.
+
+With steering on, a plain message (typed, or an item reply) that arrives while a print-mode Claude turn is running goes straight into the running `claude` process instead of the busy queue, through the same `flushQueue` seam that Codex steering uses. The chat shows `↪ Sent into the running turn` in place of the queued card. Steering is not an interrupt: no tool call is cut off. Claude sees the message once the current tool call finishes, in the same turn, or, if the turn ends first, as its own turn right after it; the session stays busy through that follow-up turn so queued work does not jump ahead of it. The message's cause (the user's message, or the item reply) is merged into the running turn, as for a Codex steer. A steered message Claude never ran goes back on the queue when the session carries on (a failed write, a cancellation by an interrupt, or a crash that respawns the session).
+
+Anything that cannot steer is queued exactly as before: slash and `!` commands, reminders, timers and carry-on taps, media, room messages, a turn another person started, a session with an open question or plan, a pending interrupt, a parked restart or command, a turn the CLI has not opened yet, and any message arriving while something is already queued (order is preserved). A message that queued only because the turn had not opened yet goes into the turn as soon as the CLI opens it, when everything queued could steer. `send` and `cancel` still apply to whatever is queued.
 
 ## Development
 
@@ -758,3 +948,14 @@ hits depend on the model's minimum prompt length. Provider failures log a
 fallback event without prompt or response content. Roll back by removing the
 key, or by setting `SUMMARY_PROVIDERS` to an order without `anthropic`, and
 restarting the bridge.
+
+### Box login health
+
+The bridge includes an optional `logins` block in `box_status`, with
+`claude` and `codex` entries when a reading is available. Each entry has
+a `state` (`ok`, `expired`, or `logged_out`) and `checked_at` (epoch
+milliseconds). Broken logins also include `since`, which remains unchanged
+until the login works again. Claude may include `expires_at` (epoch
+milliseconds). Transient connection failures do not change the last confirmed
+state; unavailable Codex installations and non-subscription Codex logins are
+omitted. The report contains no credential values.

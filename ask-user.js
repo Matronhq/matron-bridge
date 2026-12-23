@@ -9,7 +9,7 @@ import { SECRET_CONTEXT_MAX_LENGTH } from './lib/secret-context.js';
 import { resolvePermissionTimeoutMs, classifyPermissionPostResponse, permissionInputRefusal } from './lib/permission-prompt.js';
 import { formatBox } from './lib/agent-boxes-format.js';
 import { formatUsageHistory } from './lib/usage-history-tool.js';
-import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote } from './lib/items-format.js';
+import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote, withRecommendationNote } from './lib/items-format.js';
 import { formatStartAck, formatCreateAck, formatMilestoneAck, formatMissionDetail, missionLine, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck } from './lib/missions-format.js';
 import { formatSearchAll } from './lib/search-format.js';
 import { missionIdemKey, itemIdemKey } from './lib/missions-idem.js';
@@ -76,14 +76,16 @@ server.tool(
   {
     label: z.string().describe('A short label describing what secret is needed, e.g. "AWS access key" or "database password"'),
     context: z.string().trim().min(1).max(SECRET_CONTEXT_MAX_LENGTH).describe('Required non-secret explanation: identify and link the related task, explain why this credential is needed, and give the exact permissions and resource scope (or say when scope is not applicable). Displayed with the request and on the secure form. Use plain text; URLs are shown literally. The bridge adds the originating conversation automatically and labels your explanation as unverified. Never include a secret value.'),
+    store_as: z.string().optional().describe('Only for a secret an MCP extra needs (the session notice names it, e.g. "circleci-token"): keep the value in the bridge for that extra instead of returning it to you. The session needs a restart after it is saved.'),
     multiline: z.boolean().optional().describe('Render a multi-line box instead of a masked one-line field. Use for PEM keys, certificates and JSON service-account files, whose newlines a one-line field would destroy.'),
+    link_file: z.boolean().optional().describe('Only when a tool, not the user, will fill the form (such as a script that delivers a credential into it): also write the form\'s link to a private file and return its path. Pass the path to that tool; never print the file or paste the link anywhere. The file is removed when the request ends.'),
   },
-  async ({ label, context, multiline }) => {
+  async ({ label, context, multiline, store_as, link_file }) => {
     try {
       const postRes = await bridgeFetch(`${BRIDGE_API}/secret`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, context, roomId: ROOM_ID, multiline: multiline === true }),
+        body: JSON.stringify({ label, context, roomId: ROOM_ID, multiline: multiline === true, ...(store_as !== undefined ? { storeAs: store_as } : {}), ...(link_file === true ? { linkFile: true } : {}) }),
       });
 
       if (!postRes.ok) {
@@ -98,13 +100,14 @@ server.tool(
       // No polling: the bridge holds the request for 24 h and delivers the
       // answer as a turn. The request id is the fallback identifier when the
       // tracker item could not be filed (no journal on this box).
-      const { secretId, itemNum, itemError } = await postRes.json();
+      const { secretId, itemNum, itemError, linkFile } = await postRes.json();
       const ref = Number.isInteger(itemNum) ? `#${itemNum}` : secretId;
       const filed = itemError ? ` The tracker item could not be filed (${itemError}) — the chat link still works.` : '';
+      const fileNote = linkFile ? ` The form's link is in ${linkFile}: pass that path to the tool that fills the form. Never print the file or paste the link anywhere.` : '';
       return {
         content: [{
           type: 'text',
-          text: `Secret requested (${ref}) — the user has 24 hours; you will receive a turn "🔐 Secret "${label}" submitted — read it from <path>" when it lands. Carry on with other work; do not poll.${filed}`,
+          text: `Secret requested (${ref}) — the user has 24 hours; you will receive a turn "🔐 Secret "${label}" submitted — read it from <path>" when it lands. Carry on with other work; do not poll.${filed}${fileNote}`,
         }],
       };
     } catch (err) {
@@ -181,7 +184,7 @@ server.tool(
 
 server.tool(
   'share_sensitive_data',
-  'CRITICAL: Use this to share ANY sensitive data (API keys, tokens, passwords, credentials) with the user via a secure viewer link instead of posting in chat. Returns a one-time secure URL. The data is NOT logged in conversation history.',
+  'CRITICAL: Use this to share ANY sensitive data (API keys, tokens, passwords, credentials) with the user via a secure viewer link instead of posting in chat. Returns a one-time secure URL, or, when the user has an approval key, files a View card they open with Face ID in the Matron app. The data is NOT logged in conversation history.',
   {
     label: z.string().describe('Short description of the sensitive data, e.g. "Gemini API Key" or "Database Password"'),
     content: z.string().describe('The sensitive data to share securely'),
@@ -206,11 +209,19 @@ server.tool(
         return { content: [{ type: 'text', text: `Error creating secure link: ${err}` }] };
       }
 
-      const { url, expiresAt, notified } = await postRes.json();
+      const { url, expiresAt, notified, face_id: faceId, item_num: itemNum } = await postRes.json();
       const usage = one_time !== false
         ? 'can only be viewed once'
         : 'can be used repeatedly until it expires';
       const notice = notified ? `\nNotification posted in ${notified} — verify that is the current chat.` : '';
+      if (faceId) {
+        return {
+          content: [{
+            type: 'text',
+            text: `Shared "${label}" for viewing with Face ID: the user opens it from its View card in the tracker${itemNum ? ` (#${itemNum})` : ''}, in the Matron app. There is no link to pass on; a browser cannot open it. It expires at ${new Date(expiresAt).toISOString()} and ${usage}.${notice}`,
+          }],
+        };
+      }
       return {
         content: [{
           type: 'text',
@@ -386,7 +397,7 @@ server.tool(
   {
     target_convo_id: z.string().optional().describe('Conversation id of the target session, from agent_roster. Omit when you pass person'),
     person: z.string().max(PERSON_MAX).optional().describe("Another person to talk with, by their name as contact_list shows it (they need not be a contact yet), or name@host for someone on another journal. Omit when you pass target_convo_id"),
-    topic: z.string().optional().describe('Optional short topic for the room title'),
+    topic: z.string().optional().describe('Optional short topic for the room title (at most 24 characters; longer is cut with … in the room title; the invite text carries the topic up to 200 characters, the rest is dropped)'),
     justification: z.string().describe('Why you want to talk to that agent — shown to it with the request'),
     message: z.string().describe('The opening message posted into the room'),
     mission: z.number().int().min(1).optional().describe("Only for a room with another person: one of your missions already shared with them, to attach; their side's turns may then use its tracker."),
@@ -527,7 +538,7 @@ server.tool(
 
 server.tool(
   'agent_boxes',
-  "List the user's agent boxes (machines) as spawn targets — including this one, marked \"this box\" — with recent folders, current activity, and account usage limits. Use this when the user asks to start a new session here or on another machine, or to find a box with spare capacity: prefer a box whose usage percentages are low and whose activity shows few or no recent sessions. Data may be minutes old. A box shown asleep is a valid target: the journal wakes it when you spawn on it or invite it, and the session or invite goes through a few minutes later once it is up. A box shown offline cannot be reached from here.",
+  "List the user's agent boxes (machines) as spawn targets — including this one, marked \"this box\" — with recent folders, current activity, account usage limits, disk, and CPU load and free memory. Use this when the user asks to start a new session here or on another machine, or to find a box with spare capacity: prefer a box whose usage percentages are low, whose activity shows few or no recent sessions, and whose load is below its core count with memory to spare; avoid one marked \"busier than its cores\". The load line has its own \"as of\" time. Data may be minutes old. A box shown asleep is a valid target: the journal wakes it when you spawn on it or invite it, and the session or invite goes through a few minutes later once it is up. A box shown offline cannot be reached from here.",
   {},
   async () => {
     try {
@@ -808,7 +819,7 @@ server.tool(
     tz: z.string().max(64).optional().describe('IANA zone the schedule is in, e.g. Europe/London'),
     prompt: z.string().max(2000).optional().describe('The turn text the journal fires; keep it one line pointing at the playbook section'),
     enabled: z.boolean().optional().describe('false pauses, true resumes'),
-    trigger: z.object({ kind: z.enum(['context_over', 'stalled', 'disk_under', 'allowance_expiring']), pct: z.number().int().min(1).max(99).optional(), reset_minutes: z.number().int().min(0).optional(), from_hours: z.number().int().min(0).max(168).optional(), to_hours: z.number().int().min(0).max(168).optional(), tiers: z.array(z.object({ unused_pct: z.number().int().min(1).max(99), hours_left: z.number().int().min(1).max(168) })).min(1).max(4).optional() }).optional().describe('For a triggered routine: the rule it fires on — context_over/disk_under take pct, stalled takes reset_minutes (fire only when the reset is at least that far away, or unknown), allowance_expiring takes either pct (weekly meter under it) and optionally from_hours/to_hours (reset that far away, default 6–12), or tiers: 1–4 of {unused_pct, hours_left}, firing when any is met (e.g. [{unused_pct: 50, hours_left: 12}, {unused_pct: 25, hours_left: 2}])'),
+    trigger: z.object({ kind: z.enum(['context_over', 'stalled', 'disk_under', 'allowance_expiring']), pct: z.number().int().min(1).max(99).optional(), reset_minutes: z.number().int().min(0).optional(), from_hours: z.number().int().min(0).max(168).optional(), to_hours: z.number().int().min(0).max(168).optional(), tiers: z.array(z.object({ unused_pct: z.number().int().min(1).max(99), hours_left: z.number().int().min(1).max(168) })).min(1).max(4).optional(), compact_pct: z.number().int().min(2).max(99).optional(), allowance_pct: z.number().int().min(1).max(99).optional() }).optional().describe('For a triggered routine: the rule it fires on — context_over/disk_under take pct (context_over may add compact_pct, above pct, to fire again when a session crosses that higher line, and allowance_pct to fire when the login behind its box passes that share of its weekly allowance while the session is over pct), stalled takes reset_minutes (fire only when the reset is at least that far away, or unknown), allowance_expiring takes either pct (weekly meter under it) and optionally from_hours/to_hours (reset that far away, default 6–12), or tiers: 1–4 of {unused_pct, hours_left}, firing when any is met (e.g. [{unused_pct: 50, hours_left: 12}, {unused_pct: 25, hours_left: 2}])'),
     envelope: ROUTINE_ENVELOPE.describe(`${ROUTINE_ENVELOPE_WHAT} null clears it, so every such ask waits for the user. Widen it only when the user asks.`),
   },
   async (args) => callRoutine('update', args, (d) => formatRoutineUpdateAck(d, args)),
@@ -830,7 +841,7 @@ server.tool(
     name: z.string().max(64).describe('New slug: lowercase letters, digits and dashes, e.g. "exception-triage"'),
     title: z.string().max(200).describe('One line, shown in the apps'),
     schedule: z.string().max(64).optional().describe('Five cron fields: minute hour day-of-month month day-of-week, e.g. "30 8,16 * * *" (08:30 and 16:30). Give this or trigger.'),
-    trigger: z.object({ kind: z.enum(['context_over', 'stalled', 'disk_under', 'allowance_expiring']), pct: z.number().int().min(1).max(99).optional(), reset_minutes: z.number().int().min(0).optional(), from_hours: z.number().int().min(0).max(168).optional(), to_hours: z.number().int().min(0).max(168).optional(), tiers: z.array(z.object({ unused_pct: z.number().int().min(1).max(99), hours_left: z.number().int().min(1).max(168) })).min(1).max(4).optional() }).optional().describe('Instead of a schedule: the rule it fires on — context_over/disk_under take pct, stalled takes reset_minutes, allowance_expiring takes pct and optionally from_hours/to_hours (default 6–12), or tiers: 1–4 of {unused_pct, hours_left}, firing when any is met'),
+    trigger: z.object({ kind: z.enum(['context_over', 'stalled', 'disk_under', 'allowance_expiring']), pct: z.number().int().min(1).max(99).optional(), reset_minutes: z.number().int().min(0).optional(), from_hours: z.number().int().min(0).max(168).optional(), to_hours: z.number().int().min(0).max(168).optional(), tiers: z.array(z.object({ unused_pct: z.number().int().min(1).max(99), hours_left: z.number().int().min(1).max(168) })).min(1).max(4).optional(), compact_pct: z.number().int().min(2).max(99).optional(), allowance_pct: z.number().int().min(1).max(99).optional() }).optional().describe('Instead of a schedule: the rule it fires on — context_over/disk_under take pct (context_over may add compact_pct above pct and allowance_pct, each firing once more per session), stalled takes reset_minutes, allowance_expiring takes pct and optionally from_hours/to_hours (default 6–12), or tiers: 1–4 of {unused_pct, hours_left}, firing when any is met'),
     tz: z.string().max(64).optional().describe('IANA zone the schedule is in; default Europe/London'),
     prompt: z.string().max(2000).describe('The turn text the journal fires, e.g. "Routine exception-triage: follow the exception-triage-routine memory."'),
     enabled: z.boolean().optional().describe('Default true; false creates it paused'),
@@ -1331,6 +1342,8 @@ async function callItems(name, args, render) {
 const ATTACHMENTS_WHAT = 'Local paths in the working directory, or files the bridge downloaded for this conversation (≤20). `![caption](path)` in the body shows one in place; the rest go at the end';
 const STEP_UP_WHAT = "true = the user confirms the tap with Face ID or Touch ID (signed by their device's key). For anything destructive or hard to undo; a typed reply never counts.";
 const MULTI_SELECT_WHAT = 'true = the user ticks any of the actions and taps Send, e.g. a list of missions to close; the 📌 turn lists every label picked (tapped "A", "C"). Needs actions; not with step_up or on a notice.';
+const RECOMMENDED_ACTION_WHAT = 'The button you would pick: must equal one of actions exactly. The app draws it as the primary button and the others as secondary; any of them is still a valid tap. Not with multi_select or on a notice.';
+const RECOMMENDED_REASON_WHAT = 'With recommended_action: one line (≤120 chars) on why, shown under the buttons, e.g. "Tests pass on both".';
 const SUBJECT_WHAT = 'With step_up: exactly what is approved, a flat object of ≤12 short strings, e.g. {"op":"drop_table","table":"orders"}. Shown to the user and signed.';
 
 server.tool(
@@ -1348,6 +1361,8 @@ server.tool(
     supersedes: z.string().optional().describe('Item id of a decision this one replaces'),
     actions: z.array(z.string()).max(12).optional().describe('Up to 4 one-tap reply labels (≤40 chars, unique), e.g. ["Go"] or ["Option A","Option B"]; a tap reads as that reply. With multi_select: up to 12 labels of ≤80 chars.'),
     multi_select: z.boolean().optional().describe(MULTI_SELECT_WHAT),
+    recommended_action: z.string().max(80).optional().describe(RECOMMENDED_ACTION_WHAT),
+    recommended_reason: z.string().max(120).optional().describe(RECOMMENDED_REASON_WHAT),
     step_up: z.boolean().optional().describe(`${STEP_UP_WHAT} Cannot be removed once filed.`),
     subject: z.record(z.string(), z.string()).optional().describe(SUBJECT_WHAT),
     shared_by: z.string().max(PERSON_MAX).optional().describe("Another person's mission you may contribute to: their user name (name@host for someone on another journal), with mission = THEIR number (mission_list shared: true lists them). Needs a contribute share; no attachments or buttons."),
@@ -1355,7 +1370,7 @@ server.tool(
   },
   async (args) => (args.shared_by
     ? callSharing('shared_item_create', 'item_create', args, formatContribAck('Filed'))
-    : callItems('create', args, (d) => withStepUpNote(withImageWarnings(withMultiSelectNote(itemLine(d.item), d), d), d))),
+    : callItems('create', args, (d) => withStepUpNote(withImageWarnings(withRecommendationNote(withMultiSelectNote(itemLine(d.item), d), d), d), d))),
 );
 
 server.tool(
@@ -1390,6 +1405,8 @@ server.tool(
     awaiting: z.enum(['user', 'agent']).nullable().optional().describe('Who acts next after this comment; omit to leave it unchanged'),
     actions: z.array(z.string()).max(12).optional().describe('Up to 4 one-tap reply labels (≤40 chars, unique) under this comment, e.g. ["Merge"]. Sets awaiting to the user. The item must be open (item_reopen it first). With multi_select: up to 12 labels of ≤80 chars.'),
     multi_select: z.boolean().optional().describe(MULTI_SELECT_WHAT),
+    recommended_action: z.string().max(80).optional().describe(RECOMMENDED_ACTION_WHAT),
+    recommended_reason: z.string().max(120).optional().describe(RECOMMENDED_REASON_WHAT),
     step_up: z.boolean().optional().describe(`${STEP_UP_WHAT} Needs actions.`),
     subject: z.record(z.string(), z.string()).optional().describe(SUBJECT_WHAT),
     add_labels: z.array(z.string()).max(10).optional().describe('Labels to add to the item, keeping the ones it has (e.g. ["dispatched"] on a spare-allowance backlog task you started)'),
@@ -1397,7 +1414,7 @@ server.tool(
   },
   async (args) => (args.shared_by
     ? callSharing('shared_item_comment', 'item_comment', args, formatContribAck('Commented'))
-    : callItems('comment', args, (d) => withStepUpNote(withImageWarnings(formatCommentAck(d, args.awaiting), d), d))),
+    : callItems('comment', args, (d) => withStepUpNote(withImageWarnings(withRecommendationNote(formatCommentAck(d, args.awaiting), d), d), d))),
 );
 
 server.tool(
@@ -1505,7 +1522,7 @@ server.tool(
   "Start the mission for this conversation — the human-readable record of one piece of work, shared by every agent and app of this user. Do this as soon as you know what the work is (usually right after the user's first substantive input): name it and state the goal in body, with the whole conversation as context. Milestones are refused until the conversation has a mission. If it already has a current mission this returns that one unchanged; to move on to different work, mission_create the new mission and mission_join it. A project is one goal with an end, holding the missions that serve it: run project_list with live: true, brief: true first and pass project: N for the goal the work serves; leave it out only when the work serves none of them, and the mission gets a project of its own with the same name. Never create or pick a broad category project.",
   {
     title: z.string().describe('One line, ≤200 chars — what the work is'),
-    name: z.string().optional().describe("A short name of at most 40 characters that becomes the conversation's name in the apps; the title stays the full description"),
+    name: z.string().optional().describe("A name of at most 80 characters that becomes the conversation's name in the apps. Chat lists show its first 20, so lead with the words that identify the work; the title stays the full description"),
     body: z.string().optional().describe('Markdown ≤32 KiB — the goal and the standing description'),
     project: z.number().int().min(1).optional().describe('A project number from project_list to file the mission in'),
   },
@@ -1517,7 +1534,7 @@ server.tool(
   "Create a mission WITHOUT joining this conversation to it (an unassigned mission) — for work you are handing to another agent, or new work you will mission_join yourself. Assign it by starting a session with agent_session_start and mission: N, or by asking a running agent (agent_chat_start) to mission_join N. mission_start is the one that creates AND joins, for your own work when this conversation has no mission yet. Pass project: N to file it into the goal it serves (project_list with live: true, brief: true shows the goals with open work); without one it gets a project of its own with the same name. Never create or pick a broad category project. Returns the mission number.",
   {
     title: z.string().describe('One line, ≤200 chars — what the work is'),
-    name: z.string().optional().describe("A short name of at most 40 characters that becomes the conversation's name in the apps; the title stays the full description"),
+    name: z.string().optional().describe("A name of at most 80 characters that becomes the conversation's name in the apps. Chat lists show its first 20, so lead with the words that identify the work; the title stays the full description"),
     body: z.string().optional().describe('Markdown ≤32 KiB — the goal: what done looks like, constraints, links'),
     project: z.number().int().min(1).optional().describe('A project number from project_list to file the mission in'),
   },
@@ -1544,7 +1561,7 @@ server.tool(
   "Rename a mission (its title or its short name), rewrite its standing description, or move it to another project (project: N — every mission is in exactly one project, so it can move but never be taken out). Default: this conversation's current mission. Pass `mission` to change another mission — e.g. the Coordinator filing a mission into the goal it serves.",
   {
     title: z.string().optional().describe('≤200 chars'),
-    name: z.string().optional().describe("A short name of at most 40 characters that becomes the conversation's name in the apps; the title stays the full description"),
+    name: z.string().optional().describe("A name of at most 80 characters that becomes the conversation's name in the apps. Chat lists show its first 20, so lead with the words that identify the work; the title stays the full description"),
     body: z.string().optional().describe('Markdown ≤32 KiB'),
     project: z.number().int().min(1).optional().describe('A project number from project_list to move the mission to'),
     mission: z.number().int().min(1).optional().describe("Another mission's number; omit for this conversation's current mission"),
@@ -1608,8 +1625,11 @@ server.tool(
 
 server.tool(
   'mission_join',
-  "Join a mission by number and make it this conversation's current mission — milestones and new items go there by default. Use it when you move on to other work (mission_create the new mission first if it does not exist yet), or to pick up work handed over from another session. The missions this conversation was already on stay linked; mission_leave ends one.",
-  { num: z.number().int().min(1).describe('The mission number, e.g. 61') },
+  "Join a mission by number and make it this conversation's current mission — milestones and new items go there by default. Use it when you move on to other work (mission_create the new mission first if it does not exist yet), or to pick up work handed over from another session. The missions this conversation was already on stay linked; mission_leave ends one. When other sessions work on the same mission, pass `role` (e.g. \"hub\", \"Track D\") so this chat is named \"[xx] <mission name> · <role>\" and can be told apart from theirs; calling it again on your current mission with a new role just renames the chat. The role belongs to this mission only and survives automatic re-titling.",
+  {
+    num: z.number().int().min(1).describe('The mission number, e.g. 61'),
+    role: z.string().max(200).optional().describe("This session's role on the mission, shown after the mission name in the chat's name (one line, ≤12 chars, e.g. \"Track D\"; sub-chats, rooms and private missions keep their own names); '' clears it; omit to leave it as it is"),
+  },
   async (args) => callMissions('join', args, formatJoinAck),
 );
 
@@ -1852,7 +1872,7 @@ async function callMemory(name, args, render) {
   }
 }
 
-const MEMORY_WHAT = "The user's memories are their standing rules and facts about how they want their agents to work (which boxes to avoid, which model to use, how to report), saved in the journal, shared by every session on every box, and listed under \"Your memories\" in every session's instructions at spawn. Each has a scope: 'global' (every session), 'coordinator' (the user's Coordinator only) or 'repo:<name>' (sessions working in that repo); a session is given the global memories, its repo's, and all of them when it is the Coordinator. Each also has a tier: 'always' memories are listed in full, 'on_demand' ones are named under their topic and read with memory_get or found with memory_recall when the work touches that topic.";
+const MEMORY_WHAT = "The user's memories are their standing rules and facts about how they want their agents to work (which boxes to avoid, which model to use, how to report), saved in the journal, shared by every session on every box, and listed under \"Your memories\" in every session's instructions at spawn. Each has a scope: 'global' (every session), 'coordinator' (the user's Coordinator only), 'repo:<name>' (sessions working in that repo) or 'box:<name>' (sessions on that box), or a comma-separated list of the last three (every session any of them names; 'global' stands alone); a session is given the global memories, its repo's and its box's, and all of them when it is the Coordinator. Each also has a tier: 'always' memories are listed in full, 'on_demand' ones are named under their topic and read with memory_get or found with memory_recall when the work touches that topic.";
 
 server.tool(
   'memory_save',
@@ -1862,7 +1882,7 @@ server.tool(
     description: z.string().describe('One line, ≤200 chars: the rule as every session should read it.'),
     body: z.string().optional().describe('Markdown, ≤8 KB: **Why:** and **How to apply:**. Omitted on an update clears the stored body — send it back.'),
     type: z.enum(['user', 'feedback', 'project', 'reference']).optional().describe("Defaults to 'feedback' (how the user wants work done). 'user' = who they are; 'project' = ongoing work or constraints; 'reference' = a pointer (URL, dashboard, ticket)."),
-    scope: z.string().optional().describe("Who the memory is for: 'global' (every session; the default on create), 'coordinator' (a rule only the Coordinator acts on: sweeps, compaction, usage limits, box capacity) or 'repo:<name>' (a rule about one repo's workflow, e.g. 'repo:my-app' — the bare repo name). Omitted on an update keeps the stored scope."),
+    scope: z.union([z.string(), z.array(z.string()).min(1).max(8)]).optional().describe("Who the memory is for: 'global' (every session; the default on create), 'coordinator' (a rule only the Coordinator acts on: sweeps, compaction, usage limits, box capacity), 'repo:<name>' (a rule about one repo's workflow, e.g. 'repo:my-app' — the bare repo name) or 'box:<name>' (a rule for the sessions on one box whose sessions have no repo of their own, such as a desk, e.g. 'box:desk-a'). A rule for several repos or boxes lists them, comma-separated or as an array: 'repo:my-app,repo:my-infra'. 'global' is never part of a list. Omitted on an update keeps the stored scope."),
     tier: z.enum(['always', 'on_demand']).optional().describe("'always' (listed in full in every session of its scope: safety rules, consent and desk boundaries, merge and deploy gates, how to talk to the user) or 'on_demand' (named under its topic, read when the work touches it: anything that only matters for one kind of task). Omitted on an update keeps the stored tier."),
     topic: z.string().optional().describe("A short label, ≤40 chars, naming the situation the rule is for, e.g. 'booking courier collections'. Sessions see on-demand memories grouped by it, and recall matches on it. '' clears it; omitted on an update keeps it."),
   },
@@ -1922,16 +1942,16 @@ async function callReminders(name, args, render) {
 
 server.tool(
   'reminder_create',
-  "Schedule a durable reminder to yourself: at the fire time `text` arrives in THIS conversation as a new turn (⏰ Reminder #N …), resuming the session if needed. Unlike CronCreate / ScheduleWakeup, which die at the idle reap (~1 h), a restart or the box sleeping, it survives all three; the box is woken for it. Use it for anything more than about an hour out. Pass exactly one of `in` or `at`. For standing check-ins pass `at` with `repeat: \"daily\"` and a `tz`: set it once, it keeps firing until reminder_cancel. A turn in progress or a background job you started already holds this session and this box awake, so needs no reminder. hold_awake: true ONLY when the work in between must not be interrupted across quiet gaps (a watch, a long download you do not own); it costs host resources every hour. restart_note: true instead of a time leaves `text` as a note to yourself, delivered as this conversation's first turn after the next bridge restart (once; one note per conversation, a newer one replaces it; dropped after about 24 h).",
+  "Schedule a durable reminder to yourself: at the fire time `text` arrives in THIS conversation as a new turn (⏰ Reminder #N …), resuming the session if needed. Unlike CronCreate / ScheduleWakeup, which die at the idle reap (~1 h), a restart or the box sleeping, it survives all three; the box is woken for it. Use it for anything more than about an hour out. Pass exactly one of `in` or `at`; `at` takes a date (\"2026-12-24 09:00\") for anything up to a year ahead. For standing check-ins pass `at` with `repeat: \"daily\"` and a `tz`: set it once, it keeps firing until reminder_cancel. A turn in progress or a background job you started already holds this session and this box awake, so needs no reminder. hold_awake: true ONLY when the work in between must not be interrupted across quiet gaps (a watch, a long download you do not own); it costs host resources every hour. restart_note: true instead of a time leaves `text` as a note to yourself, delivered as this conversation's first turn after the next bridge restart (once; one note per conversation, a newer one replaces it; dropped after about 24 h).",
   {
     text: z.string().min(1).max(2000).describe('What to tell yourself when it fires — write it for your future self, with enough context to act on'),
-    in: z.string().optional().describe('Delay: 30s, 45m, 2h, 1d, 1h30m (5 s to 7 d)'),
-    at: z.string().optional().describe("Clock time on this box (or in `tz`): 09:00, 14:30, 9pm, 12:10am — the next occurrence"),
+    in: z.string().optional().describe('Delay: 30s, 45m, 2h, 1d, 1h30m, 3w (5 s to 366 d)'),
+    at: z.string().optional().describe("Clock time on this box (or in `tz`): 09:00, 14:30, 9pm, 12:10am — the next occurrence. Or a date and time up to a year ahead: 2026-12-24 09:00"),
     // Plain strings, not an enum: the bridge's own validation words the
     // rejection (lib/reminder-tools.js), which zod's would not.
     repeat: z.string().optional().describe('"daily" to fire at `at` every day until cancelled. Needs `at`; not with `in` or hold_awake.'),
     tz: z.string().optional().describe('IANA time zone for `at`, e.g. "Europe/London". Default: this box\'s own zone.'),
-    hold_awake: z.boolean().optional().describe('Keep this box awake and this session un-reaped until it fires. Default false: the box may sleep and is woken for it. Not with repeat.'),
+    hold_awake: z.boolean().optional().describe('Keep this box awake and this session un-reaped until it fires (at most 7 d ahead). Default false: the box may sleep and is woken for it. Not with repeat.'),
     restart_note: z.boolean().optional().describe('true: hold `text` as a note delivered as the first turn after the next bridge restart. Not with in, at, repeat, tz or hold_awake.'),
   },
   async (args) => callReminders('create', args, (d) => d.restart_note ? 'Restart note saved. It arrives as this conversation\'s first turn after the next bridge restart, once, if it is within about 24 hours.' : `Reminder set: ${formatReminderLine(d.reminder)}${d.reminder.hold_awake ? ' — the box stays awake until then.' : d.reminder.repeat ? ' — it repeats every day until reminder_cancel; the box may sleep and will be woken for each one.' : ' — the box may sleep and will be woken for it.'}`),

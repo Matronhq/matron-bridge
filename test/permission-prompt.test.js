@@ -5,8 +5,12 @@ import {
   parsePermTap,
   permissionSpawnArgs,
   resolveBypassMode,
+  trustedPersistedBypass,
   isRootOutsideSandbox,
   guardRootBypass,
+  guardSpawnBypass,
+  ROOT_BYPASS_WARNING,
+  MANAGED_BYPASS_WARNING,
   createPermissionRegistry,
   resolvePermissionTimeoutMs,
   permissionInputRefusal,
@@ -195,9 +199,18 @@ describe('resolveBypassMode', () => {
     expect(resolveBypassMode(true, false, false)).toBe(true);
   });
 
-  it('the persisted value wins over the box default', () => {
+  it('a persisted --auto wins over a bypass box default', () => {
     expect(resolveBypassMode(undefined, false, true)).toBe(false);
-    expect(resolveBypassMode(undefined, true, false)).toBe(true);
+    expect(resolveBypassMode(undefined, true, true)).toBe(true);
+  });
+
+  it('a persisted bypass cannot raise a session above an auto box default', () => {
+    // The sessions file is writable by the sessions themselves: read back, it
+    // may only lower permissions.
+    expect(resolveBypassMode(undefined, true, false)).toBe(false);
+    expect(resolveBypassMode(null, true, false)).toBe(false);
+    // An explicit flag in the room still turns bypass on.
+    expect(resolveBypassMode(true, true, false)).toBe(true);
   });
 
   it('MATRON_PERMISSION_MODE=auto flips the fallback', () => {
@@ -206,6 +219,24 @@ describe('resolveBypassMode', () => {
 
   it('a pre-feature session (no persisted bypassMode) lands on the box default, never coerced to auto', () => {
     expect(resolveBypassMode(null, undefined, true)).toBe(true);
+  });
+});
+
+describe('trustedPersistedBypass', () => {
+  it('keeps a persisted --auto on any box', () => {
+    expect(trustedPersistedBypass(false, true)).toEqual({ bypass: false, raised: false });
+    expect(trustedPersistedBypass(false, false)).toEqual({ bypass: false, raised: false });
+  });
+
+  it('keeps a persisted bypass only where the box default is bypass', () => {
+    expect(trustedPersistedBypass(true, true)).toEqual({ bypass: true, raised: false });
+    expect(trustedPersistedBypass(true, false)).toEqual({ bypass: undefined, raised: true });
+  });
+
+  it('treats anything but a boolean as nothing persisted', () => {
+    for (const v of [undefined, null, 'true', 1, {}]) {
+      expect(trustedPersistedBypass(v, false)).toEqual({ bypass: undefined, raised: false });
+    }
   });
 });
 
@@ -412,5 +443,44 @@ describe('guardRootBypass', () => {
       '--permission-mode', 'auto',
       '--permission-prompt-tool', 'mcp__ask-user__permission_request',
     ]);
+  });
+});
+
+describe('guardSpawnBypass', () => {
+  const user = { getuid: () => 1001, env: {} };
+
+  it('keeps bypass when nothing forbids it', () => {
+    expect(guardSpawnBypass(true, { ...user, managedBypassDisabled: false }))
+      .toEqual({ bypass: true, downgraded: false, warning: null });
+  });
+
+  it('downgrades bypass to auto when the managed settings disable bypass mode', () => {
+    const got = guardSpawnBypass(true, { ...user, managedBypassDisabled: true });
+    expect(got).toEqual({ bypass: false, downgraded: true, warning: MANAGED_BYPASS_WARNING });
+    expect(permissionSpawnArgs(got.bypass)).toEqual([
+      '--permission-mode', 'auto',
+      '--permission-prompt-tool', 'mcp__ask-user__permission_request',
+    ]);
+  });
+
+  it('reads the managed settings files when not told', () => {
+    const fsImpl = {
+      readFileSync: (p) => {
+        if (p === '/etc/claude-code/managed-settings.json') return JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } });
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      readdirSync: () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+    };
+    expect(guardSpawnBypass(true, { ...user, platform: 'linux', fsImpl }).warning).toBe(MANAGED_BYPASS_WARNING);
+  });
+
+  it('leaves an auto session alone', () => {
+    expect(guardSpawnBypass(false, { ...user, managedBypassDisabled: true }))
+      .toEqual({ bypass: false, downgraded: false, warning: null });
+  });
+
+  it('gives the root reason first when both apply', () => {
+    expect(guardSpawnBypass(true, { getuid: () => 0, env: {}, managedBypassDisabled: true }))
+      .toEqual({ bypass: false, downgraded: true, warning: ROOT_BYPASS_WARNING });
   });
 });

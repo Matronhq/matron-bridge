@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { steerOriginFromCauses } from '../lib/claude-steer.js';
 import {
   CAUSE_KINDS, CAUSES_MAX, CAUSE_REF_MAX,
-  cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, carryOnCause, plainCause, spawnedCause,
-  mergeCauses, mergeTurnCauses, mergeIntoTurn, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk,
+  cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, roomIdemCause, roomFrameCause, bridgeCause, carryOnCause, plainCause, spawnedCause,
+  mergeCauses, mergeTurnCauses, mergeIntoTurn, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk, replyTurnCauses,
 } from '../lib/turn-cause.js';
 
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
@@ -13,7 +14,7 @@ afterEach(() => { vi.useRealTimers(); });
 describe('constants', () => {
   it('the shared vocabulary, in order', () => {
     expect(CAUSE_KINDS).toEqual(['user_message', 'item_reply', 'item_tap', 'routine', 'spawn_outcome',
-      'room_message', 'reminder', 'carry_on', 'alert', 'handoff', 'other']);
+      'room_message', 'reminder', 'carry_on', 'alert', 'handoff', 'other', 'integration']);
     expect(CAUSES_MAX).toBe(8);
     expect(CAUSE_REF_MAX).toBe(200);
   });
@@ -67,9 +68,52 @@ describe('builders', () => {
   it('roomBatchCauses: one cause per room spanning its seqs; any unknown seq makes it bare', () => {
     const m = roomBatchCauses([{ roomId: 'r1', seq: 9 }, { roomId: 'r2', seq: 4 }, { roomId: 'r1', seq: 3 }, { roomId: 'r3', seq: 7 }, { roomId: 'r3' }, { seq: 1 }]);
     expect([...m.keys()]).toEqual(['r1', 'r2', 'r3']);
-    expect(m.get('r1').ref).toBe('room:r1@3-9');
-    expect(m.get('r2').ref).toBe('room:r2@4');
-    expect(m.get('r3').ref).toBe('room:r3');
+    expect(m.get('r1').map((c) => c.ref)).toEqual(['room:r1@3-9']);
+    expect(m.get('r2').map((c) => c.ref)).toEqual(['room:r2@4']);
+    expect(m.get('r3').map((c) => c.ref)).toEqual(['room:r3']);
+  });
+
+  it('roomIdemCause: `room:<id>#<idem>` for a valid key, else the bare room cause', () => {
+    expect(roomIdemCause('r1', 'abcd1234-ef56')).toEqual({ kind: 'room_message', ref: 'room:r1#abcd1234-ef56', at: NOW });
+    for (const bad of [null, undefined, '', 'short', 'has space 123', 'a'.repeat(65), 7]) expect(roomIdemCause('r1', bad).ref).toBe('room:r1');
+  });
+
+  it('roomFrameCause: a frame by its seq, else by its idem, else bare', () => {
+    expect(roomFrameCause('r1', 42, 'abcd1234-ef56').ref).toBe('room:r1@42');
+    expect(roomFrameCause('r1', undefined, 'abcd1234-ef56').ref).toBe('room:r1#abcd1234-ef56');
+    expect(roomFrameCause('r1', 0, 'abcd1234-ef56').ref).toBe('room:r1#abcd1234-ef56');
+    expect(roomFrameCause('r1', null, null).ref).toBe('room:r1');
+  });
+
+  it('roomBatchCauses: seq span, then one #idem cause per seq-less message; neither makes the room bare', () => {
+    const A = 'aaaaaaaa-1111', B = 'bbbbbbbb-2222';
+    const refs = (msgs, room = 'r1') => roomBatchCauses(msgs).get(room).map((c) => c.ref);
+    expect(refs([{ roomId: 'r1', idem: A }, { roomId: 'r1', seq: 5 }, { roomId: 'r1', idem: B }, { roomId: 'r1', seq: 2 }]))
+      .toEqual(['room:r1@2-5', `room:r1#${A}`, `room:r1#${B}`]);
+    expect(refs([{ roomId: 'r1', idem: A }, { roomId: 'r1', idem: A }])).toEqual([`room:r1#${A}`]);
+    // a seq'd message that also carries an idem is covered by the span
+    expect(refs([{ roomId: 'r1', seq: 4, idem: A }])).toEqual(['room:r1@4']);
+    // a message with neither, or an unusable key, leaves only the bare cause
+    expect(refs([{ roomId: 'r1', idem: A }, { roomId: 'r1' }])).toEqual(['room:r1']);
+    expect(refs([{ roomId: 'r1', seq: 3 }, { roomId: 'r1', idem: 'bad key' }])).toEqual(['room:r1']);
+  });
+
+  it('roomBatchCauses: past the idem cap the room falls back to the bare cause', () => {
+    const mk = (n) => Array.from({ length: n }, (_, i) => ({ roomId: 'r1', idem: `idem-key-${i}` }));
+    expect(roomBatchCauses(mk(8)).get('r1')).toHaveLength(8);
+    expect(roomBatchCauses([...mk(9), { roomId: 'r1', seq: 3 }]).get('r1').map((c) => c.ref)).toEqual(['room:r1']);
+  });
+
+  it('merged room causes keep a stable order and dedup', () => {
+    const A = 'aaaaaaaa-1111';
+    const byRoom = roomBatchCauses([{ roomId: 'r1', idem: A }, { roomId: 'r2', seq: 1 }, { roomId: 'r1', seq: 7 }]);
+    const merged = mergeCauses([byRoom.get('r1'), byRoom.get('r2'), byRoom.get('r1')]);
+    expect(merged.map((c) => c.ref)).toEqual(['room:r1@7', `room:r1#${A}`, 'room:r2@1']);
+  });
+
+  it('bridgeCause: `other` naming the bridge-made turn, never a carry_on', () => {
+    expect(bridgeCause('crash_recovery')).toEqual({ kind: 'other', ref: 'bridge:crash_recovery', at: NOW });
+    expect(bridgeCause('a b:c').ref).toBe('bridge:a_b_c');
   });
 
   it('carryOnCause: names the journal\'s record when the id has its shape, else the kind alone', () => {
@@ -384,5 +428,54 @@ describe('joinHeldTurn', () => {
     const none = {};
     expect(joinHeldTurn(none, null)).toBe(false);
     expect(none.currentTurn).toBeUndefined();
+  });
+});
+
+describe('itemCause on an integration item', () => {
+  const SRC = { type: 'integration', slug: 'ci', display_name: 'CI' };
+  const at = Date.UTC(2026, 0, 2, 3, 4, 5);
+  it('a tap on a label an integration wrote is an integration cause, never item_tap', () => {
+    const c = itemCause({ num: 7, source: SRC, comment: { created_at: at, action: 'Approve', body: 'Approve' } });
+    expect(c.kind).toBe('integration');
+    expect(c.ref).toBe('item:7@2026-01-02T03:04:05.000Z');
+  });
+  it('a tap comment tagged with the integration fails closed even with no item tag', () => {
+    expect(itemCause({ num: 7, comment: { created_at: at, action: 'yes', source: SRC } }).kind).toBe('integration');
+  });
+  it('the user typing on an integration item is their reply', () => {
+    expect(itemCause({ num: 7, source: SRC, comment: { created_at: at, body: 'yes' } }).kind).toBe('item_reply');
+  });
+  it('an untagged tap is unchanged', () => {
+    expect(itemCause({ num: 7, comment: { created_at: at, action: 'Go' } }).kind).toBe('item_tap');
+  });
+  it('an integration cause never counts as the user steering', () => {
+    expect(steerOriginFromCauses([{ cause: [itemCause({ num: 7, source: SRC, comment: { created_at: at, action: 'yes' } })] }])).toBe(null);
+  });
+});
+
+describe('replyTurnCauses', () => {
+  it('is null with no open turn', () => {
+    expect(replyTurnCauses({})).toBeNull();
+    expect(replyTurnCauses(null)).toBeNull();
+    expect(replyTurnCauses({ currentTurn: { causes: null } })).toBeNull();
+  });
+
+  it('names each cause by kind and ref, without timestamps', () => {
+    const session = {};
+    beginTurn(session, [userMessageCause('c1', 42), roomMessageCause('r1', 7), plainCause('alert')]);
+    expect(replyTurnCauses(session)).toEqual([
+      { kind: 'user_message', ref: 'c1:42' },
+      { kind: 'room_message', ref: 'room:r1@7' },
+      { kind: 'alert' },
+    ]);
+  });
+
+  it('a reply flushed just after its turn ended keeps that turn; a new turn replaces it', () => {
+    const session = {};
+    beginTurn(session, [userMessageCause('c1', 42)]);
+    endTurn(session);
+    expect(replyTurnCauses(session)).toEqual([{ kind: 'user_message', ref: 'c1:42' }]);
+    beginTurn(session, [plainCause('alert')]);
+    expect(replyTurnCauses(session)).toEqual([{ kind: 'alert' }]);
   });
 });

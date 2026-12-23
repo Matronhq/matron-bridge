@@ -6,10 +6,12 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as steer from '../lib/claude-steer.js';
+import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
 import { markJournalOrigin, planQueueFlush } from '../lib/queue-flush.js';
 import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
+import { handleBusyQueueMagicWord } from '../lib/busy-queue.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
@@ -25,11 +27,11 @@ const LIFTED = [
   'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerEligible', 'trySteerEntry', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
   'requeueSteeredMessages', 'settleDroppedSteers', 'releaseSteersToCli', 'requeueCancelledSteer',
   'requeueFailedSteer', 'supersedePromptsForSteerHold', 'beginHeldSteerTurn', 'releaseStaleSteerHold',
-  'handleClaudeEvent', 'journalRouteTextToSession', 'killSession', 'recreateSession',
+  'steerQueuedIntoOpenTurn', 'handleClaudeEvent', 'journalRouteTextToSession', 'killSession', 'recreateSession',
 ];
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'new', 'await', 'async', 'super']);
 
-function setup({ session: overrides = {}, steerEnabled = true } = {}) {
+function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steerEnabled, itemSteer = steerEnabled } = {}) {
   const close = source.indexOf("  proc.on('close', (exitCode) => {");
   const closeBody = source.slice(close + "  proc.on('close', (exitCode) => {".length, source.indexOf('\n  });', close));
   const lifted = LIFTED.map(sourceOf).join('\n') + `\nfunction closeSession(session, exitCode, proc = session.proc) {${closeBody}\n}`;
@@ -49,8 +51,10 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     Date, JSON, Map, Set, Promise, Math, Number, String, Object, Array, Boolean, Error,
     setTimeout, clearTimeout,
     ...steer,
+    claudePublish: createClaudePublishGuard(),
     sendPrintInterrupt, applyInterruptAck,
-    CLAUDE_STEER_ENABLED: steerEnabled,
+    CLAUDE_STEER_ENABLED: chatSteer || itemSteer,
+    CLAUDE_STEER_CAUSE_KINDS: steer.steerCauseKinds({ chat: chatSteer, items: itemSteer }),
     roomId: 'room', cwd: '.', shuttingDown: false,
     AGENT_CODEX: 'codex',
     randomUUID: (() => { let n = 0; return () => `steer-uuid-${++n}`; })(),
@@ -67,6 +71,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     planItems: { opened: vi.fn(), resolved: vi.fn() },
     journalPublisher: {
       flushCursor: vi.fn(),
+      itemTaken: vi.fn(),
       publishPromptReply: vi.fn((convoId, payload) => frames.push({ convo_id: convoId, type: 'prompt_reply', payload })),
     },
     findSessionByClaudeSessionId: (convoId) => convoId === 'convo' ? session : null,
@@ -89,6 +94,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     sendTextToSession: vi.fn(() => true),
     extractTextContent: (event) => event.result || '',
     isLoginExpiredText: () => false,
+    claudeLogin: { ok: vi.fn(), fail: vi.fn() },
     isSidechainEvent: () => false,
     sessionHasBackgroundWork: () => false,
     loadPersistedSessions: () => ({}),
@@ -98,6 +104,8 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     // Passed by reference (not called) in the busy branch.
     formatQueueSummary: vi.fn(), clearQueueNotifications: vi.fn(),
     emitRelease: vi.fn(),
+    handleBusyQueueMagicWord: vi.fn(handleBusyQueueMagicWord),
+    pendingFlushBatch: (session) => session.queuedMessages || [],
   };
   // Every other function the lifted code calls becomes an inert stub; they
   // are output/journal side effects these tests do not assert on.
@@ -540,6 +548,96 @@ describe('journal text into a running Claude turn', () => {
     expect(h.context.journalPublishUserItem).not.toHaveBeenCalled();
   });
 });
+describe('default switches: item replies steer, typed messages queue', () => {
+  const itemReply = [{ kind: 'item_reply', ref: 'item:7@x', at: 1 }];
+  const itemTap = [{ kind: 'item_tap', ref: 'item:7@y', at: 1 }];
+  const entry = (text, cause) => Object.assign(markJournalOrigin([{ type: 'text', text }]), { cause });
+
+  it('queues a message typed in the conversation', async () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    await h.context.journalRouteTextToSession(h.session, 'also check the tests', { causes: userCause });
+    expect(h.stdinWrite).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(1);
+    expect(h.context.notifyQueuedMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes an item reply into the running turn, with a lifecycle uuid', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    expect(h.context.trySteerEntry(h.session, entry('Yes, ship it', itemReply))).toBe(true);
+    expect(h.stdinWrite).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(h.stdinWrite.mock.calls[0][0]).uuid).toBe('steer-uuid-1');
+    expect(h.session.currentTurn.causes.map(c => c.kind)).toContain('item_reply');
+  });
+
+  it('writes a one-tap answer into the running turn', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    expect(h.context.trySteerEntry(h.session, entry('tapped "Merge"', itemTap))).toBe(true);
+    expect(h.stdinWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an item reply queued behind a typed message already waiting', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    h.session.queuedMessages = [entry('typed first', userCause)];
+    expect(h.context.trySteerEntry(h.session, entry('Yes', itemReply))).toBe(false);
+    expect(h.stdinWrite).not.toHaveBeenCalled();
+  });
+
+  it('does not send a queue mixing typed and item messages when the turn opens', () => {
+    const h = setup({ session: { _turnInitSeen: false }, chatSteer: false, itemSteer: true });
+    h.session.queuedMessages = [entry('typed', userCause), entry('Yes', itemReply)];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(2);
+  });
+
+  it('tells the journal an item reply was taken in once the CLI starts it, not before', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    const reply = Object.assign(entry('Yes, ship it', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
+    expect(h.context.trySteerEntry(h.session, reply)).toBe(true);
+    expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(h.context.journalPublisher.itemTaken).toHaveBeenCalledWith('convo', 'it_1', 'cm_1');
+  });
+
+  it('says nothing to the journal for a steered typed message', () => {
+    const h = setup();
+    expect(h.context.trySteerEntry(h.session, entry('typed', userCause))).toBe(true);
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+  });
+
+  it('keeps a queued item reply marked noSteer (attachments, handover) queued when the turn opens', () => {
+    const h = setup({ session: { _turnInitSeen: false }, chatSteer: false, itemSteer: true });
+    h.session.queuedMessages = [Object.assign(entry('see attached', itemReply), { noSteer: true })];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(1);
+  });
+
+  it('keeps noSteer on a steered item turn that goes back on the queue', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    const attached = Object.assign(entry('see attached', itemReply), { noSteer: true, steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
+    h.context.requeueSteeredMessages(h.session, [{ at: 1, historyText: 'see attached', queuedEntries: [attached] }]);
+    expect(h.session.queuedMessages).toHaveLength(1);
+    expect(h.session.queuedMessages[0].noSteer).toBe(true);
+    expect(h.context.claudeSteerEligible(h.session, h.session.queuedMessages)).toBe(false);
+  });
+
+  it('does not tell the journal about an item reply settled without a start', () => {
+    const h = setup({ chatSteer: false, itemSteer: true });
+    const reply = Object.assign(entry('Yes', itemReply), { steerSource: { item_id: 'it_1', comment_id: 'cm_1' } });
+    h.context.settleDroppedSteers(h.session, [{ historyText: 'Yes', queuedEntries: [reply] }]);
+    expect(h.context.commitDispatchedUserTurn).toHaveBeenCalledWith(h.session, 'Yes', null);
+    expect(h.context.journalPublisher.itemTaken).not.toHaveBeenCalled();
+  });
+
+  it('item switch off: item replies queue too', () => {
+    const h = setup({ chatSteer: true, itemSteer: false });
+    expect(h.context.claudeSteerEligible(h.session, [entry('Yes', itemReply)])).toBe(false);
+    expect(h.context.claudeSteerEligible(h.session, [entry('typed', userCause)])).toBe(true);
+  });
+});
+
 describe('result handling with a steered message', () => {
   it('folded (started before result): normal turn end, queue flushed', () => {
     const h = setup({ session: { queuedMessages: [[{ type: 'text', text: 'q' }]] } });
@@ -706,6 +804,17 @@ describe('review follow-ups', () => {
     expect(h.session.sendCallback).toHaveBeenCalledWith('--- Plan Ready ---\n\ndo it\n\nReply "build" to execute, or send feedback.');
     expect(h.context.planItems.opened).toHaveBeenCalledTimes(1);
     expect(h.context.journalPublishNotice).not.toHaveBeenCalledWith('convo', steer.STEER_PROMPT_SUPERSEDED_NOTICE);
+  });
+
+  it('redacts a complete plan before the preview cap and tracker copy', () => {
+    const h = setup();
+    h.session.sendCallback = vi.fn();
+    const event = planResult();
+    event.permission_denials[0].tool_input.plan = 'token="' + 'fixture-data\n'.repeat(90) + '"';
+    h.context.handleClaudeEvent(h.session, event);
+    expect(h.session.sendCallback.mock.calls[0][0]).not.toContain('fixture-data');
+    expect(h.context.planItems.opened.mock.calls[0][1]).not.toContain('fixture-data');
+    expect(h.session.pendingPlan).toContain('fixture-data');
   });
 
   it('a question the turn ended on is superseded during a hold, and its reply text still flushes', () => {
@@ -1068,5 +1177,54 @@ describe('print interrupt acknowledgment wiring', () => {
     });
     await h.context.approvePlanBuild(h.session, { sendReply: vi.fn() });
     expect(h.context.writePromptAnswer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('queued messages when the turn opens', () => {
+  const queuedEntry = (text, cause) => Object.assign(markJournalOrigin([{ type: 'text', text }]), { cause });
+
+  it('a reply queued before init goes into the turn once the CLI opens it', async () => {
+    const h = setup({ session: { _turnInitSeen: false } });
+    h.session.queuedMessages = [queuedEntry('Close as decided', [{ kind: 'item_tap', ref: 'item:3279@x', at: 1 }])];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).toHaveBeenCalledWith(h.session, 'send', expect.any(Object));
+    await vi.waitFor(() => expect(h.stdinWrite).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(h.stdinWrite.mock.calls[0][0]).uuid).toBe('steer-uuid-1');
+    expect(h.session.queuedMessages).toBeNull();
+    expect(h.session.currentTurn.causes.map(c => c.kind)).toContain('item_tap');
+  });
+
+  it('a queue holding a bridge-made turn stays queued, in order', () => {
+    const h = setup({ session: { _turnInitSeen: false } });
+    const queue = [queuedEntry('Handover done', reminderCause), queuedEntry('Toss', userCause)];
+    h.session.queuedMessages = queue;
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toBe(queue);
+    expect(h.stdinWrite).not.toHaveBeenCalled();
+  });
+
+  it('a queue whose front message is held for editing stays queued, with no reply', () => {
+    const h = setup({ session: { _turnInitSeen: false } });
+    h.session.queuedMessages = [queuedEntry('Toss', userCause)];
+    h.context.pendingFlushBatch = () => [];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(1);
+  });
+
+  it('a queued command stays queued', () => {
+    const h = setup({ session: { _turnInitSeen: false } });
+    h.session.queuedMessages = [queuedEntry('/compact', userCause)];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+  });
+
+  it('flag off: the queue waits for the turn end as before', () => {
+    const h = setup({ session: { _turnInitSeen: false }, steerEnabled: false });
+    h.session.queuedMessages = [queuedEntry('Toss', userCause)];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(1);
   });
 });

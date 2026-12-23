@@ -36,10 +36,27 @@ describe('extra notice kinds are set where the events already happen', () => {
     expect(index).toMatch(/sendKindNotice\(restarted, 'restart', restartedLine\)\) await sendReply\(restartedLine\)/);
   });
 
+  it('tags the Coordinator switch notice and falls back to the plain reply', () => {
+    expect(index).toMatch(/if \(!sendKindNotice\(session, 'control', switchLine\)\) ctx\.sendReply\(switchLine\);/);
+    expect(index).toContain("'🧭 This chat is now the Coordinator");
+    expect(index).toContain("'🧭 This chat is no longer the Coordinator");
+  });
+
+  it('tags the Codex active-writer error and leaves other turn errors untagged', () => {
+    const re = index.match(/(\/\\bthread \\S\+ already has an active writer\\b\/)\.test\(String\(error\)\)/);
+    expect(re).not.toBeNull();
+    const writer = new RegExp(re[1].slice(1, -1));
+    expect(writer.test('thread 0199-abcd already has an active writer')).toBe(true);
+    expect(writer.test('Codex turn interrupted.')).toBe(false);
+    expect(writer.test('the thread already has an active writer in the pool')).toBe(false);
+    expect(index).toMatch(/active writer\\b\/\.test\(String\(error\)\) && sendKindNotice\(session, 'error', message, noticeMeta\('error', claudePublish\.text\(message\), \{ failed: true \}\)\)/);
+    expect(index).toMatch(/if \(!taggedWriterNotice && session\.sendCallback\) session\.sendCallback\(message\);/);
+  });
+
   it('keeps delivery failures untagged: dropped queued messages, a failed room flush, stranded room messages, a lost timer', () => {
     // The web app collapses payload.notice rows, so these stay untagged to
     // keep their full-width warning.
-    expect(index).toContain("journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine) : null);");
+    expect(index).toContain("journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }) : null);");
     expect(index).toContain('journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));');
     expect(index).not.toContain('delivery_failed');
     expect(index).not.toContain('crash_' + 'restart');

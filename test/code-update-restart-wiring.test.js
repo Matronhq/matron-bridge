@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { WORK_HOLD_MAX_MS, workHold, liveWorkChildren, parseProcessTable } from '../lib/work-hold.js';
 import { handoffIdleSince } from '../lib/pre-reap-handoff.js';
+import { hasInflightInput } from '../lib/inflight-input.js';
 
 // Source-text assertions on index.js (the idiom of test/box-status-wiring.js
 // — index.js has no unit harness). The self-restart onto new code only
@@ -39,7 +40,7 @@ describe('code-update self-restart wiring', () => {
     expect(fn).toMatch(/if \(!CODE_UPDATE_RESTART\) \{/);
     expect(fn).toMatch(/resolveGitDir\(__dirname\)/);
     expect(fn).toMatch(/readHeadReflog\(gitDir\)/);
-    expect(fn).toMatch(/defaultPreflight\(__dirname\)/);
+    expect(fn).toMatch(/defaultPreflight\(__dirname, \{ bootDotenvKeys: BOOT_DOTENV_KEYS, bootDotenvPrior: BOOT_DOTENV_PRIOR \}\)/);
     expect(index).toMatch(/const CODE_UPDATE_RESTART = codeUpdateRestartEnabled\(process\.env\.MATRON_CODE_UPDATE_RESTART\)/);
   });
 
@@ -133,14 +134,14 @@ describe('code-update work holds', () => {
       if (unreadable) throw new Error('process table unavailable');
       return tableOutput;
     };
-    const make = new Function('sessions', 'Date', 'workHold', 'liveWorkChildren', 'parseProcessTable', 'handoffIdleSince', 'execFileSync', 'processTableCommand', 'stripJournalCreds', 'debug', 'MCP_SERVER_SIGNATURES', `
+    const make = new Function('sessions', 'Date', 'workHold', 'liveWorkChildren', 'parseProcessTable', 'handoffIdleSince', 'execFileSync', 'processTableCommand', 'stripJournalCreds', 'debug', 'MCP_SERVER_SIGNATURES', 'hasInflightInput', `
       ${functionSource('readProcessTable')}
       ${functionSource('sessionChildPid')}
       ${functionSource('sessionWorkHold')}
       ${functionSource('sessionsHoldingRestart')}
       return { busySessions: () => sessionsHoldingRestart().holders.length, readProcessTable };
     `);
-    return make(new Map([['room', session]]), { now: () => now }, workHold, liveWorkChildren, parseProcessTable, handoffIdleSince, execFileSync, () => ({ file: 'ps', args: [] }), () => ({}), () => {}, []);
+    return make(new Map([['room', session]]), { now: () => now }, workHold, liveWorkChildren, parseProcessTable, handoffIdleSince, execFileSync, () => ({ file: 'ps', args: [] }), () => ({}), () => {}, [], hasInflightInput);
   }
 
   it('holds a running turn even at or beyond the eight-hour age cap', () => {

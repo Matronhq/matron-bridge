@@ -655,6 +655,39 @@ describe('missions handlers', () => {
       expect(session.missionId).toBe('ms_9');
     });
 
+    it('join with role: normalises and sends it, refuses a bad one, flags a journal that ignored it', async () => {
+      const joined = { id: 'ms_9', num: 9, title: 'Next', state: 'open' };
+      const { h, client } = fixture({ join: vi.fn(async (_n, body) => ({ status: 200, data: { mission: joined, role: body.role || null } })) });
+      const r = await h.join({ roomId: '!r:s', num: 9, role: '  Track   D ' });
+      expect(r.status).toBe(200);
+      expect(client.join.mock.calls[0]).toEqual([9, { convo_id: 'c1', role: 'Track D' }]);
+      expect(r.body.role).toBe('Track D');
+      await h.join({ roomId: '!r:s', num: 9, role: '' });
+      expect(client.join.mock.calls[1]).toEqual([9, { convo_id: 'c1', role: '' }]);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: 'x'.repeat(13) })).status).toBe(400);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: 5 })).status).toBe(400);
+      // The journal's rule: control characters refused with a reason, format characters stripped.
+      const nul = await h.join({ roomId: '!r:s', num: 9, role: 'Track\u0000D' });
+      expect(nul.status).toBe(400);
+      expect(nul.body.error).toMatch(/control characters/);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: '\u001b[31mred' })).body.error).toMatch(/control characters/);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: 'x'.repeat(13) })).body.error).toMatch(/at most 12/);
+      const calls = client.join.mock.calls.length;
+      await h.join({ roomId: '!r:s', num: 9, role: 'Track\u202e E\u200b' });
+      expect(client.join.mock.calls[calls]).toEqual([9, { convo_id: 'c1', role: 'Track E' }]);
+      await h.join({ roomId: '!r:s', num: 9, role: '\u200b\u200b' });
+      expect(client.join.mock.calls[calls + 1]).toEqual([9, { convo_id: 'c1', role: '' }]);
+      await h.join({ roomId: '!r:s', num: 9, role: '\u200dTrack D\u200c ' });
+      expect(client.join.mock.calls[calls + 2]).toEqual([9, { convo_id: 'c1', role: 'Track D' }]);
+      expect(client.join).toHaveBeenCalledTimes(5);
+      const old = fixture({ join: vi.fn(async () => ({ status: 200, data: { mission: joined } })) });
+      const o = await old.h.join({ roomId: '!r:s', num: 9, role: 'hub' });
+      expect(o.status).toBe(200);
+      expect(o.body.role_ignored).toMatch(/does not store roles yet/);
+      const plain = await old.h.join({ roomId: '!r:s', num: 9 });
+      expect(plain.body.role_ignored).toBeUndefined();
+    });
+
     it('leave: validates num, posts convo_id, drops the cache and reports the new current mission', async () => {
       const next = { id: 'ms_3', num: 3, title: 'Other', current: true, active: true };
       const { h, client, session } = fixture({
@@ -806,6 +839,12 @@ describe('missions handlers', () => {
       const a = await rejected.h.update({ roomId: '!r:s', mission: 5, project: 7 });
       expect(a.status).toBe(400);
       expect(a.body.error).toBe('this journal does not support projects yet — it rejected project: 7; deploy the journal projects update');
+      // A 400 naming a field (a name an older journal refuses) is about the
+      // name, not projects: it passes through for formatJournalError.
+      const nameRefused = fixture({ update: vi.fn(async () => ({ status: 400, data: { error: 'bad_request', detail: 'name_too_long' } })) });
+      const n = await nameRefused.h.update({ roomId: '!r:s', mission: 5, project: 7, name: 'n'.repeat(30) });
+      expect(n.status).toBe(400);
+      expect(n.body).toEqual({ error: 'bad_request', detail: 'name_too_long' });
       const ignored = fixture(); // update returns the fixture mission, no project_id key
       const b = await ignored.h.update({ roomId: '!r:s', mission: 5, title: 'T', project: 7 });
       expect(b.status).toBe(200);
@@ -865,7 +904,7 @@ describe('missions handlers', () => {
   });
 
   describe('short mission name (conversations on a mission are named "[xx] <name>")', () => {
-    const BAD = 'name must be a non-empty string of at most 40 characters';
+    const BAD = 'name must be a non-empty string of at most 80 characters';
 
     it('start / create: an optional name, trimmed and sent as `name`; omitted when not given', async () => {
       // The created mission's detail: nobody on it yet (a real unassigned create).
@@ -874,13 +913,13 @@ describe('missions handlers', () => {
       expect(client.start.mock.calls[0][0]).not.toHaveProperty('name');
       expect((await h.start({ roomId: '!r:s', title: 'Full description', name: ' Bridge titles ', idem_key: 'k' })).status).toBe(201);
       expect(client.start.mock.calls[1][0]).toEqual({ title: 'Full description', name: 'Bridge titles', convo_id: 'c1' });
-      expect((await h.create({ roomId: '!r:s', title: 'Full description', name: 'n'.repeat(40) })).status).toBe(201);
-      expect(client.create.mock.calls[0][0]).toEqual({ title: 'Full description', name: 'n'.repeat(40), convo_id: 'c1', attach: false });
+      expect((await h.create({ roomId: '!r:s', title: 'Full description', name: 'n'.repeat(80) })).status).toBe(201);
+      expect(client.create.mock.calls[0][0]).toEqual({ title: 'Full description', name: 'n'.repeat(80), convo_id: 'c1', attach: false });
     });
 
-    it('start / create: a name that is empty, over 40 characters or not a string is 400 and nothing is sent', async () => {
+    it('start / create: a name that is empty, over 80 characters or not a string is 400 and nothing is sent', async () => {
       const { h, client } = fixture();
-      for (const name of ['', '   ', 'n'.repeat(41), 7, null]) {
+      for (const name of ['', '   ', 'n'.repeat(81), 7, null]) {
         const s = await h.start({ roomId: '!r:s', title: 'M', name });
         expect(s.status).toBe(400); expect(s.body.error).toBe(BAD);
         const c = await h.create({ roomId: '!r:s', title: 'M', name });
@@ -894,7 +933,7 @@ describe('missions handlers', () => {
       const { h, client, session } = fixture();
       session.missionId = 'ms_1';
       expect((await h.update({ roomId: '!r:s', name: ' Short ' })).status).toBe(200);
-      expect((await h.update({ roomId: '!r:s', name: 'x'.repeat(41) })).body.error).toBe(BAD);
+      expect((await h.update({ roomId: '!r:s', name: 'x'.repeat(81) })).body.error).toBe(BAD);
       expect((await h.update({ roomId: '!r:s', mission: 5, name: 'Other', title: 'T' })).status).toBe(200);
       expect(client.update.mock.calls).toEqual([['ms_1', { name: 'Short' }], [5, { title: 'T', name: 'Other' }]]);
     });

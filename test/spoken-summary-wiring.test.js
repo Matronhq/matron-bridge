@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { describe, expect, it } from 'vitest';
 import { armReplyRef, settleReplyRef } from '../lib/journal-stream.js';
 import { createTitleSummary } from '../lib/title-summary.js';
@@ -20,10 +21,11 @@ function flushWith(session, { splitMessage = (text) => [text] } = {}) {
   const end = src.indexOf('\n}\n', start) + 2;
   expect(start, 'could not find flushResponse in index.js — this test needs updating').toBeGreaterThan(-1);
   const context = vm.createContext({
+    claudePublish: createClaudePublishGuard(),
     briefContextReport: () => null,
     recordConversationMessage: (s, role, text) => s.chatHistory.push({ role, text }),
     applyFallbackTitle: () => {}, SERVER_LABEL: 'bridge', updateRoomName: () => {},
-    splitMessage, armReplyRef, settleReplyRef,
+    splitMessage, armReplyRef, settleReplyRef, replyTurnCauses: () => null,
   });
   vm.runInContext(src.slice(start, end), context);
   context.flushResponse(session);
@@ -122,7 +124,7 @@ async function runPass(session, answer, { during } = {}) {
       generate: async () => { during?.(); return answer; },
       generateWithModel: async () => { during?.(); return { text: answer, model: 'test-model' }; },
     },
-    summaryModelNag: { maybeFile: () => {} },
+    summaryModelNag: { maybeFile: () => {}, noteFailure: () => {}, noteSuccess: () => {} },
     journalConvoIdFor: () => 'convo', debug: () => {},
     journalUpsertConvo: () => {}, persistSession: () => {},
     journalPublish: (_session, method, payload) => published.push({ method, payload: JSON.parse(JSON.stringify(payload)) }),

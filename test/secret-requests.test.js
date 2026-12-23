@@ -85,6 +85,8 @@ function makeHarness(opts = {}) {
   const items = opts.items ?? makeItems();
   const files = new Map();
   const removed = [];
+  const linkFiles = new Map(); // secretId -> the form link written for a tool
+  const removedLinks = [];
   const touched = [];
   const turns = [];        // injected straight into a live idle session
   const queuedTurns = [];  // parked on session.queuedMessages mid-turn
@@ -117,9 +119,16 @@ function makeHarness(opts = {}) {
       return `/tmp/secrets/${secretId}.txt`;
     }),
     removeSecretFile: (p) => removed.push(p),
+    ...(opts.storeSecret ? { storeSecret: opts.storeSecret } : {}),
+    ...(opts.hasStoredSecret ? { hasStoredSecret: opts.hasStoredSecret } : {}),
     touchSecretFile: (p, mtimeMs) => touched.push({ path: p, mtimeMs }),
     ...(opts.awaitingDelivery ? { awaitingDelivery: opts.awaitingDelivery } : {}),
     listSecretFiles: opts.listSecretFiles ?? (() => []),
+    linkFiles: opts.linkFiles ?? {
+      write: (secretId, link) => { linkFiles.set(secretId, link); return `/tmp/secrets/${secretId}.link`; },
+      remove: (secretId) => { removedLinks.push(secretId); linkFiles.delete(secretId); },
+      list: () => opts.listLinkFiles ?? [...linkFiles.keys()],
+    },
     items,
     generateLink: opts.generateLink
       ?? ((secretId, { multiline }) => `https://viewer.example/secret?token=t-${secretId}${multiline ? '-ml' : ''}`),
@@ -145,7 +154,7 @@ function makeHarness(opts = {}) {
   });
 
   return {
-    store, scheduler, items, files, removed, touched, turns, queuedTurns, notices, chat, resumes, live,
+    store, scheduler, items, files, removed, linkFiles, removedLinks, touched, turns, queuedTurns, notices, chat, resumes, live,
     get saved() { return saved; },
     advance: (ms) => { clock += ms; },
     get clock() { return clock; },
@@ -254,6 +263,46 @@ describe('createSecretRequests.create', () => {
     expect(body.body).toContain('[Enter secret](https://viewer.example/secret?token=t-sec-1)');
     // Owner-only: the link must never reach anyone the mission is shared with.
     expect(body.private).toBe(true);
+    // The same link, structured, for the apps' native input.
+    expect(body.links).toEqual([{ title: 'Enter secret', url: 'https://viewer.example/secret?token=t-sec-1' }]);
+  });
+
+  it('gives people the short link and the apps the form\'s own address', async () => {
+    const h = makeHarness({
+      generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: 'https://viewer.example/secret?token=t-long' }),
+    });
+    const res = await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    const body = h.items.calls.create[0];
+    expect(body.body).toContain('[Enter secret](https://viewer.example/l/abc)');
+    expect(body.body).not.toContain('t-long');
+    // The apps reach /secret itself, which a proxy can open on its own.
+    expect(body.links).toEqual([{ title: 'Enter secret', url: 'https://viewer.example/secret?token=t-long' }]);
+    expect(res.link).toBe('https://viewer.example/l/abc');
+    expect(h.chat[0].info.plain).toContain('https://viewer.example/l/abc');
+    expect(h.chat[0].info.plain).not.toContain('t-long');
+  });
+
+  it('files the browser link alone when the apps\' link would not fit', async () => {
+    const h = makeHarness({ generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: null }) });
+    await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    expect(h.items.calls.create[0].body).toContain('https://viewer.example/l/abc');
+    expect(h.items.calls.create[0].links).toBeUndefined();
+  });
+
+  it('files no link when the viewer is not configured', async () => {
+    const h = makeHarness({ generateLink: () => null });
+    await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    expect(h.items.calls.create[0].links).toBeUndefined();
+  });
+
+  it('says whether a request can still be answered, and only that', async () => {
+    const h = makeHarness();
+    await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    expect(h.store.isPending('sec-1')).toBe(true);
+    expect(h.store.isPending('sec-unknown')).toBe(false);
+    const sub = await h.store.submit('sec-1', 'dummy-value-not-a-secret');
+    expect(sub.ok).toBe(true);
+    expect(h.store.isPending('sec-1')).toBe(false);
   });
 
   it('posts the chat notice with the link and the item number', async () => {
@@ -973,5 +1022,215 @@ describe('submitted file lifetime', () => {
     await (await h.store.submit('sec-1', DUMMY)).done;
     expect(JSON.stringify(seen)).not.toContain(DUMMY);
     expect(JSON.stringify(h.touched)).not.toContain(DUMMY);
+  });
+});
+
+describe('store_as: a secret kept for an MCP extra', () => {
+  const ctx = 'For the CI extra: read-only project token.';
+  const make = () => {
+    const stored = [];
+    const h = makeHarness({ storeSecret: (name, value) => stored.push({ name, value }) });
+    return { h, stored };
+  };
+
+  it('stores the value under the name, writes no agent-readable file, and tells the agent nothing about where', async () => {
+    const { h, stored } = make();
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    h.scheduler.armed.clear();
+    const res = await h.store.submit('sec-1', DUMMY);
+    await res.done;
+    expect(stored).toEqual([{ name: 'ci-token', value: DUMMY }]);
+    expect(h.files.size).toBe(0);
+    expect(res.path).toBeNull();
+    expect(h.turns).toHaveLength(1);
+    expect(h.turns[0].text).toContain('saved as "ci-token"');
+    expect(h.turns[0].text).not.toContain(DUMMY);
+    expect(h.turns[0].text).not.toContain('/tmp/secrets');
+    // No hour-long cleanup timer: the value is the bridge's to keep.
+    expect(h.scheduler.armed.size).toBe(0);
+  });
+
+  it('keeps the name, not a value, in the persisted record', async () => {
+    const { h } = make();
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    expect(JSON.stringify(h.saved)).toContain('ci-token');
+    expect(JSON.stringify(h.saved)).not.toContain(DUMMY);
+  });
+
+  it('leaves the request pending when the store write fails', async () => {
+    const h = makeHarness({ storeSecret: () => { throw new Error('disk full'); } });
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    const res = await h.store.submit('sec-1', DUMMY);
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe(500);
+    expect(h.store.isPending('sec-1')).toBe(true);
+  });
+
+  it('without store_as, behaves as before: a file the agent reads', async () => {
+    const { h, stored } = make();
+    await h.store.create({ label: 'token', context: ctx, roomId: '!room', convoId: 'convo-1' });
+    const res = await h.store.submit('sec-1', DUMMY);
+    await res.done;
+    expect(stored).toEqual([]);
+    expect(h.files.get('sec-1')).toBe(DUMMY);
+    expect(h.turns[0].text).toContain('read it from /tmp/secrets/sec-1.txt');
+  });
+
+  it('rejects a value that is only whitespace and keeps the request pending', async () => {
+    const { h, stored } = make();
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    const res = await h.store.submit('sec-1', '  \r\n ');
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe(400);
+    expect(stored).toEqual([]);
+    expect(h.store.isPending('sec-1')).toBe(true);
+  });
+
+  it('rejects a value with a NUL byte and keeps the request pending', async () => {
+    const { h, stored } = make();
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    const res = await h.store.submit('sec-1', 'abc\0def');
+    expect(res).toMatchObject({ ok: false, status: 400 });
+    expect(res.error).not.toContain('abc');
+    expect(stored).toEqual([]);
+    expect(h.store.isPending('sec-1')).toBe(true);
+  });
+
+  it('says on the item, the chat line and the form that it replaces a stored value', async () => {
+    const labels = [];
+    const h = makeHarness({
+      storeSecret: () => {},
+      hasStoredSecret: (n) => n === 'ci-token',
+      generateLink: (secretId, { label }) => { labels.push(label); return `https://viewer.example/secret?token=${secretId}`; },
+    });
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    expect(h.items.calls.create[0].body).toContain('This replaces the value already stored');
+    expect(h.chat[0].info.plain).toContain('This replaces the stored value.');
+    expect(labels[0]).toContain('replaces the stored value');
+    // The persisted label is the agent's own.
+    expect(h.store.peekForTest('sec-1').label).toBe('CI token');
+  });
+
+  it('does not say so when nothing is stored yet', async () => {
+    const h = makeHarness({ storeSecret: () => {}, hasStoredSecret: () => false });
+    await h.store.create({ label: 'CI token', context: ctx, roomId: '!room', convoId: 'convo-1', storeAs: 'ci-token' });
+    expect(h.items.calls.create[0].body).not.toContain('replaces');
+    expect(h.chat[0].info.plain).not.toContain('replaces');
+  });
+
+  describe('requestSecretForSession', () => {
+    const deps = (calls) => ({
+      getSession: () => ({}),
+      convoIdFor: () => 'convo-1',
+      requests: { create: async (a) => { calls.push(a); return { secretId: 's' }; } },
+      knownStoreNames: () => ['ci-token'],
+    });
+    const data = { label: 'l', context: ctx, roomId: '!room' };
+
+    it('accepts a name some extra refers to', async () => {
+      const calls = [];
+      await requestSecretForSession({ ...data, storeAs: 'ci-token' }, deps(calls));
+      expect(calls[0].storeAs).toBe('ci-token');
+    });
+
+    it('refuses any other name, so the form cannot write arbitrary files', async () => {
+      for (const storeAs of ['other', '../x', 'CI-TOKEN', '']) {
+        const calls = [];
+        const res = await requestSecretForSession({ ...data, storeAs }, deps(calls));
+        expect(res.status).toBe(400);
+        expect(calls).toEqual([]);
+      }
+    });
+
+    it('passes nothing extra when store_as is absent', async () => {
+      const calls = [];
+      await requestSecretForSession(data, deps(calls));
+      expect(calls[0]).toEqual({ label: 'l', context: ctx, roomId: '!room', convoId: 'convo-1', multiline: false });
+    });
+  });
+});
+
+// link_file: an agent hands its own form to a tool that fills it (a
+// credential-delivery script). Agent reads hide viewer links, so the form link
+// reaches the agent only as a private file named by path, never as text.
+describe('createSecretRequests link file', () => {
+  const ask = (h, extra = {}) => h.store.create({ context: CONTEXT, label: 'k', roomId: '!room', convoId: 'c', linkFile: true, ...extra });
+
+  it('writes the form link to a private file and returns only its path', async () => {
+    const h = makeHarness({ generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: 'https://viewer.example/secret?token=t' }) });
+    const res = await ask(h);
+    expect(res.linkFile).toBe('/tmp/secrets/sec-1.link');
+    // The short link people open, which is what a delivery script reads.
+    expect(h.linkFiles.get('sec-1')).toBe('https://viewer.example/l/abc');
+    // Neither the persisted store nor anything else gains the path or a second copy.
+    expect(JSON.stringify(h.saved)).not.toContain('.link');
+  });
+
+  it('writes no file unless asked', async () => {
+    const h = makeHarness();
+    const res = await h.store.create({ context: CONTEXT, label: 'k', roomId: '!room', convoId: 'c' });
+    expect(res.linkFile).toBeUndefined();
+    expect(h.linkFiles.size).toBe(0);
+  });
+
+  it('refuses before filing anything when there is no viewer link to write', async () => {
+    const h = makeHarness({ generateLink: () => null });
+    const res = await ask(h);
+    expect(res.status).toBe(409);
+    expect(res.error).toMatch(/viewer/);
+    expect(h.items.calls.create).toEqual([]);
+    expect(h.chat).toEqual([]);
+    expect(h.saved).toBeNull();
+  });
+
+  it('refuses before filing anything when the file cannot be written', async () => {
+    const h = makeHarness({ linkFiles: { write: () => { throw new Error('disk full'); }, remove: () => {}, list: () => [] } });
+    const res = await ask(h);
+    expect(res.status).toBe(500);
+    expect(res.error).toMatch(/disk full/);
+    expect(h.items.calls.create).toEqual([]);
+    expect(h.saved).toBeNull();
+    expect(h.scheduler.armed.size).toBe(0);
+  });
+
+  it('removes the file when the form is submitted', async () => {
+    const h = makeHarness();
+    await ask(h);
+    await h.store.submit('sec-1', DUMMY);
+    expect(h.removedLinks).toEqual(['sec-1']);
+  });
+
+  it('removes the file when a stored secret is submitted', async () => {
+    const h = makeHarness({ storeSecret: () => {} });
+    await ask(h, { storeAs: 'circleci-token' });
+    await h.store.submit('sec-1', DUMMY);
+    expect(h.removedLinks).toEqual(['sec-1']);
+  });
+
+  it('returns no path when the form was submitted while its item was still being filed', async () => {
+    let h;
+    const items = makeItems();
+    const create = items.create;
+    items.create = async (body) => { await h.store.submit('sec-1', DUMMY); return create(body); };
+    h = makeHarness({ items });
+    const res = await ask(h);
+    expect(res.alreadySubmitted).toBe(true);
+    expect(res.linkFile).toBeUndefined();
+    expect(h.removedLinks).toEqual(['sec-1']);
+  });
+
+  it('removes the file when the request expires', async () => {
+    const h = makeHarness();
+    await ask(h);
+    await h.scheduler.fireDue(SECRET_REQUEST_TTL_MS);
+    expect(h.removedLinks).toEqual(['sec-1']);
+  });
+
+  it('removes files left by requests that ended while the bridge was down, and keeps live ones', async () => {
+    const h = makeHarness();
+    await ask(h);
+    const restored = makeHarness({ initial: h.saved, listLinkFiles: ['sec-1', 'sec-gone'] });
+    restored.store.init();
+    expect(restored.removedLinks).toEqual(['sec-gone']);
   });
 });

@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'fs';
-import { createAgentChatHandlers, probeJoinedRoom } from '../lib/agent-chat.js';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { z } from 'zod';
+import { readApiHeaderFile, explainUnauthorized } from '../lib/api-header-file.js';
+import { createAgentChatHandlers, probeJoinedRoom, roomTitleFor } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { formatMuteAnnouncement, parseMuteAnnouncement, PEER_MUTED_SEND_NOTE } from '../lib/room-delivery.js';
 
@@ -28,7 +33,7 @@ function makeFixture(overrides = {}) {
     fetchRoster: async () => ROSTER,
     fetchMessages: async () => ({ events: [] }),
     upsertConvo: (convoId, opts) => calls.push({ call: 'upsertConvo', convoId, opts }),
-    publishText: (convoId, payload) => calls.push({ call: 'publishText', convoId, payload }),
+    publishText: (convoId, payload, options) => calls.push({ call: 'publishText', convoId, payload, ...(options?.idemKey ? { idemKey: options.idemKey } : {}) }),
     ...overrides.publisher,
   };
   const registry = createAgentRooms({ log: { warn: () => {} } });
@@ -469,11 +474,64 @@ describe('createAgentChatHandlers', () => {
       expect(calls).toEqual([]);
     });
 
-    it('caps the title at 120 chars', async () => {
+    it('cuts a long topic to 24 characters with an ellipsis in the title, and keeps the full topic for the invite', async () => {
+      const { handlers, calls, invites } = makeFixture();
+      await handlers.chatStart({ ...good, topic: 'New-look web build live on main vps' });
+      expect(calls[0].opts.title).toBe('M:ab ↔️ box-2 — New-look web build live…');
+      expect(invites.invite.mock.calls[0][0].topic).toBe('New-look web build live on main vps');
+    });
+
+    it('leaves a topic of 24 characters or fewer alone', async () => {
+      const { handlers, calls } = makeFixture();
+      await handlers.chatStart({ ...good, topic: 'x'.repeat(24) });
+      expect(calls[0].opts.title).toBe(`M:ab ↔️ box-2 — ${'x'.repeat(24)}`);
+    });
+
+    it('caps the whole title at 48 chars', async () => {
       const { handlers, calls } = makeFixture();
       await handlers.chatStart({ ...good, topic: 'x'.repeat(300) });
       expect(calls[0].opts.title.startsWith('M:ab ↔️ box-2 — xxx')).toBe(true);
-      expect(calls[0].opts.title).toHaveLength(120);
+      expect(calls[0].opts.title.length).toBeLessThanOrEqual(48);
+    });
+
+    it('roomTitleFor: participants survive, the topic gets what is left and always shows an ellipsis when shortened', () => {
+      expect(roomTitleFor('D:ab ↔️ E:cd', 'ci triage')).toBe('D:ab ↔️ E:cd — ci triage');
+      // A 30-char head leaves 15 for the topic (48 - 30 - 3).
+      const head = `D:ab ↔️ 👤 ${'p'.repeat(20)}`;
+      expect([...head]).toHaveLength(30);
+      const t = roomTitleFor(head, 'x'.repeat(20));
+      expect(t).toBe(`${head} — ${'x'.repeat(14)}…`);
+      expect([...t]).toHaveLength(48);
+      // A topic shortened only by the 48 budget (under 24 chars) still shows the ellipsis.
+      expect(roomTitleFor(head, 'y'.repeat(16))).toMatch(/…$/);
+      // No room for a topic: participants alone.
+      const wide = `D:ab ↔️ 👤 ${'p'.repeat(34)}`;
+      expect(roomTitleFor(wide, 'topic')).toBe(wide);
+      // Participants alone over the cap: cut as before.
+      const huge = `D:ab ↔️ 👤 ${'p'.repeat(64)}`;
+      expect([...roomTitleFor(huge, 'topic')]).toHaveLength(48);
+      expect(roomTitleFor(head, '')).toBe(head);
+    });
+
+    it('roomTitleFor cuts a topic on a grapheme boundary, never inside a ZWJ emoji', () => {
+      const topic = `${'a'.repeat(22)}👩‍💻 and more`;
+      const t = roomTitleFor('D:ab ↔️ E:cd', topic);
+      expect(t).toBe(`D:ab ↔️ E:cd — ${'a'.repeat(22)}…`);
+      expect(t).not.toContain('👩');
+      const fit = roomTitleFor('D:ab ↔️ E:cd', `${'a'.repeat(19)}👩‍💻 tail`);
+      expect(fit).toBe(`D:ab ↔️ E:cd — ${'a'.repeat(19)}👩‍💻…`);
+    });
+
+    it('a talk request to a 20-character person keeps the whole name and cuts the topic to what is left', async () => {
+      // startTalk → roomTitleFor end to end: no target_convo_id, a person only.
+      const person = 'p'.repeat(20);
+      const { handlers, calls } = makeFixture({ inviteOutcome: { kind: 'pending_quiet' } });
+      const res = await handlers.chatStart({ roomId: '!sess', person, topic: 'x'.repeat(100), justification: 'j', message: 'hello' });
+      expect(res.status).toBe(200);
+      const title = calls.find((c) => c.call === 'upsertConvo').opts.title;
+      // 'M:ab ↔️ 👤 ' + 20-char name = 30 code points, so 48 - 30 - 3 = 15 are left for the topic.
+      expect(title).toBe(`M:ab ↔️ 👤 ${person} — ${'x'.repeat(14)}…`);
+      expect([...title]).toHaveLength(48);
     });
 
     it('400s a non-string topic before any side effect', async () => {
@@ -1639,7 +1697,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     // same reason the short-circuit exists).
     // The consumed reply still reaches the running turn's causes first, the
     // Coordinator's included.
-    expect(indexSrc).toMatch(/if \(!person && roomReplyWaiters\.resolve\(replyWaiterKey\(frame\.convo_id, room\.sessionRoomId\), \{ from, body \}\)\) \{\n {4}joinHeldTurn\(session, \[roomMessageCause\(frame\.convo_id, frame\.seq\)\]\);\n {4}return;\n {2}\}[\s\S]{0,3000}roomDelivery\.deliver\(/);
+    expect(indexSrc).toMatch(/if \(!person && roomReplyWaiters\.resolve\(replyWaiterKey\(frame\.convo_id, room\.sessionRoomId\), \{ from, body \}\)\) \{\n {4}joinHeldTurn\(session, \[roomFrameCause\(frame\.convo_id, frame\.seq, frame\.idem\)\]\);\n {4}return;\n {2}\}[\s\S]{0,3000}roomDelivery\.deliver\(/);
   });
 
   it('holds inbound join_requests in pendingJoinRequests, never the rooms registry (C1)', () => {
@@ -1887,6 +1945,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     ['agent_chat_accept', '/agent-chat-accept', ['roomId: ROOM_ID', 'room_id']],
     ['agent_chat_refuse', '/agent-chat-refuse', ['roomId: ROOM_ID', 'room_id', 'reason']],
     ['agent_chat_join', '/agent-chat-join', ['roomId: ROOM_ID', 'room_id', 'justification']],
+    ['agent_chat_invite', '/agent-chat-invite', ['roomId: ROOM_ID', 'room_id', 'target_convo_id', 'justification']],
     ['agent_chat_mute', '/agent-chat-mute', ['roomId: ROOM_ID', 'room_id', 'reason']],
     ['agent_chat_unmute', '/agent-chat-unmute', ['roomId: ROOM_ID', 'room_id']],
     ['agent_chat_read', '/agent-chat-read', ['roomId: ROOM_ID', 'room_id', 'limit']],
@@ -1902,6 +1961,40 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
       const block = toolBlock(name);
       expect(block, `${name} fetches ${path}`).toContain('${BRIDGE_API}' + path + '`');
       for (const key of keys) expect(block, `${name} body carries ${key}`).toContain(key);
+    }
+  });
+
+  it.each([
+    ['agent_sessions', '/agent-sessions', {}],
+    ['agent_chat_invite', '/agent-chat-invite', { room_id: 'room-1', target_convo_id: 'convo-remote', justification: 'Review together' }],
+  ])('%s sends the session token through the authenticated bridge helper', async (name, route, args) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'agent-chat-auth-'));
+    try {
+      const headerFile = path.join(dir, 'session.header');
+      writeFileSync(headerFile, 'X-Matron-Session-Token: session-test-token\n', { mode: 0o600 });
+      const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ sessions: [], status: 'accepted' }) }));
+      let handler;
+      const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
+      runInNewContext(`${helper}\nserver.tool(\n${toolBlock(name)}`, {
+        server: { tool: (_name, _description, _schema, callback) => { handler = callback; } },
+        z, fetch, readApiHeaderFile, explainUnauthorized,
+        process: { env: { MATRON_BRIDGE_API_HEADER_FILE: headerFile } },
+        BRIDGE_API: 'http://127.0.0.1:9802', ROOM_ID: '!sess',
+        describeRoomOutcome: () => 'accepted',
+      });
+      const result = await handler(args);
+      expect(result.content[0].text).not.toMatch(/^Error:/);
+      expect(fetch).toHaveBeenCalledOnce();
+      const [url, options] = fetch.mock.calls[0];
+      expect(url).toBe(`http://127.0.0.1:9802${route}`);
+      expect(options.method).toBe('POST');
+      expect(options.headers).toEqual({
+        'Content-Type': 'application/json',
+        'X-Matron-Session-Token': 'session-test-token',
+      });
+      expect(JSON.parse(options.body)).toMatchObject({ roomId: '!sess', ...args });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -2015,7 +2108,23 @@ describe('local (same-bridge) rooms', () => {
       const id = localRoom(f);
       const res = await f.handlers.chatSend({ roomId: '!guest', room_id: id, message: 'hello owner' });
       expect(res.status).toBe(200);
-      expect(f.routeLocalRoomMessage).toHaveBeenCalledWith(id, '!guest', 'hello owner');
+      expect(f.routeLocalRoomMessage).toHaveBeenCalledWith(id, '!guest', 'hello owner', expect.any(String));
+    });
+
+    it('publishes and hands off a same-bridge message under ONE idem key', async () => {
+      const f = makeFixture();
+      const id = localRoom(f);
+      await f.handlers.chatSend({ roomId: '!guest', room_id: id, message: 'hello owner' });
+      const pub = f.calls.find((c) => c.call === 'publishText' && c.payload.body === 'hello owner');
+      expect(pub.idemKey).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+      expect(f.routeLocalRoomMessage.mock.calls.at(-1)[3]).toBe(pub.idemKey);
+    });
+
+    it('a remote room publishes with no idem key of its own', async () => {
+      const f = makeFixture();
+      f.rooms.record('room-r', { role: 'guest', state: 'joined', sessionRoomId: '!sess' });
+      await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-r', message: 'hi' });
+      expect(f.calls.find((c) => c.call === 'publishText' && c.payload.body === 'hi').idemKey).toBeUndefined();
     });
 
     it('does NOT route remote rooms locally', async () => {
@@ -2155,7 +2264,7 @@ describe('chatStart reuse (one room per session pair)', () => {
     expect(again.body.note).toMatch(/existing room reused/);
     // A same-bridge peer never hears the journal echo of an own-device agent
     // frame, so the reused-room publish has to take the local hop too.
-    expect(routeLocalRoomMessage).toHaveBeenCalledWith(first.body.room_id, '!sess', good.message);
+    expect(routeLocalRoomMessage).toHaveBeenCalledWith(first.body.room_id, '!sess', good.message, expect.any(String));
     // …and from the guest's side too: the pair keeps one chat, whichever end
     // asks. The guest names the OWNER's conversation as its target, which is a
     // different targetConvoId — so a local room can only be keyed on the two
@@ -2597,7 +2706,7 @@ describe('mute wiring (source inspection)', () => {
 
   it('the unmute tap takes the local hop so a same-bridge peer AGENT hears it', () => {
     const body = fnBody('resolveRoomMuteTap');
-    expect(body).toMatch(/room\.guestSessionRoomId != null[\s\S]{0,300}routeLocalRoomMessage\(roomId, sessionKey, line\)/);
+    expect(body).toMatch(/room\.guestSessionRoomId != null[\s\S]{0,300}routeLocalRoomMessage\(roomId, sessionKey, line, idemKey\)/);
   });
 
   it('reserves the card identity BEFORE publishing it, and offers the room-scoped value', () => {
@@ -2752,10 +2861,10 @@ describe('review findings (mute + reuse seams)', () => {
       guestSessionRoomId: '!guest', guestState: 'joined', peerDeviceId: 1, title: 'M:ab ↔️ M:cd',
     });
     await f.handlers.chatMute({ roomId: '!sess', room_id: 'room-l', reason: 'looping' });
-    expect(f.routeLocalRoomMessage).toHaveBeenCalledWith('room-l', '!sess', expect.stringMatching(/^🔇 /));
+    expect(f.routeLocalRoomMessage).toHaveBeenCalledWith('room-l', '!sess', expect.stringMatching(/^🔇 /), expect.any(String));
     f.routeLocalRoomMessage.mockClear();
     await f.handlers.chatUnmute({ roomId: '!sess', room_id: 'room-l' });
-    expect(f.routeLocalRoomMessage).toHaveBeenCalledWith('room-l', '!sess', expect.stringMatching(/^🔊 /));
+    expect(f.routeLocalRoomMessage).toHaveBeenCalledWith('room-l', '!sess', expect.stringMatching(/^🔊 /), expect.any(String));
   });
 
   it('mutes from the GUEST binding of a local room, announcing to the owner', async () => {

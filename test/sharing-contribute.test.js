@@ -121,6 +121,14 @@ describe('contributor writes', () => {
     expect((await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'task', title: 't', attachments: ['a.png'] })).body.error).toMatch(/files do not cross/);
     expect((await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'question', title: 't', actions: ['Go'] })).body.error).toMatch(/buttons/);
     expect((await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'notice', title: 't' })).body.error).toMatch(/notice is the owner's/);
+    // The secret label is the bridge's own, on another person's mission too.
+    const spoof = await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'question', title: 'Key', labels: ['Secret'], links: [{ url: 'https://example.com/x', title: 'Enter secret' }] });
+    expect(spoof.status).toBe(400);
+    expect(spoof.body.error).toMatch(/reserved/);
+    const setup = await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'task', title: 'Key', labels: ['approval-key-setup'] });
+    expect(setup.status).toBe(400);
+    expect(setup.body.error).toMatch(/reserved/);
+    expect(client.contribItem).not.toHaveBeenCalled();
     await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'task', title: 'Book the band', labels: ['music'] });
     expect(client.contribItem).toHaveBeenCalledWith('ms_9', { kind: 'task', title: 'Book the band', convo_id: 'c-1', labels: ['music'] });
   });
@@ -233,6 +241,12 @@ describe('attribution of another person\'s writes', () => {
     expect(t).toMatch(/\[bob's agent, /);
     expect(t).toMatch(/\[alice's agent, /);
     expect(t).toMatch(/contribute access can you comment/);
+  });
+
+  it('a shared item says when an attachment has expired', () => {
+    const t = formatSharedItemDetail({ item: { id: 'it_1', num: 12, title: 'T', owner: { name: 'alice' }, shared_via: 'grant' },
+      comments: [{ author: 'user', body: '', created_at: 1, attachments: [{ blob_ref: 'b1', name: 'shot.png', mime: 'image/png', size: 2, expired: true }] }] });
+    expect(t).toContain('shot.png (image/png) — expired: the journal deleted the file to free space');
   });
 
   it('grant lines show a done hand-over, a project and a raise', () => {

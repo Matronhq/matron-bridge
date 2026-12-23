@@ -20,6 +20,17 @@ const DOMAIN = `gui/${UID}`;
 
 let dir;
 let calls;
+// Pids of the bridges restart.sh started with nohup, stopped before cleanup.
+let started = [];
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 function stub(name, body) {
   const file = path.join(dir, 'stubs', name);
@@ -40,6 +51,8 @@ function run({ services = '', kickstartExit = 0, servicePid = '', portPids = '' 
       FAKE_PORT_PIDS: String(portPids),
     },
   });
+  const pid = /Bridge started with PID: (\d+)/.exec(res.stdout ?? '')?.[1];
+  if (pid) started.push(Number(pid));
   const log = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) : [];
   return { ...res, log };
 }
@@ -62,7 +75,7 @@ describe.skipIf(process.platform === 'win32')('restart.sh on a launchd install',
     stub('pkill', 'exit 1');
     stub('pgrep', 'exit 1');
     stub('lsof', 'exit 1');
-    stub('sleep', 'exit 0');
+    stub('sleep', 'exit 0'); // records each call in CALLS
     // launchd knows the services listed in FAKE_LAUNCHD_SERVICES.
     stub('launchctl', [
       'case "$1" in',
@@ -75,8 +88,22 @@ describe.skipIf(process.platform === 'win32')('restart.sh on a launchd install',
     ].join('\n'));
   });
 
-  afterEach(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+  afterEach(async () => {
+    // The bridge restart.sh starts with nohup can still be creating files in
+    // `dir` (its log, its start line) as cleanup runs: a loaded runner may
+    // schedule it well after restart.sh returns, and the rmdir then failed
+    // with ENOTEMPTY. Stop it and wait for it to exit first.
+    for (const pid of started) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+    const deadline = Date.now() + 5000;
+    while (started.some(alive) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    started = [];
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('restarts the installed service through launchd and starts no copy of its own', () => {
@@ -144,5 +171,36 @@ describe.skipIf(process.platform === 'win32')('restart.sh on a launchd install',
     }
     expect(readLog()).toContain(started);
     expect(res.status).toBe(0);
+  });
+
+  // The bridge waits for a slow limits read before it frees the port on
+  // SIGTERM, so restart.sh polls for the port rather than sleeping once.
+  function holdPort(freeAfter) {
+    // Pid that cannot exist, so the script's `kill` is a harmless no-op.
+    stub('lsof', [
+      'n=$(cat "$CALLS.lsof" 2>/dev/null || echo 0)',
+      'echo $((n + 1)) > "$CALLS.lsof"',
+      `[ "$n" -lt ${freeAfter} ] && { echo 2147483646; exit 0; }`,
+      'exit 1',
+    ].join('\n'));
+  }
+
+  it('waits for a slow shutdown to free the port, then starts the bridge', () => {
+    holdPort(12);
+    const res = run({ services: '' });
+
+    expect(res.stdout).not.toContain('still in use');
+    expect(res.log.filter((l) => l.startsWith('sleep 0.5')).length).toBeGreaterThan(5);
+    expect(res.status).toBe(0);
+  });
+
+  it('gives up with an error when the port never frees', () => {
+    holdPort(1000);
+    const res = run({ services: '' });
+
+    expect(res.stdout).toContain('Port 9802 still in use after cleanup');
+    expect(res.log.filter((l) => l.startsWith('sleep 0.5'))).toHaveLength(30);
+    expect(res.log.filter((l) => l.startsWith('bridge-started'))).toEqual([]);
+    expect(res.status).toBe(1);
   });
 });
