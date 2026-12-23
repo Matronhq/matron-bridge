@@ -166,7 +166,6 @@ import { INFLIGHT_MEDIA_REPLACE_REFUSAL } from './lib/session-replace-guard.js';
 import {
   resolveInteractive,
   resolveModel,
-  resolveEffort,
   normalizeModeArg,
   modeLabel,
   modeButtons,
@@ -177,13 +176,14 @@ import {
   shouldRunEffortFlowReturn,
   effortFlowHoldsInput,
 } from './lib/session-mode.js';
-import { switchEffortInSession, planPrintEffortSwitch, effortButtons, effortOptions, effortLabel, VALID_EFFORT_HINT, isSpawnEffortArg, normalizeEffortArg, VALID_SPAWN_EFFORT_HINT } from './lib/effort-command.js';
+import { resolveClaudeSpawnEffort, switchEffortInSession, planPrintEffortSwitch, effortButtons, effortOptions, effortLabel, VALID_EFFORT_HINT, isSpawnEffortArg, normalizeEffortArg, VALID_SPAWN_EFFORT_HINT } from './lib/effort-command.js';
 import {
   noteEffortWrite,
   noteEffortConfirmationPrompt,
   noteEffortConfirmationAnswer,
   noteEffortIdle,
   trackedEffort,
+  chosenEffort,
   armEffortAutoConfirm,
   effortAutoConfirmResponse,
 } from './lib/effort-tracker.js';
@@ -454,11 +454,12 @@ const DEFAULT_EFFORT = (() => {
 // The `--effort` for a Claude spawn: the explicit option (a spawn's or the
 // Coordinator's pick, or the live level a recreate carries), else the
 // room's persisted level, else the user's default effort, else
-// DEFAULT_EFFORT on a fresh start (defaultEffortNow). null as the option
-// means "no flag" outright, like options.model === null.
-function spawnEffortFor({ option, persisted, resumed }) {
-  if (option === null) return undefined;
-  return resolveEffort({ option, persisted: persisted?.claudeEffort, fallback: defaultEffortNow(), resumed, isSpawnLevel: isSpawnEffortArg });
+// DEFAULT_EFFORT on a fresh start (defaultEffortNow), else xhigh when
+// `model` (the spawn's --model) is an Opus-family model and nothing chose a
+// level (resolveClaudeSpawnEffort). null as the option means "no flag"
+// outright, like options.model === null. Returns { level, implied }.
+function spawnEffortFor({ option, persisted, resumed, model }) {
+  return resolveClaudeSpawnEffort({ option, persisted: persisted?.claudeEffort, fallback: defaultEffortNow(), resumed, model });
 }
 const CODEX_SANDBOX_MODE = normalizeCodexSandbox(process.env.CODEX_SANDBOX_MODE || 'danger-full-access');
 const CODEX_NETWORK_ACCESS = normalizeCodexNetworkAccess(process.env.CODEX_NETWORK_ACCESS);
@@ -2009,7 +2010,8 @@ function persistSession(roomId, sessionId, workdir, originRoomId, extra) {
   // so a resume passes it back as --effort (spawnEffortFor). Only a live
   // Claude session speaks for it: a Codex session keeps its own effort in
   // agentSessions.codex and leaves this one alone.
-  if (live && live.agent === AGENT_CLAUDE) derived.claudeEffort = trackedEffort(live);
+  // The implied Opus default is not a choice and is left out (chosenEffort).
+  if (live && live.agent === AGENT_CLAUDE) derived.claudeEffort = chosenEffort(live);
   // The last gauge, so a resumed session knows whether to compact before it
   // carries on (lib/auto-resume.js shouldCompactBefore).
   if (live && Number.isFinite(live._lastContextTokens)) derived._lastContextTokens = live._lastContextTokens;
@@ -3459,7 +3461,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   if (printModel) {
     args.push('--model', printModel);
   }
-  const printEffort = spawnEffortFor({ option: options.effort, persisted: persistedMode, resumed: identity.resumed });
+  const { level: printEffort, implied: printEffortImplied } = spawnEffortFor({ option: options.effort, persisted: persistedMode, resumed: identity.resumed, model: printModel });
   if (printEffort) args.push('--effort', printEffort);
   // Auto mode needs Opus 4.6+/Sonnet 4.6+/Fable-class models; Haiku-class
   // sessions fall back to `default` permission mode and prompt for far more.
@@ -3518,7 +3520,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     roomId,
     coordinator: !!options.coordinator,
     // Known from the first turn when the spawn passed --effort (lib/effort-tracker.js).
-    _effort: { level: printEffort || null, pending: null, awaitingConfirm: false },
+    _effort: { level: printEffort || null, implied: printEffortImplied, pending: null, awaitingConfirm: false },
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -4489,7 +4491,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   if (model) {
     claudeArgs.push('--model', model);
   }
-  const ivEffort = spawnEffortFor({ option: options.effort, persisted: persistedForRoom, resumed: identity.resumed });
+  const { level: ivEffort, implied: ivEffortImplied } = spawnEffortFor({ option: options.effort, persisted: persistedForRoom, resumed: identity.resumed, model });
   if (ivEffort) claudeArgs.push('--effort', ivEffort);
 
   // Child env (lib/spawn-env.js): same shape as the print spawn.
@@ -4540,7 +4542,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     iv,
     roomId,
     coordinator: !!options.coordinator,
-    _effort: { level: ivEffort || null, pending: null, awaitingConfirm: false },
+    _effort: { level: ivEffort || null, implied: ivEffortImplied, pending: null, awaitingConfirm: false },
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -16359,8 +16361,9 @@ function recreateSession(roomId, overrides, { sendReply }) {
     model: recreateSpawnModel({ agent: existing.agent, currentModel: existing._modelAlias || existing.currentModel, pendingModel: existing._coordinatorModel }),
     // The live Claude effort rides the swap as the replacement's --effort
     // (a committed /effort is not on disk until the next persist). Unknown
-    // leaves it to the persisted level.
-    ...(existing.agent === AGENT_CLAUDE && trackedEffort(existing) ? { effort: trackedEffort(existing) } : {}),
+    // leaves it to the persisted level, as does the implied Opus default,
+    // which the replacement works out again for its own model.
+    ...(existing.agent === AGENT_CLAUDE && chosenEffort(existing) ? { effort: chosenEffort(existing) } : {}),
     ...overrides,
   });
   next.sendCallback = sendReply;
