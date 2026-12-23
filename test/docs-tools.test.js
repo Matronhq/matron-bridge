@@ -65,8 +65,17 @@ describe('Docs authority', () => {
   });
 
   it('hides the tools when the journal refuses a locally eligible chat', async () => {
-    const { handle } = setup(vi.fn(() => json({ error: 'not_found' }, 404)));
+    const f = vi.fn(() => json({ error: 'not_found' }, 404));
+    const { handle } = setup(f);
     expect((await handle('available', {})).status).toBe(404);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the tools when the journal still refuses a spawned chat after rechecking', async () => {
+    const f = vi.fn(() => json({ error: 'not_found' }, 404));
+    const { handle } = setup(f, { session: { spawnedByAgent: true } });
+    expect(await handle('available', {})).toMatchObject({ status: 404 });
+    expect(f).toHaveBeenCalledTimes(2);
   });
 
   it('keeps discovery valid when the first owner turn starts during the check', async () => {

@@ -9,6 +9,9 @@ eligible mission, newest edit first.
 
 Claude Code and Codex app-server sessions get the Docs tools when the journal
 announces support and confirms access to the chat at tool server startup.
+Detached sessions spawned by another agent use their own chat. The bridge
+rechecks an initial journal 404 once during startup to give the journal time
+to register the new chat.
 Restart the session if it started before Docs became available. Each call
 uses the authenticated session's conversation and checks current eligibility.
 Docs are unavailable in Coordinator, system, inbound, integration, child,
