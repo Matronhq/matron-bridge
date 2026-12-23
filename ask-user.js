@@ -1969,7 +1969,7 @@ if (await docsAvailable()) {
     inputSchema: z.strictObject({ doc_id: docId.optional(), cursor: z.string().optional() }),
   }, (args) => callDocs('read', args));
   server.registerTool('docs_edit', {
-    description: 'Replace a private document’s Markdown and optionally its title. Read the complete current version first and use its version as base_version.',
+    description: 'Replace a private document’s Markdown and optionally its title. Read the complete current version first and use its version as base_version. If the read shows a hidden viewer link, confirm with the owner before replacing the content.',
     inputSchema: z.strictObject({ doc_id: docId, base_version: z.number().int().positive(), markdown, title: title.optional() }),
   }, (args) => callDocs('edit', args));
 }

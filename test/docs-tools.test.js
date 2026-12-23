@@ -63,6 +63,15 @@ describe('Docs authority', () => {
     expect((await handle('available', {})).status).toBe(404);
   });
 
+  it('keeps discovery valid when the first owner turn starts during the check', async () => {
+    const f = vi.fn(() => {
+      session.currentTurn = {};
+      return json({ docs: [] });
+    });
+    const { handle, session } = setup(f);
+    expect(await handle('available', {})).toEqual({ status: 204 });
+  });
+
   it('keeps Docs arguments out of permission cards and foreign turns even with an allowance', async () => {
     const toolName = 'mcp__ask-user__docs_create';
     const allowances = new Map([[actionHash(toolName, write), { itemId: 'item-sample' }]]);

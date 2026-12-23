@@ -26,7 +26,8 @@ Read the full document before editing it. If the tool says **This doc changed.
 Read the latest version and try again.**, reread it and apply the intended changes
 to that version. A write that leaves the title and Markdown unchanged keeps the
 same version. The bridge hides private viewer links in agent reads before
-splitting the text into chunks.
+splitting the text into chunks. The agent should confirm with the owner before
+replacing a document that contains a hidden link.
 
 Use paragraphs, headings, bold, italics, inline code, lists, checkboxes,
 tables, fenced code blocks, quotes, and HTTP, HTTPS, mailto, or app links.

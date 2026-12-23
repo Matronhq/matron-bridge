@@ -3645,9 +3645,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
       // Tool arguments can arrive in unnamed deltas, and tool results are
       // keyed by call ID. Keep payloads from those records out of diagnostics.
       if (event.event?.delta?.type === 'input_json_delta'
-          || event.message?.content?.some?.((b) => b.type === 'tool_result' || isDocsTool(b.name))
+          || event.message?.content?.some?.((b) => b?.type === 'tool_result' || isDocsTool(b?.name))
           || isDocsTool(event.event?.content_block?.name)
-          || event.permission_denials?.some?.((d) => isDocsTool(d.tool_name))) {
+          || event.permission_denials?.some?.((d) => isDocsTool(d?.tool_name))) {
         debug('Event:', event.type);
       } else {
         debug('Event:', JSON.stringify(event));
