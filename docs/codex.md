@@ -184,9 +184,11 @@ To enable it on a box, give the bridge a DeepInfra key — either `DEEPINFRA_API
 **Read this before enabling them.** Much of what keeps an agent session safe is the model's own judgement: declining a harmful request, and treating text it reads in a web page, an issue or an email as information, not as orders. These models are built to comply. By default a Codex session has no sandbox and no approval prompts, so such a session can do anything the box's credentials allow. So:
 
 - Put the key only on a box that holds no production credentials and no data you would not send to the provider. The key is per box; a box without one never shows or runs these models. This is the main control.
-- The bridge refuses these models for the Coordinator: they are not in its picker, `/model` to one is refused, a Coordinator turn that would run one fails before it starts, and the Coordinator's process is not given the key.
+- The bridge refuses these models for the Coordinator: they are not in its picker, `/model` to one is refused, a Coordinator turn that would run one fails before it starts, and the key is taken out of the Coordinator process's environment.
 - The bridge refuses a turn another person starts (see below) while the session's model is one of these. The other person's message stays in the room or on the item; the user is told why.
 - Set a spend limit on the key at the provider. As with any provider key, the session's process can read it.
+
+These models need the app-server transport; on the legacy exec transport they are not offered and a switch to one is refused.
 
 The checks are on the model ids the bridge offers. A model you add to your own Codex configuration under another provider is not covered.
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { codexProviderOverrides, codexProviderId, isRestrictedModel, restrictedModelRefusal,
-  codexProviderKeyEnv, codexProviderModelOptions } from '../lib/codex-providers.js';
+  withCodexProviderKeys, codexProviderModelOptions } from '../lib/codex-providers.js';
 
 const env = { DEEPINFRA_API_KEY: 'sk-test', ABLITERATION_API_KEY: 'ak-test' };
 
@@ -25,21 +25,25 @@ describe('restricted models', () => {
     expect(restrictedModelRefusal('arlen-1')).toBeNull();
     expect(restrictedModelRefusal('arlen-1', { coordinator: true })).toMatch(/Coordinator/);
     expect(restrictedModelRefusal('arlen-1', { guest: true })).toMatch(/another person/);
-    expect(restrictedModelRefusal('gpt-test', { coordinator: true, guest: true })).toBeNull();
+    expect(restrictedModelRefusal('arlen-1', { appServer: false })).toMatch(/app-server/);
+    expect(restrictedModelRefusal('gpt-test', { coordinator: true, guest: true, appServer: false })).toBeNull();
   });
 });
 
 describe('keys and picker options', () => {
   it('hands an ordinary session every configured key', () => {
-    expect(codexProviderKeyEnv(env)).toEqual(env);
-    expect(codexProviderKeyEnv({})).toEqual({});
+    expect(withCodexProviderKeys({ PATH: '/bin' }, { baseEnv: env })).toEqual({ PATH: '/bin', ...env });
+    expect(withCodexProviderKeys({ PATH: '/bin' }, { baseEnv: {} })).toEqual({ PATH: '/bin' });
   });
-  it('keeps the restricted provider\'s key and models from the Coordinator', () => {
-    expect(codexProviderKeyEnv(env, { coordinator: true })).toEqual({ DEEPINFRA_API_KEY: 'sk-test' });
+  it('keeps the restricted provider\'s key and models from the Coordinator, inherited ones too', () => {
+    const inherited = { PATH: '/bin', ABLITERATION_API_KEY: 'ak-inherited', ABLITERATION_API_KEY_FILE: '/keys/abl' };
+    expect(withCodexProviderKeys(inherited, { coordinator: true, baseEnv: env })).toEqual({ PATH: '/bin', DEEPINFRA_API_KEY: 'sk-test' });
+    expect(inherited.ABLITERATION_API_KEY).toBe('ak-inherited'); // the caller's object is not changed
     const values = codexProviderModelOptions(env, { coordinator: true }).map(o => o.value);
     expect(values).toContain('deepseek-ai/DeepSeek-V4.1-Flash');
     expect(values).not.toContain('arlen-1');
     expect(codexProviderModelOptions(env).map(o => o.value)).toContain('arlen-1');
+    expect(codexProviderModelOptions(env, { appServer: false }).map(o => o.value)).not.toContain('arlen-1');
     expect(codexProviderModelOptions({})).toEqual([]);
   });
 });

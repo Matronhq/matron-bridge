@@ -365,7 +365,7 @@ import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, valida
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
-import { codexProviderKeyEnv, restrictedModelRefusal } from './lib/codex-providers.js';
+import { withCodexProviderKeys, restrictedModelRefusal } from './lib/codex-providers.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
@@ -3917,14 +3917,14 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     // switch onto one of that provider's models can authenticate — the app-server child's env is fixed when it spawns. The
     // provider itself is selected per-thread from the current model, in
     // CodexAppServerSession.ensureThread (lib/codex-app-session.js).
-    env: { ...buildCodexSpawnEnv({
+    env: withCodexProviderKeys(buildCodexSpawnEnv({
       roomId,
       convoId: codexJournalConvoId,
       apiPort: API_PORT,
       appServer: CODEX_APP_SERVER,
       journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE,
       apiHeaderFile: apiHeaderFileFor(roomId),
-    }), ...codexProviderKeyEnv(process.env, { coordinator: options.coordinator === true }) },
+    }), { coordinator: options.coordinator === true }),
     coordinator: options.coordinator === true,
     config: codexMcp.config,
   });
@@ -16129,7 +16129,7 @@ function applyModelSwitch(roomId, session, arg, { sendReply, explicit = true, of
       return false;
     }
     const model = requested.toLowerCase() === 'default' ? null : requested;
-    const refusal = restrictedModelRefusal(model, { coordinator: session.coordinator === true });
+    const refusal = restrictedModelRefusal(model, { coordinator: session.coordinator === true, appServer: CODEX_APP_SERVER });
     if (refusal) {
       sendReply(refusal);
       return false;
