@@ -322,6 +322,20 @@ describe('resolveQueueReleaseTap — edit', () => {
     expect(deps.onHoldReleased).toHaveBeenCalledWith(session);
   });
 
+  it('edit warnings reach notify without a count, so they are not tagged as a sending batch', async () => {
+    const session = cardSession();
+    const registry = fakeRegistry();
+    await queueAll(session, ['a'], registry);
+    const deps = tapDeps(session, registry);
+    const entry = entryFor(session, 0);
+    resolveQueueReleaseTap('edit', session, { ...deps, entry });
+    resolveQueueReleaseTap('edit_save', session, { ...deps, entry, text: '   ' });
+    expect(session.queuedMessages[0][0].text).toBe('a');
+    expect(deps.notify).toHaveBeenCalled();
+    for (const call of deps.notify.mock.calls) expect(call[1]).toBeUndefined();
+    releaseEntry(session.queuedMessages[0]);
+  });
+
   it('edit_save that cannot write its release changes nothing', async () => {
     const session = cardSession();
     const registry = fakeRegistry();
@@ -442,7 +456,7 @@ describe('flush notices for a hold split', () => {
     const deps = tapDeps(session, registry, { formatQueueSummary: (q) => ({ plain: `[${q.length}]` }) });
     resolveQueueReleaseTap('edit', session, { ...deps, entry: entryFor(session, 1) });
     resolveQueueReleaseTap('send', session, { ...deps, entry: entryFor(session, 0) });
-    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/being edited/));
+    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/being edited/), expect.any(Number));
     releaseEntry(session.queuedMessages[0]);
   });
 });
@@ -480,6 +494,8 @@ describe('wiring (source inspection)', () => {
     const start = src.indexOf('resolveQueueReleaseTap(answer.choice, session, {');
     const args = src.slice(start, src.indexOf('});', start));
     expect(args).toMatch(/text: answer\?\.text/);
+    // Edit and save warnings come through notify without a count: they stay untagged.
+    expect(args).toMatch(/notify: \(message, queueCount\) => \(queueCount\s*\? journalPublishQueueSending\(convoId, message, queueCount\)\s*: journalPublishNotice\(convoId, message\)\)/);
     expect(args).toMatch(/onHoldExpired: queueEditHoldExpired/);
     expect(args).toMatch(/onHoldReleased: queueEditHoldReleased/);
     expect(args).toMatch(/postEditedCard: postEditedQueueCard/);

@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, splitLeadingIcon, NOTICE_SUMMARY_MAX,
+  QUEUE_EVENTS, RESUME_EVENTS, NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
+  DISPLAY_MODES, DISPLAY_MODE_SILENT_KINDS, displayModeOf, silentKindsForMode, createSilentNotices, displayModeNoticesEnabled,
 } from '../lib/system-notice.js';
+import { readFileSync } from 'node:fs';
 import { formatConsentNudge } from '../lib/consent-tools.js';
 
 describe('splitLeadingIcon', () => {
@@ -27,6 +30,63 @@ describe('noticeMeta', () => {
   });
   it('returns null for an empty notice', () => {
     expect(noticeMeta('control', '   ')).toBeNull();
+  });
+});
+
+describe('queue and resume notice fields', () => {
+  it('accepts each frozen queue event and a positive safe count on queue notices', () => {
+    expect(Object.isFrozen(QUEUE_EVENTS)).toBe(true);
+    expect(QUEUE_EVENTS).toEqual(['queued', 'sending', 'delivered']);
+    for (const queueEvent of QUEUE_EVENTS) {
+      expect(noticeMeta('queue', 'x', { queueEvent, queueCount: Number.MAX_SAFE_INTEGER }))
+        .toMatchObject({ queue_event: queueEvent, queue_count: Number.MAX_SAFE_INTEGER });
+    }
+  });
+
+  it('validates queue events and counts independently', () => {
+    for (const queueEvent of ['failed', 'Queued', null, ['queued']]) {
+      const m = noticeMeta('queue', 'x', { queueEvent, queueCount: 2 });
+      expect(m).not.toHaveProperty('queue_event');
+      expect(m.queue_count).toBe(2);
+    }
+    for (const queueCount of [0, -1, 1.5, '2', true, null, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      const m = noticeMeta('queue', 'x', { queueEvent: 'sending', queueCount });
+      expect(m).not.toHaveProperty('queue_count');
+      expect(m.queue_event).toBe('sending');
+    }
+  });
+
+  it('accepts each frozen resume event and provides the resume icon', () => {
+    expect(Object.isFrozen(RESUME_EVENTS)).toBe(true);
+    expect(RESUME_EVENTS).toEqual(['resuming', 'resumed', 'failed']);
+    for (const resumeEvent of RESUME_EVENTS) {
+      expect(noticeMeta('resume', 'x', { resumeEvent })).toEqual({
+        kind: 'resume', summary: 'x', icon: '⏳', resume_event: resumeEvent,
+      });
+    }
+    for (const resumeEvent of ['sending', 'Resumed', null, ['failed']]) {
+      expect(noticeMeta('resume', 'x', { resumeEvent })).not.toHaveProperty('resume_event');
+    }
+  });
+
+  it('omits queue and resume fields on other kinds', () => {
+    for (const kind of NOTICE_KINDS) {
+      const m = noticeMeta(kind, 'x', { queueEvent: 'queued', queueCount: 2, resumeEvent: 'resuming' });
+      if (kind !== 'queue') {
+        expect(m).not.toHaveProperty('queue_event');
+        expect(m).not.toHaveProperty('queue_count');
+      }
+      if (kind !== 'resume') expect(m).not.toHaveProperty('resume_event');
+    }
+  });
+
+  it('emits failed on any notice kind only for the boolean true', () => {
+    for (const kind of [...NOTICE_KINDS, 'error']) {
+      expect(noticeMeta(kind, 'x', { failed: true }).failed).toBe(true);
+      for (const failed of [undefined, false, null, 0, 1, 'true', [], {}]) {
+        expect(noticeMeta(kind, 'x', { failed })).not.toHaveProperty('failed');
+      }
+    }
   });
 });
 
@@ -96,3 +156,261 @@ describe('Coordinator switch and active-writer notices', () => {
       .toEqual({ kind: 'error', icon: '⚠️', summary: 'thread 0199-abcd already has an active writer' });
   });
 });
+
+describe('MATRON_SILENT_NOTICE_KINDS', () => {
+  it('lists every kind the icons know, by the same names', () => {
+    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'resume', 'restart', 'slow_tool']);
+  });
+
+  it('unset or empty quiets nothing', () => {
+    for (const v of [undefined, null, '', ' , ']) {
+      const s = parseSilentNoticeKinds(v);
+      expect(s.all).toBe(false);
+      expect(s.kinds.size).toBe(0);
+      expect(isSilentNotice(noticeMeta('queue', '⏳ queued'), s)).toBe(false);
+    }
+  });
+
+  it('quiets only the kinds listed, trimmed and case-blind', () => {
+    const s = parseSilentNoticeKinds(' Queue, routine ,room');
+    expect([...s.kinds].sort()).toEqual(['queue', 'room', 'routine']);
+    expect(isSilentNotice(noticeMeta('queue', '⏳ queued'), s)).toBe(true);
+    expect(isSilentNotice(roomNoticeMeta({ from: 'a', body: 'hi' }), s)).toBe(true);
+    expect(isSilentNotice(noticeMeta('consent', '🤝 ask'), s)).toBe(false);
+  });
+
+  it('"all" quiets every tagged notice but the ones that exist to interrupt, never an untagged line', () => {
+    const s = parseSilentNoticeKinds('all');
+    expect(NEVER_SILENT_BY_ALL).toEqual(['unseen', 'alert']);
+    for (const kind of NOTICE_KINDS) expect(isSilentNotice({ kind }, s)).toBe(!NEVER_SILENT_BY_ALL.includes(kind));
+    expect(isSilentNotice(null, s)).toBe(false);
+    expect(isSilentNotice({}, s)).toBe(false);
+  });
+
+  it('unseen and alert are quieted when listed by name, with or without all', () => {
+    for (const v of ['unseen,alert', 'all,unseen,alert']) {
+      const s = parseSilentNoticeKinds(v);
+      expect(isSilentNotice({ kind: 'unseen' }, s)).toBe(true);
+      expect(isSilentNotice({ kind: 'alert' }, s)).toBe(true);
+    }
+    expect(isSilentNotice({ kind: 'alert' }, parseSilentNoticeKinds('all,unseen'))).toBe(false);
+  });
+
+  it('"none" quiets nothing and is no typo', () => {
+    const warned = [];
+    const s = parseSilentNoticeKinds('none', { warn: (m) => warned.push(m) });
+    expect(s.all).toBe(false);
+    expect(s.kinds.size).toBe(0);
+    expect(warned).toEqual([]);
+  });
+
+  it('a name that is no kind is reported and quiets nothing', () => {
+    const warned = [];
+    const s = parseSilentNoticeKinds('queu,queue', { warn: (m) => warned.push(m) });
+    expect([...s.kinds]).toEqual(['queue']);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toMatch(/"queu" is not a notice kind/);
+  });
+
+  it('index.js decides in one place, for both paths a tagged notice is published through', () => {
+    const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    expect(index).toMatch(/const silentNotices = createSilentNotices\(\{\n\s*envValue: process\.env\.MATRON_SILENT_NOTICE_KINDS/);
+    expect(index).toMatch(/function noticeSilent\(kind, \{ failed = false \} = \{\}\) \{\n\s*return silentNotices\.isSilent\(\{ kind \}, \{ failed \}\);/);
+    const publish = index.slice(index.indexOf('function journalPublishNotice('), index.indexOf('function noticeSilent('));
+    expect(publish).toMatch(/\.\.\.\(silent \|\| noticeSilent\(silenceKind, \{ failed \}\) \? \{ silent: true \} : \{\}\)/);
+    const toRoom = index.slice(index.indexOf('async function sendToRoom('), index.indexOf('async function sendLiveOutputEvent('));
+    expect(toRoom).toMatch(/\.\.\.\(noticeSilent\(silenceKind, \{ failed \}\) \? \{ silent: true \} : \{\}\)/);
+    expect(index).not.toMatch(/isSilentNotice\(|parseSilentNoticeKinds\(/);
+    expect(index.match(/silentNotices\.isSilent\(/g)).toHaveLength(1);
+  });
+});
+
+const ON = { displayModeNotices: true };
+const silentKinds = (silent) => NOTICE_KINDS.filter((kind) => silent.isSilent({ kind })).sort();
+const QUIET = ['control', 'invite', 'queue', 'room', 'routine', 'spawn'];
+
+describe('MATRON_DISPLAY_MODE_NOTICES', () => {
+  it('is on for 1 or true only', () => {
+    for (const v of ['1', 'true', 'TRUE', ' true ']) expect(displayModeNoticesEnabled(v)).toBe(true);
+    for (const v of [undefined, null, '', '0', 'false', 'yes', 'on', 'all']) expect(displayModeNoticesEnabled(v)).toBe(false);
+  });
+
+  it('flag off: unchanged. Nothing silent, whatever the settings say', () => {
+    const silent = createSilentNotices({});
+    expect(silent.mode()).toBeNull();
+    expect(silentKinds(silent)).toEqual([]);
+    for (const mode of DISPLAY_MODES) {
+      expect(silent.onSettings({ display_mode: mode }, { hello: true })).toBe(false);
+      expect(silent.onSettings({ display_mode: mode }, { hello: false })).toBe(false);
+      expect(silentKinds(silent)).toEqual([]);
+    }
+    expect(silent.onSettings(null, { hello: true })).toBe(false);
+    expect(silentKinds(silent)).toEqual([]);
+    expect(createSilentNotices({ displayModeNotices: false, envValue: '' }).isSilent({ kind: 'queue' })).toBe(false);
+  });
+
+  it('the unseen nudge interrupts in every mode', () => {
+    for (const mode of DISPLAY_MODES) {
+      const silent = createSilentNotices(ON);
+      silent.onSettings({ display_mode: mode }, { hello: true });
+      expect(silent.isSilent({ kind: 'unseen' })).toBe(false);
+    }
+  });
+
+  it('flag off: the env list alone decides, as it does without the flag', () => {
+    const silent = createSilentNotices({ envValue: 'slow_tool' });
+    silent.onSettings({ display_mode: 'quiet' }, { hello: true });
+    expect(silentKinds(silent)).toEqual(['slow_tool']);
+  });
+
+  it('maps each mode to its kinds', () => {
+    expect(DISPLAY_MODES).toEqual(['quiet', 'standard', 'developer']);
+    expect([...DISPLAY_MODE_SILENT_KINDS.quiet].sort()).toEqual(QUIET);
+    expect([...DISPLAY_MODE_SILENT_KINDS.standard].sort()).toEqual(['queue', 'routine']);
+    expect(DISPLAY_MODE_SILENT_KINDS.developer).toEqual([]);
+    for (const mode of DISPLAY_MODES) {
+      for (const kind of DISPLAY_MODE_SILENT_KINDS[mode]) expect(NOTICE_KINDS).toContain(kind);
+      expect(silentKindsForMode(mode).all).toBe(false);
+    }
+    for (const kind of ['consent', 'alert', 'reminder']) expect(DISPLAY_MODE_SILENT_KINDS.quiet).not.toContain(kind);
+  });
+
+  it('flag on x each mode, from hello_ok', () => {
+    const expected = { quiet: QUIET, standard: ['queue', 'routine'], developer: [] };
+    for (const mode of DISPLAY_MODES) {
+      const silent = createSilentNotices(ON);
+      silent.onSettings({ notices: true, display_mode: mode }, { hello: true });
+      expect(silent.mode()).toBe(mode);
+      expect(silentKinds(silent)).toEqual(expected[mode]);
+      // Untagged text is never quieted, whatever the mode.
+      expect(silent.isSilent(null)).toBe(false);
+    }
+  });
+
+  it('flag on: quiet before any hello_ok', () => {
+    const silent = createSilentNotices(ON);
+    expect(silent.mode()).toBe('quiet');
+    expect(silentKinds(silent)).toEqual(QUIET);
+  });
+
+  it('a settings frame updates the mode live; the same mode is no change', () => {
+    const silent = createSilentNotices(ON);
+    expect(silent.onSettings({ display_mode: 'developer' }, { hello: true })).toBe(true);
+    expect(silentKinds(silent)).toEqual([]);
+    expect(silent.onSettings({ display_mode: 'standard' }, { hello: false })).toBe(true);
+    expect(silentKinds(silent)).toEqual(['queue', 'routine']);
+    expect(silent.onSettings({ display_mode: 'quiet' }, { hello: false })).toBe(true);
+    expect(silentKinds(silent)).toEqual(QUIET);
+    expect(silent.onSettings({ display_mode: 'quiet' }, { hello: false })).toBe(false);
+  });
+
+  it('missing or unknown display_mode reads as quiet', () => {
+    expect(displayModeOf(null)).toBeNull();
+    for (const v of [null, undefined, 'x', {}, { notices: true }, { display_mode: null }, { display_mode: 'Quiet' }, { display_mode: 'loud' }]) {
+      expect(displayModeOf(v)).toBeNull();
+      const silent = createSilentNotices(ON);
+      silent.onSettings({ display_mode: 'developer' }, { hello: true });
+      silent.onSettings(v, { hello: true });
+      expect(silent.mode()).toBe('quiet');
+      expect(silentKinds(silent)).toEqual(QUIET);
+      expect(createSilentNotices(ON).mode()).toBe('quiet');
+    }
+  });
+
+  it('a live frame without a mode keeps the current one', () => {
+    const silent = createSilentNotices(ON);
+    silent.onSettings({ display_mode: 'standard' }, { hello: true });
+    expect(silent.onSettings({ notices: false }, { hello: false })).toBe(false);
+    expect(silent.onSettings({ display_mode: 'bogus' }, { hello: false })).toBe(false);
+    expect(silent.mode()).toBe('standard');
+    expect(silentKinds(silent)).toEqual(['queue', 'routine']);
+  });
+
+  it('MATRON_SILENT_NOTICE_KINDS set to anything but blanks overrides the mode; blank leaves it to the mode', () => {
+    const listed = createSilentNotices({ ...ON, envValue: 'slow_tool' });
+    listed.onSettings({ display_mode: 'standard' }, { hello: true });
+    expect(listed.overridden()).toBe(true);
+    expect(listed.mode()).toBe('standard');
+    expect(silentKinds(listed)).toEqual(['slow_tool']);
+    listed.onSettings({ display_mode: 'developer' }, { hello: false });
+    expect(silentKinds(listed)).toEqual(['slow_tool']);
+
+    const none = createSilentNotices({ ...ON, envValue: 'none' });
+    none.onSettings({ display_mode: 'quiet' }, { hello: true });
+    expect(silentKinds(none)).toEqual([]);
+
+    const typo = createSilentNotices({ ...ON, envValue: 'queu', warn: () => {} });
+    typo.onSettings({ display_mode: 'quiet' }, { hello: true });
+    expect(typo.overridden()).toBe(true);
+    expect(silentKinds(typo)).toEqual([]);
+
+    for (const blank of ['', '  ']) {
+      const s = createSilentNotices({ ...ON, envValue: blank });
+      expect(s.overridden()).toBe(false);
+      s.onSettings({ display_mode: 'standard' }, { hello: true });
+      expect(silentKinds(s)).toEqual(['queue', 'routine']);
+    }
+
+    expect(silentKinds(createSilentNotices({ ...ON, envValue: 'queue' }))).toEqual(['queue']);
+  });
+
+  it('a failed notice is never silenced by the mode, whatever the kind', () => {
+    for (const mode of DISPLAY_MODES) {
+      const silent = createSilentNotices(ON);
+      silent.onSettings({ display_mode: mode }, { hello: true });
+      for (const kind of NOTICE_KINDS) {
+        expect(silent.isSilent({ kind }, { failed: true })).toBe(false);
+        expect(silent.isSilent({ kind }, { failed: false })).toBe(silent.isSilent({ kind }));
+      }
+    }
+    // Before any hello_ok the mode is quiet: control and spawn failures are loud there too.
+    const fresh = createSilentNotices(ON);
+    expect(fresh.isSilent({ kind: 'control' })).toBe(true);
+    expect(fresh.isSilent({ kind: 'control' }, { failed: true })).toBe(false);
+    expect(fresh.isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
+  });
+
+  it('an explicit MATRON_SILENT_NOTICE_KINDS still silences a failure, as the operator chose', () => {
+    const named = createSilentNotices({ ...ON, envValue: 'control' });
+    expect(named.isSilent({ kind: 'control' }, { failed: true })).toBe(true);
+    expect(named.isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
+    const all = createSilentNotices({ ...ON, envValue: 'all' });
+    expect(all.isSilent({ kind: 'spawn' }, { failed: true })).toBe(true);
+    const none = createSilentNotices({ ...ON, envValue: 'none' });
+    expect(none.isSilent({ kind: 'control' }, { failed: true })).toBe(false);
+  });
+
+  it('failed on an untagged notice, or with the flag off, changes nothing', () => {
+    expect(createSilentNotices(ON).isSilent(null, { failed: true })).toBe(false);
+    expect(createSilentNotices({}).isSilent({ kind: 'control' }, { failed: true })).toBe(false);
+    expect(createSilentNotices({ envValue: 'queue' }).isSilent({ kind: 'queue' }, { failed: true })).toBe(true);
+  });
+});
+
+describe('noticeMeta reminder ids and event', () => {
+  it('a reminder notice names its ids and what happened', () => {
+    const m = noticeMeta('reminder', '🚫 Cancelled timer #5 ("hey").', { reminderIds: [5], reminderEvent: 'cancelled' });
+    expect(m.reminder_ids).toEqual([5]);
+    expect(m.reminder_event).toBe('cancelled');
+    expect(noticeMeta('reminder', 'x', { reminderIds: [3, 4], reminderEvent: 'failed' })).toMatchObject({ reminder_ids: [3, 4], reminder_event: 'failed' });
+    expect(noticeMeta('reminder', 'x', { reminderIds: [7], reminderEvent: 'sending' }).reminder_event).toBe('sending');
+    expect(noticeMeta('reminder', 'x', { reminderEvent: 'fired' })).not.toHaveProperty('reminder_event');
+  });
+
+  it('marks a repeating reminder, which one occurrence does not end', () => {
+    expect(noticeMeta('reminder', 'x', { reminderIds: [7], reminderEvent: 'failed', reminderRepeats: true }).reminder_repeats).toBe(true);
+    expect(noticeMeta('reminder', 'x', { reminderIds: [7], reminderEvent: 'failed' })).not.toHaveProperty('reminder_repeats');
+    expect(noticeMeta('control', 'x', { reminderRepeats: true })).not.toHaveProperty('reminder_repeats');
+  });
+
+  it('drops bad ids and unknown events, and never tags another kind', () => {
+    const m = noticeMeta('reminder', 'x', { reminderIds: [0, -1, 1.5, '2', 9], reminderEvent: 'snoozed' });
+    expect(m.reminder_ids).toEqual([9]);
+    expect(m).not.toHaveProperty('reminder_event');
+    expect(noticeMeta('reminder', 'x', { reminderIds: [], reminderEvent: null })).not.toHaveProperty('reminder_ids');
+    const other = noticeMeta('control', 'x', { reminderIds: [1], reminderEvent: 'sending' });
+    expect(other).not.toHaveProperty('reminder_ids');
+    expect(other).not.toHaveProperty('reminder_event');
+  });
+});
+

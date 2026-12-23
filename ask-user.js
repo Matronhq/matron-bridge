@@ -9,7 +9,7 @@ import { SECRET_CONTEXT_MAX_LENGTH } from './lib/secret-context.js';
 import { resolvePermissionTimeoutMs, classifyPermissionPostResponse, permissionInputRefusal } from './lib/permission-prompt.js';
 import { formatBox } from './lib/agent-boxes-format.js';
 import { formatUsageHistory } from './lib/usage-history-tool.js';
-import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote } from './lib/items-format.js';
+import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote, withRecommendationNote } from './lib/items-format.js';
 import { formatStartAck, formatCreateAck, formatMilestoneAck, formatMissionDetail, missionLine, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck } from './lib/missions-format.js';
 import { formatSearchAll } from './lib/search-format.js';
 import { missionIdemKey, itemIdemKey } from './lib/missions-idem.js';
@@ -78,13 +78,14 @@ server.tool(
     context: z.string().trim().min(1).max(SECRET_CONTEXT_MAX_LENGTH).describe('Required non-secret explanation: identify and link the related task, explain why this credential is needed, and give the exact permissions and resource scope (or say when scope is not applicable). Displayed with the request and on the secure form. Use plain text; URLs are shown literally. The bridge adds the originating conversation automatically and labels your explanation as unverified. Never include a secret value.'),
     store_as: z.string().optional().describe('Only for a secret an MCP extra needs (the session notice names it, e.g. "circleci-token"): keep the value in the bridge for that extra instead of returning it to you. The session needs a restart after it is saved.'),
     multiline: z.boolean().optional().describe('Render a multi-line box instead of a masked one-line field. Use for PEM keys, certificates and JSON service-account files, whose newlines a one-line field would destroy.'),
+    link_file: z.boolean().optional().describe('Only when a tool, not the user, will fill the form (such as a script that delivers a credential into it): also write the form\'s link to a private file and return its path. Pass the path to that tool; never print the file or paste the link anywhere. The file is removed when the request ends.'),
   },
-  async ({ label, context, multiline, store_as }) => {
+  async ({ label, context, multiline, store_as, link_file }) => {
     try {
       const postRes = await bridgeFetch(`${BRIDGE_API}/secret`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, context, roomId: ROOM_ID, multiline: multiline === true, ...(store_as !== undefined ? { storeAs: store_as } : {}) }),
+        body: JSON.stringify({ label, context, roomId: ROOM_ID, multiline: multiline === true, ...(store_as !== undefined ? { storeAs: store_as } : {}), ...(link_file === true ? { linkFile: true } : {}) }),
       });
 
       if (!postRes.ok) {
@@ -99,13 +100,14 @@ server.tool(
       // No polling: the bridge holds the request for 24 h and delivers the
       // answer as a turn. The request id is the fallback identifier when the
       // tracker item could not be filed (no journal on this box).
-      const { secretId, itemNum, itemError } = await postRes.json();
+      const { secretId, itemNum, itemError, linkFile } = await postRes.json();
       const ref = Number.isInteger(itemNum) ? `#${itemNum}` : secretId;
       const filed = itemError ? ` The tracker item could not be filed (${itemError}) — the chat link still works.` : '';
+      const fileNote = linkFile ? ` The form's link is in ${linkFile}: pass that path to the tool that fills the form. Never print the file or paste the link anywhere.` : '';
       return {
         content: [{
           type: 'text',
-          text: `Secret requested (${ref}) — the user has 24 hours; you will receive a turn "🔐 Secret "${label}" submitted — read it from <path>" when it lands. Carry on with other work; do not poll.${filed}`,
+          text: `Secret requested (${ref}) — the user has 24 hours; you will receive a turn "🔐 Secret "${label}" submitted — read it from <path>" when it lands. Carry on with other work; do not poll.${filed}${fileNote}`,
         }],
       };
     } catch (err) {
@@ -1340,6 +1342,8 @@ async function callItems(name, args, render) {
 const ATTACHMENTS_WHAT = 'Local paths in the working directory, or files the bridge downloaded for this conversation (≤20). `![caption](path)` in the body shows one in place; the rest go at the end';
 const STEP_UP_WHAT = "true = the user confirms the tap with Face ID or Touch ID (signed by their device's key). For anything destructive or hard to undo; a typed reply never counts.";
 const MULTI_SELECT_WHAT = 'true = the user ticks any of the actions and taps Send, e.g. a list of missions to close; the 📌 turn lists every label picked (tapped "A", "C"). Needs actions; not with step_up or on a notice.';
+const RECOMMENDED_ACTION_WHAT = 'The button you would pick: must equal one of actions exactly. The app draws it as the primary button and the others as secondary; any of them is still a valid tap. Not with multi_select or on a notice.';
+const RECOMMENDED_REASON_WHAT = 'With recommended_action: one line (≤120 chars) on why, shown under the buttons, e.g. "Tests pass on both".';
 const SUBJECT_WHAT = 'With step_up: exactly what is approved, a flat object of ≤12 short strings, e.g. {"op":"drop_table","table":"orders"}. Shown to the user and signed.';
 
 server.tool(
@@ -1357,6 +1361,8 @@ server.tool(
     supersedes: z.string().optional().describe('Item id of a decision this one replaces'),
     actions: z.array(z.string()).max(12).optional().describe('Up to 4 one-tap reply labels (≤40 chars, unique), e.g. ["Go"] or ["Option A","Option B"]; a tap reads as that reply. With multi_select: up to 12 labels of ≤80 chars.'),
     multi_select: z.boolean().optional().describe(MULTI_SELECT_WHAT),
+    recommended_action: z.string().max(80).optional().describe(RECOMMENDED_ACTION_WHAT),
+    recommended_reason: z.string().max(120).optional().describe(RECOMMENDED_REASON_WHAT),
     step_up: z.boolean().optional().describe(`${STEP_UP_WHAT} Cannot be removed once filed.`),
     subject: z.record(z.string(), z.string()).optional().describe(SUBJECT_WHAT),
     shared_by: z.string().max(PERSON_MAX).optional().describe("Another person's mission you may contribute to: their user name (name@host for someone on another journal), with mission = THEIR number (mission_list shared: true lists them). Needs a contribute share; no attachments or buttons."),
@@ -1364,7 +1370,7 @@ server.tool(
   },
   async (args) => (args.shared_by
     ? callSharing('shared_item_create', 'item_create', args, formatContribAck('Filed'))
-    : callItems('create', args, (d) => withStepUpNote(withImageWarnings(withMultiSelectNote(itemLine(d.item), d), d), d))),
+    : callItems('create', args, (d) => withStepUpNote(withImageWarnings(withRecommendationNote(withMultiSelectNote(itemLine(d.item), d), d), d), d))),
 );
 
 server.tool(
@@ -1399,6 +1405,8 @@ server.tool(
     awaiting: z.enum(['user', 'agent']).nullable().optional().describe('Who acts next after this comment; omit to leave it unchanged'),
     actions: z.array(z.string()).max(12).optional().describe('Up to 4 one-tap reply labels (≤40 chars, unique) under this comment, e.g. ["Merge"]. Sets awaiting to the user. The item must be open (item_reopen it first). With multi_select: up to 12 labels of ≤80 chars.'),
     multi_select: z.boolean().optional().describe(MULTI_SELECT_WHAT),
+    recommended_action: z.string().max(80).optional().describe(RECOMMENDED_ACTION_WHAT),
+    recommended_reason: z.string().max(120).optional().describe(RECOMMENDED_REASON_WHAT),
     step_up: z.boolean().optional().describe(`${STEP_UP_WHAT} Needs actions.`),
     subject: z.record(z.string(), z.string()).optional().describe(SUBJECT_WHAT),
     add_labels: z.array(z.string()).max(10).optional().describe('Labels to add to the item, keeping the ones it has (e.g. ["dispatched"] on a spare-allowance backlog task you started)'),
@@ -1406,7 +1414,7 @@ server.tool(
   },
   async (args) => (args.shared_by
     ? callSharing('shared_item_comment', 'item_comment', args, formatContribAck('Commented'))
-    : callItems('comment', args, (d) => withStepUpNote(withImageWarnings(formatCommentAck(d, args.awaiting), d), d))),
+    : callItems('comment', args, (d) => withStepUpNote(withImageWarnings(withRecommendationNote(formatCommentAck(d, args.awaiting), d), d), d))),
 );
 
 server.tool(

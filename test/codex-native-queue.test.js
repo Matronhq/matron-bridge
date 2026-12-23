@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { beginInflightInput } from '../lib/inflight-input.js';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, planQueueFlush } from '../lib/queue-flush.js';
 import { hasQueuedCompact } from '../lib/compact-priority.js';
 import { CodexPromptQueue } from '../lib/codex-prompts.js';
@@ -146,7 +147,7 @@ describe('Journal ordering for Codex answers', () => {
     const queue = session.codexPrompts = new CodexPromptQueue({ publish, respond });
     const findSessionByConvoId = id => id === 'convo' ? session : null;
     Object.assign(context, { findSessionByClaudeSessionId: findSessionByConvoId,
-      userMessageCause, dispatchJournalBridgeCommand, rearmPreReapHandoff: vi.fn(),
+      beginInflightInput, userMessageCause, dispatchJournalBridgeCommand, rearmPreReapHandoff: vi.fn(),
       runCodexControl: (s, body) => handleCodexControl(s, body) });
     vm.runInContext([sourceOf('journalOnText'), sourceOf('noteQuestionPromptEcho'),
       'async ' + sourceOf('journalRouteTextToSession')].join('\n'), context);
