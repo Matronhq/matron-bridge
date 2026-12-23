@@ -365,7 +365,7 @@ import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, valida
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
-import { withCodexProviderKeys, restrictedModelRefusal } from './lib/codex-providers.js';
+import { withCodexProviderKeys, restrictedModelRefusal, startableCodexModel } from './lib/codex-providers.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
@@ -3873,9 +3873,15 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   // model / effort (when Codex is its default agent); a resume keeps what
   // it ran on.
   const fresh = !resumeSessionId;
-  const model = options.model === null
+  const chosenModel = options.model === null
     ? undefined
     : (options.model ?? persistedCodexState.model ?? (fresh ? codexDefaultModelNow() : null) ?? undefined);
+  // A model with its refusals removed never starts the Coordinator, or a
+  // session on the exec transport (which cannot select its provider): a
+  // named, persisted or box-default pick of one falls back to the config
+  // default. The app-server adapter checks the resolved model again per turn.
+  const model = startableCodexModel(chosenModel, { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER });
+  if (model !== chosenModel) console.warn(`[model] Codex model ${chosenModel} is restricted and cannot start this session; using the config default.`);
   const pickedEffort = typeof options.effort === 'string' && options.effort !== 'default' ? options.effort : null;
   const effort = pickedEffort || persistedCodexState.effort || (fresh && options.effort !== 'default' ? codexDefaultEffortNow() : null) || null;
   const mcpExtras = options.mcpExtras ?? persistedCodexState.mcpExtras ?? persisted?.mcpExtras ?? [];

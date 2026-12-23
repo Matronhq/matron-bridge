@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { codexProviderOverrides, codexProviderId, isRestrictedModel, restrictedModelRefusal,
-  withCodexProviderKeys, codexProviderModelOptions } from '../lib/codex-providers.js';
+  withCodexProviderKeys, codexProviderModelOptions, startableCodexModel } from '../lib/codex-providers.js';
 
 const env = { DEEPINFRA_API_KEY: 'sk-test', ABLITERATION_API_KEY: 'ak-test' };
 
@@ -27,6 +27,17 @@ describe('restricted models', () => {
     expect(restrictedModelRefusal('arlen-1', { guest: true })).toMatch(/another person/);
     expect(restrictedModelRefusal('arlen-1', { appServer: false })).toMatch(/app-server/);
     expect(restrictedModelRefusal('gpt-test', { coordinator: true, guest: true, appServer: false })).toBeNull();
+  });
+});
+
+describe('startableCodexModel', () => {
+  it('drops a restricted model for the Coordinator and on the exec transport, and keeps anything else', () => {
+    expect(startableCodexModel('arlen-1')).toBe('arlen-1');
+    expect(startableCodexModel('arlen-1', { coordinator: true })).toBeUndefined();
+    expect(startableCodexModel('arlen-1', { appServer: false })).toBeUndefined();
+    expect(startableCodexModel('gpt-test', { coordinator: true, appServer: false })).toBe('gpt-test');
+    expect(startableCodexModel(undefined, { coordinator: true })).toBeUndefined();
+    expect(startableCodexModel(null)).toBeNull();
   });
 });
 
