@@ -364,7 +364,7 @@ import { codexMcpPlan } from './lib/codex-mcp.js';
 import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
-import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
+import { createCodexAccountReader, codexSessionOptions, withCodexAppServer } from './lib/codex-account.js';
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
@@ -2615,7 +2615,10 @@ for (const [provider, tracker] of [['claude', claudeLogin], ['codex', codexLogin
   });
 }
 let lastClaudeLoginProbe = -Infinity;
-const codexAccountReader = createCodexAccountReader();
+const codexAccountQueries = new AbortController();
+const codexAccountReader = createCodexAccountReader({
+  query: (callback, options) => withCodexAppServer(callback, { ...options, signal: codexAccountQueries.signal }),
+});
 // Codex quota lines for box_status: the account-scoped `account/rateLimits/read`
 // query via the shared reader, on the Claude cache's LIMITS_REFRESH_MS throttle,
 // only where Codex can run. A failed read keeps the previous lines
@@ -2842,12 +2845,13 @@ async function refreshLimitsBeforeShutdown(signal) {
   const now = Date.now();
   const pending = [];
   try {
-    if (claudeSpawnable() && (usageLimitsCache.inflight || now - usageLimitsCache.okAt >= LIMITS_REFRESH_MS)) {
-      const p = refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
-      if (p) pending.push(p.catch(() => false));
-    }
+    // Start the forced Codex read first so the Claude refresh can share it.
     if (codexSpawnable() && (codexLimits.cache.inflight || now - codexLimits.cache.attemptedAt >= LIMITS_REFRESH_MS)) {
       const p = codexLimits.refresh({ force: true });
+      if (p) pending.push(p.catch(() => false));
+    }
+    if (claudeSpawnable() && (usageLimitsCache.inflight || now - usageLimitsCache.okAt >= LIMITS_REFRESH_MS)) {
+      const p = refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
       if (p) pending.push(p.catch(() => false));
     }
   } catch { /* best-effort */ }
@@ -17219,6 +17223,8 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
     // when stale (bounded wait). Sent before the sessions are killed so
     // `activity` still describes what was running.
     await refreshLimitsBeforeShutdown(signal);
+    // An account query or its queued refresh can outlive the wait deadline.
+    codexAccountQueries.abort();
     publishBoxStatus('shutdown');
     stopCpuSampler();
     for (const [, session] of sessions) {
