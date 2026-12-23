@@ -118,6 +118,17 @@ describe('Docs journal calls', () => {
     expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ markdown: '', base_version: 1, mutation_key: expect.any(String) });
   });
 
+  it.each([502, 504])('retries an unconfirmed write after a gateway returns %i', async (status) => {
+    const f = vi.fn()
+      .mockImplementationOnce(() => new Response('Gateway error', { status }))
+      .mockImplementationOnce(() => json({ doc }, 201));
+    const { handle } = setup(f);
+
+    expect(await handle('create', write)).toEqual({ status: 201, body: { doc } });
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(f.mock.calls[1][1].body).toBe(f.mock.calls[0][1].body);
+  });
+
   it('does not retry after the session is replaced or after a definite journal refusal', async () => {
     const f = vi.fn().mockImplementationOnce(() => {
       sessions.set(caller.roomId, { ...session });
