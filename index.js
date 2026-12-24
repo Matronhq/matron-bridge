@@ -17254,6 +17254,16 @@ function publishRestartCarryOnCards() {
       if (typeof timer.unref === 'function') timer.unref();
       pendingRestartAutoCarryOn.set(rec.convoId, timer);
     });
+    // journalResumeConvo is not the only way back (a room message, /resume):
+    // while chats wait, any that turns up live by whatever route is taken
+    // out, so stopping it afterwards cannot hand it back to its timer.
+    const watch = setInterval(() => {
+      for (const convoId of pendingRestartAutoCarryOn.keys()) {
+        if (findSessionByClaudeSessionId(convoId)?.alive) pendingRestartAutoCarryOn.delete(convoId);
+      }
+      if (pendingRestartAutoCarryOn.size === 0) clearInterval(watch);
+    }, 1000);
+    if (typeof watch.unref === 'function') watch.unref();
   }
   for (const rec of stale) {
     if (autoSet.has(rec)) continue;

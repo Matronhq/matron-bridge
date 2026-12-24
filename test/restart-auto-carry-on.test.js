@@ -154,6 +154,9 @@ describe('boot wiring (index.js)', () => {
   it('anything else that resumes the chat first cancels its staggered turn', () => {
     const fn = index.slice(index.indexOf('function journalResumeConvo('), index.indexOf('function journalResumeConvo(') + 700);
     expect(fn).toMatch(/pendingRestartAutoCarryOn\.delete\(convoId\);/);
+    // Every other way back is caught by watching for a live session while
+    // chats wait.
+    expect(boot).toMatch(/const watch = setInterval\(\(\) => \{\s*for \(const convoId of pendingRestartAutoCarryOn\.keys\(\)\) \{\s*if \(findSessionByClaudeSessionId\(convoId\)\?\.alive\) pendingRestartAutoCarryOn\.delete\(convoId\);\s*\}\s*if \(pendingRestartAutoCarryOn\.size === 0\) clearInterval\(watch\);\s*\}, 1000\);/);
   });
 
   it('a chat that resumes by itself gets no card', () => {
