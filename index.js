@@ -3363,6 +3363,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     }
   }
   if (agent === AGENT_CODEX) {
+    // A Codex spawn ends the room's interactive run, as a print spawn does
+    // below: switching back to Claude needs the user's /mode again.
+    interactiveRoomsThisRun.delete(roomId);
     const codexSession = createCodexSessionForRoom(roomId, workdir, resumeSessionId, options);
     journalSeedTitle(codexSession, { incomingHint: options.journalTitleHint, persistedHint: persistedMode?.journalTitleHint, reattaching: options.journalConvoId != null });
     journalSpawnStatus(codexSession);
@@ -3370,15 +3373,17 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   }
   // Interactive sessions run bypassed, so a saved interactive choice may not
   // lift a session whose own mode is auto (see interactiveAllowed).
+  const bypassChoice = resolveBypassMode(options.bypass, persistedMode?.bypassMode, DEFAULT_BYPASS_MODE);
   const { interactive, refused: interactiveRefused } = interactiveAllowed({
     interactive: resolveInteractive({
       option: options.interactive,
       persisted: persistedMode?.interactiveMode,
       fallback: INTERACTIVE_MODE,
     }),
-    bypass: resolveBypassMode(options.bypass, persistedMode?.bypassMode, DEFAULT_BYPASS_MODE),
+    bypass: bypassChoice,
     chosenLive: interactiveRoomsThisRun.has(roomId),
     boxDefault: INTERACTIVE_MODE,
+    ivBypasses: guardSpawnBypass(true).bypass,
   });
   if (interactiveRefused) console.warn(`[permissions] ${roomId}: saved interactive mode would bypass an auto session's permissions; starting in print mode`);
   // A failed interactive spawn (node-pty's "posix_spawnp failed." when its
@@ -3398,6 +3403,11 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
       console.error(`[interactive] ${roomId}: interactive spawn failed (${error?.message || error}); falling back to print mode`);
     }
     if (ivSession) {
+      // The session's own --bypass/--auto choice, carried across restarts
+      // and a later /mode print exactly as a print session carries it. The
+      // interactive screen itself still runs bypassed; permissionNote says
+      // nothing for interactive sessions.
+      ivSession.bypassMode = bypassChoice;
       journalSeedTitle(ivSession, { incomingHint: options.journalTitleHint, persistedHint: persistedMode?.journalTitleHint, reattaching: options.journalConvoId != null });
       journalSpawnStatus(ivSession);
       return ivSession;
@@ -3767,7 +3777,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
             mcpExtras: session.mcpExtras,
             // Same not-yet-persisted rationale as mcpExtras above: carry the
             // live --bypass/--auto choice explicitly so a crash restart can't
-            // silently flip the permission mode. (Absent on codex/iv sessions,
+            // silently flip the permission mode. (Absent on codex sessions,
             // which never set bypassMode.)
             ...(typeof session.bypassMode === 'boolean' ? { bypass: session.bypassMode } : {}),
             journalConvoId: session.journalConvoId,
@@ -3861,7 +3871,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   postSkippedExtrasNotice(roomId, printMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
   // Exclusive with the fallback below: a refused spawn never tried interactive.
-  if (interactiveRefused) reportInteractiveRefused(session, persistedMode);
+  if (interactiveRefused) reportInteractiveRefused(session);
   if (interactiveSpawnError) reportInteractiveFallback(session, interactiveSpawnError, persistedMode);
   return session;
 }
@@ -3886,12 +3896,11 @@ function reportInteractiveFallback(session, error, persisted) {
 
 // The print session createSession started because a saved interactive choice
 // would have bypassed an auto session's permissions (interactiveAllowed).
-// Saves print mode, so the next spawn does not ask again, and tells the room.
-function reportInteractiveRefused(session, persisted) {
-  if (persisted && session.claudeSessionId) {
-    persistSession(session.roomId, session.claudeSessionId, session.workdir,
-      session.originRoomId || persisted.originRoomId || null, { interactiveMode: false });
-  }
+// Tells the room. Print mode is saved by the session's own next save (its
+// snapshot records interactiveMode from session.iv): a save here would run
+// before the resume paths hydrate the session, and overwrite its saved usage
+// and turn count with the new session's zeros.
+function reportInteractiveRefused(session) {
   Promise.resolve(sendToRoom(session.roomId, INTERACTIVE_REFUSED_NOTICE)).catch(() => {});
 }
 
@@ -11872,12 +11881,13 @@ function startLoginFromButton(session, sendReply) {
 // box, stamping every session "permissions bypassed" is noise, and on an
 // opted-in auto box the same goes for the auto badge — but running counter
 // to the box's posture is worth a line. bypassMode is undefined for
-// provider sessions (codex, interactive) that don't route through the
-// print-mode permission flow, which is the '' case. Optional chaining lets
-// a possibly-null/undefined session (e.g. a failed /restart) fall through
-// to the same '' result as the old inline ternaries.
+// Codex sessions, which don't route through the print-mode permission flow,
+// and interactive sessions carry it only as the choice for their next print
+// spawn (their screen runs bypassed): both are the '' case. Optional chaining
+// lets a possibly-null/undefined session (e.g. a failed /restart) fall
+// through to the same '' result as the old inline ternaries.
 function permissionNote(session) {
-  if (typeof session?.bypassMode !== 'boolean' || session.bypassMode === DEFAULT_BYPASS_MODE) return '';
+  if (session?.iv || typeof session?.bypassMode !== 'boolean' || session.bypassMode === DEFAULT_BYPASS_MODE) return '';
   return session.bypassMode ? ' · ⚠️ permissions bypassed' : ' · 🛡 auto permissions';
 }
 
@@ -16408,12 +16418,22 @@ function applyModeSwitch(roomId, session, wantInteractive, { sendReply, announce
   // The bridge itself chose interactive mode here (the user's /mode, or a
   // /login or /effort flow), so the respawn may go interactive even for an
   // auto session (interactiveAllowed); a switch to print withdraws that.
+  const wasChosen = interactiveRoomsThisRun.has(roomId);
   if (wantInteractive) interactiveRoomsThisRun.add(roomId);
   else interactiveRoomsThisRun.delete(roomId);
   persistSession(roomId, session.claudeSessionId, session.workdir, session.originRoomId, { interactiveMode: wantInteractive });
   // Return the replacement session so callers can park follow-up work on it
   // (the /login-from-print flow tags _postReadySlashCommand).
   const next = recreateSession(roomId, { interactive: wantInteractive }, { sendReply });
+  if (!next) {
+    // Refused before the old session was touched (an attachment in flight, a
+    // removed worktree; it has said why): put back the mark and the saved
+    // mode, so a later respawn runs in the mode the live session is in.
+    if (wasChosen) interactiveRoomsThisRun.add(roomId);
+    else interactiveRoomsThisRun.delete(roomId);
+    persistSession(roomId, session.claudeSessionId, session.workdir, session.originRoomId, { interactiveMode: !!session.iv });
+    return null;
+  }
   // The interactive spawn failed and createSession fell back to print (it has
   // already told the room why). Nothing may be parked on a print session: a
   // parked slash would never be typed, and an /effort return-to-print mark

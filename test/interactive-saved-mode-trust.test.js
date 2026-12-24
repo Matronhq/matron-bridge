@@ -29,8 +29,13 @@ describe('interactiveAllowed', () => {
     expect(interactiveAllowed({ interactive: true, bypass: false, chosenLive: false, boxDefault: false })).toEqual({ interactive: false, refused: true });
   });
 
+  it('allows interactive mode when the interactive screen cannot bypass either (root, managed policy)', () => {
+    expect(interactiveAllowed({ interactive: true, bypass: false, ivBypasses: false })).toEqual({ interactive: true, refused: false });
+    expect(interactiveAllowed({ interactive: true, bypass: false, ivBypasses: true })).toEqual({ interactive: false, refused: true });
+  });
+
   it('only a real true counts as a choice', () => {
-    expect(interactiveAllowed({ interactive: true, bypass: 'true', chosenLive: 1, boxDefault: 'yes' })).toEqual({ interactive: false, refused: true });
+    expect(interactiveAllowed({ interactive: true, bypass: 'true', chosenLive: 1, boxDefault: 'yes', ivBypasses: 0 })).toEqual({ interactive: false, refused: true });
   });
 
   it('tells the room what happened and how to switch back', () => {
@@ -56,32 +61,42 @@ describe('index.js wiring', () => {
   });
 
   it('createSession gates interactive mode on the spawn\'s own permission mode', () => {
-    expect(createSession).toMatch(/const \{ interactive, refused: interactiveRefused \} = interactiveAllowed\(\{\s*interactive: resolveInteractive\(\{[\s\S]*?\}\),\s*bypass: resolveBypassMode\(options\.bypass, persistedMode\?\.bypassMode, DEFAULT_BYPASS_MODE\),\s*chosenLive: interactiveRoomsThisRun\.has\(roomId\),\s*boxDefault: INTERACTIVE_MODE,\s*\}\);/);
+    expect(createSession).toMatch(/const bypassChoice = resolveBypassMode\(options\.bypass, persistedMode\?\.bypassMode, DEFAULT_BYPASS_MODE\);\s*const \{ interactive, refused: interactiveRefused \} = interactiveAllowed\(\{\s*interactive: resolveInteractive\(\{[\s\S]*?\}\),\s*bypass: bypassChoice,\s*chosenLive: interactiveRoomsThisRun\.has\(roomId\),\s*boxDefault: INTERACTIVE_MODE,\s*ivBypasses: guardSpawnBypass\(true\)\.bypass,\s*\}\);/);
     // The gate sits before the interactive spawn.
     expect(createSession.indexOf('interactiveAllowed(')).toBeLessThan(createSession.indexOf('createInteractiveSessionForRoom('));
   });
 
-  it('a successful interactive spawn does not add the room by itself', () => {
+  it('a successful interactive spawn does not add the room by itself, but carries the session\'s own choice', () => {
     expect(createSession).not.toMatch(/interactiveRoomsThisRun\.add/);
+    expect(createSession).toMatch(/if \(ivSession\) \{[\s\S]*?ivSession\.bypassMode = bypassChoice;[\s\S]*?return ivSession;/);
   });
 
-  it('a print spawn clears the room', () => {
-    const del = createSession.indexOf('interactiveRoomsThisRun.delete(roomId);');
+  it('interactive sessions get no permission badge (their screen runs bypassed)', () => {
+    expect(index).toMatch(/function permissionNote\(session\) \{\s*if \(session\?\.iv \|\| /);
+  });
+
+  it('a print spawn and a Codex spawn clear the room', () => {
+    const del = createSession.lastIndexOf('interactiveRoomsThisRun.delete(roomId);');
     expect(del).toBeGreaterThan(createSession.indexOf('return ivSession;'));
     expect(del).toBeLessThan(createSession.indexOf('const cwd = expandHome('));
+    expect(createSession).toMatch(/if \(agent === AGENT_CODEX\) \{[\s\S]*?interactiveRoomsThisRun\.delete\(roomId\);\s*const codexSession = createCodexSessionForRoom\(/);
   });
 
-  it('reports a refusal on the print session', () => {
-    expect(createSession).toMatch(/sessions\.set\(roomId, session\);[\s\S]*if \(interactiveRefused\) reportInteractiveRefused\(session, persistedMode\);/);
-    expect(refused).toMatch(/if \(persisted && session\.claudeSessionId\) \{\s*persistSession\([\s\S]*?\{ interactiveMode: false \}\);/);
+  it('reports a refusal on the print session without saving over the resumed state', () => {
+    expect(createSession).toMatch(/sessions\.set\(roomId, session\);[\s\S]*if \(interactiveRefused\) reportInteractiveRefused\(session\);/);
+    expect(refused).not.toMatch(/persistSession\(/);
     expect(refused).toMatch(/sendToRoom\(session\.roomId, INTERACTIVE_REFUSED_NOTICE\)/);
   });
 
   it('the user\'s mode switch marks or clears the room before the respawn', () => {
-    expect(modeSwitch).toMatch(/if \(wantInteractive\) interactiveRoomsThisRun\.add\(roomId\);\s*else interactiveRoomsThisRun\.delete\(roomId\);/);
+    expect(modeSwitch).toMatch(/const wasChosen = interactiveRoomsThisRun\.has\(roomId\);\s*if \(wantInteractive\) interactiveRoomsThisRun\.add\(roomId\);\s*else interactiveRoomsThisRun\.delete\(roomId\);/);
     expect(modeSwitch.indexOf('interactiveRoomsThisRun.add(roomId)')).toBeLessThan(modeSwitch.indexOf('recreateSession(roomId, { interactive: wantInteractive }'));
     // The live switch still bypasses an auto session, so the heads-up stays.
     expect(modeSwitch).toMatch(/Heads-up: interactive mode currently runs with permissions bypassed/);
+  });
+
+  it('a refused respawn puts back the mark and the saved mode', () => {
+    expect(modeSwitch).toMatch(/const next = recreateSession\(roomId, \{ interactive: wantInteractive \}, \{ sendReply \}\);\s*if \(!next\) \{[\s\S]*?if \(wasChosen\) interactiveRoomsThisRun\.add\(roomId\);\s*else interactiveRoomsThisRun\.delete\(roomId\);\s*persistSession\(roomId, session\.claudeSessionId, session\.workdir, session\.originRoomId, \{ interactiveMode: !!session\.iv \}\);\s*return null;\s*\}/);
   });
 
   it('/restart --auto withdraws the choice before the respawn', () => {
@@ -90,6 +105,6 @@ describe('index.js wiring', () => {
 
   it('only createSession, applyModeSwitch and /restart touch the set', () => {
     const uses = [...index.matchAll(/interactiveRoomsThisRun\.(add|delete|has|clear)\(/g)].map((m) => m[1]);
-    expect(uses.sort()).toEqual(['add', 'delete', 'delete', 'delete', 'has']);
+    expect(uses.sort()).toEqual(['add', 'add', 'delete', 'delete', 'delete', 'delete', 'delete', 'has', 'has']);
   });
 });
