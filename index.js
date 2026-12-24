@@ -555,6 +555,10 @@ const SELF_RESTART_STAMP_FILE = path.join(os.homedir(), '.matron-bridge-self-res
 // the tap.
 const RESTART_AUTO_CARRY_ON = restartAutoCarryOnEnabled(process.env.MATRON_RESTART_AUTO_CARRY_ON);
 const RESTART_AUTO_CARRY_ON_FILE = path.join(os.homedir(), '.matron-bridge-restart-auto-carry-on.json');
+// Chats waiting for their staggered resume, by conversation id. Anything
+// else that resumes one first (the user writing to it, a reminder) takes it
+// out, and its turn in the stagger then does nothing.
+const pendingRestartAutoCarryOn = new Map();
 // Restart before the heap runs out (lib/heap-guard.js): over
 // MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
 // the first moment no session holds work; over MATRON_HEAP_FORCE_PCT for a
@@ -11435,6 +11439,9 @@ function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE) {
   // Never publish a non-string notice: a mis-wired caller once passed the
   // router ctx here and it rendered as `{"username":…}` JSON.
   if (typeof noticeText !== 'string') noticeText = JOURNAL_RESUME_NOTICE;
+  // Resumed by something other than its own staggered turn after an
+  // unplanned restart (that turn takes itself out first).
+  pendingRestartAutoCarryOn.delete(convoId);
   const data = loadPersistedSessions();
   for (const [roomId, prev] of Object.entries(data)) {
     if (!prev || (prev.journalConvoId !== convoId && prev.sessionId !== convoId)) continue;
@@ -17203,35 +17210,49 @@ function publishRestartCarryOnCards() {
   if (unplanned.held === 'loop') {
     try { console.warn('[inflight] the bridge has restarted under running turns several times in a short while: the interrupted chats get a Carry on card instead of resuming by themselves'); } catch { /* logging must never throw */ }
   }
-  // A guard that cannot remember this boot is no guard: cards then.
-  if (unplanned.auto.length && !saveRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE, unplanned.history)) {
-    try { console.warn(`[inflight] could not write ${RESTART_AUTO_CARRY_ON_FILE}: the interrupted chats get a Carry on card instead of resuming by themselves`); } catch { /* logging must never throw */ }
-    unplanned.auto = [];
-  }
   if (unplanned.auto.length) {
     try { console.log(`[inflight] ${unplanned.auto.length} chat(s) cut off by an unplanned restart carry on by themselves, ${RESTART_AUTO_CARRY_ON_STAGGER_MS}ms apart, starting in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`); } catch { /* logging must never throw */ }
+    // The card a chat gets after all when its turn comes and it may not resume.
+    const cardInstead = (rec) => {
+      journalPublishCardForConvo(rec.convoId, {
+        question: `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`,
+        options: [{ id: `resume-${rec.convoId}`, label: '▶️ Carry on', value: `resume:${rec.convoId}` }],
+      });
+    };
+    // This boot counts towards the loop guard from its first real resume, not
+    // before: a boot whose chats were all back already resumed nothing. A
+    // guard that cannot remember is no guard, so a failed write means cards.
+    let remembered = false;
+    const remember = () => {
+      if (!remembered) remembered = saveRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE, unplanned.history);
+      if (!remembered) {
+        try { console.warn(`[inflight] could not write ${RESTART_AUTO_CARRY_ON_FILE}: the interrupted chats get a Carry on card instead of resuming by themselves`); } catch { /* logging must never throw */ }
+      }
+      return remembered;
+    };
     unplanned.auto.forEach((rec, i) => {
       autoSet.add(rec);
       const timer = setTimeout(() => {
-        // Going down again: leave it. The marker is spent, so this chat
-        // keeps its resume in the picker and nothing runs twice.
+        // Superseded (journalResumeConvo cancels the wait when anything else
+        // resumes the chat first): whoever did has said what to do, and a
+        // chat the user then stopped must stay stopped.
+        if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) return;
+        pendingRestartAutoCarryOn.delete(rec.convoId);
+        // Going down again: leave it. Its marker is spent, so this chat gets
+        // no card at the next boot either; it stays resumable with /resume
+        // or by writing to it. Deferring the marker would bring back
+        // duplicate cards, the louder failure (see takeStale above).
         if (shuttingDown) return;
-        // Back already (the user wrote to it, or a reminder woke it) while
-        // this one waited its turn: whoever resumed it has said what to do.
-        if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;
         // Locked since boot: nothing may start, so the chat gets the card it
         // would have had.
-        if (accountLock.isLocked()) {
-          journalPublishCardForConvo(rec.convoId, {
-            question: `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`,
-            options: [{ id: `resume-${rec.convoId}`, label: '▶️ Carry on', value: `resume:${rec.convoId}` }],
-          });
-          return;
-        }
+        if (accountLock.isLocked()) { cardInstead(rec); return; }
+        if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;
+        if (!remember()) { cardInstead(rec); return; }
         const notice = `🔄 The bridge stopped unexpectedly while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
         void carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice);
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
       if (typeof timer.unref === 'function') timer.unref();
+      pendingRestartAutoCarryOn.set(rec.convoId, timer);
     });
   }
   for (const rec of stale) {

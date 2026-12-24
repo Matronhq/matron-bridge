@@ -128,20 +128,32 @@ describe('boot wiring (index.js)', () => {
     expect(index).toMatch(/const RESTART_AUTO_CARRY_ON = restartAutoCarryOnEnabled\(process\.env\.MATRON_RESTART_AUTO_CARRY_ON\)/);
   });
 
-  it('resumes nothing unless the boot was remembered, and staggers the resumes', () => {
-    expect(boot).toMatch(/if \(unplanned\.auto\.length && !saveRestartAutoCarryOnHistory\(RESTART_AUTO_CARRY_ON_FILE, unplanned\.history\)\) \{[\s\S]*?unplanned\.auto = \[\];/);
+  it('staggers the resumes, and counts the boot only at its first real resume', () => {
     expect(boot).toMatch(/carryOnConvo\(rec\.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice\);\s*\}, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS \+ i \* RESTART_AUTO_CARRY_ON_STAGGER_MS\)/);
-    expect(boot).toMatch(/if \(shuttingDown\) return;/);
+    expect(boot).toMatch(/if \(!remembered\) remembered = saveRestartAutoCarryOnHistory\(RESTART_AUTO_CARRY_ON_FILE, unplanned\.history\);/);
+    // Nothing is written at plan time.
+    expect(boot.match(/saveRestartAutoCarryOnHistory\(/g)).toHaveLength(1);
   });
 
-  it('a chat that is already back, or an account locked meanwhile, is not resumed', () => {
-    const live = boot.indexOf('if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;');
-    const locked = boot.indexOf('if (accountLock.isLocked()) {\n          journalPublishCardForConvo(rec.convoId, {');
-    const resume = boot.indexOf('carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice)');
-    expect(live).toBeGreaterThan(-1);
-    expect(locked).toBeGreaterThan(live);
-    expect(resume).toBeGreaterThan(locked);
-    expect(boot.slice(locked, resume)).toMatch(/value: `resume:\$\{rec\.convoId\}`[\s\S]*?return;/);
+  it('checks, in order: superseded, shutting down, locked, already live, remembered; then resumes', () => {
+    const order = [
+      'if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) return;',
+      'pendingRestartAutoCarryOn.delete(rec.convoId);',
+      'if (shuttingDown) return;',
+      'if (accountLock.isLocked()) { cardInstead(rec); return; }',
+      'if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;',
+      'if (!remember()) { cardInstead(rec); return; }',
+      'carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice)',
+      'pendingRestartAutoCarryOn.set(rec.convoId, timer);',
+    ].map(line => boot.indexOf(line));
+    expect(order.every(i => i > -1)).toBe(true);
+    expect(order).toEqual(order.slice().sort((a, b) => a - b));
+    expect(boot).toMatch(/const cardInstead = \(rec\) => \{\s*journalPublishCardForConvo\(rec\.convoId, \{[\s\S]*?value: `resume:\$\{rec\.convoId\}`/);
+  });
+
+  it('anything else that resumes the chat first cancels its staggered turn', () => {
+    const fn = index.slice(index.indexOf('function journalResumeConvo('), index.indexOf('function journalResumeConvo(') + 700);
+    expect(fn).toMatch(/pendingRestartAutoCarryOn\.delete\(convoId\);/);
   });
 
   it('a chat that resumes by itself gets no card', () => {
