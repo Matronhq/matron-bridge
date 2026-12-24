@@ -154,7 +154,10 @@ describe('boot wiring (index.js)', () => {
   it('anything else that resumes the chat first cancels its staggered turn', () => {
     const fn = index.slice(index.indexOf('function journalResumeConvo('), index.indexOf('function journalResumeConvo(') + 700);
     expect(fn).toMatch(/pendingRestartAutoCarryOn\.delete\(convoId\);/);
-    // Every other way back is caught by watching for a live session while
+    // Every way back registers its session, which takes the chat out at once.
+    expect(index).toMatch(/set\(key, value\) \{ lastLiveSessionAt = Date\.now\(\); supersedeRestartAutoCarryOn\(value\); return super\.set\(key, value\); \}/);
+    expect(index).toMatch(/function supersedeRestartAutoCarryOn\(session\) \{\s*for \(const id of \[session\?\.journalConvoId, session\?\.claudeSessionId\]\) if \(id\) pendingRestartAutoCarryOn\.delete\(id\);/);
+    // And a session whose id is only known later is caught by watching for a live session while
     // chats wait.
     expect(boot).toMatch(/const watch = setInterval\(\(\) => \{\s*for \(const convoId of pendingRestartAutoCarryOn\.keys\(\)\) \{\s*if \(findSessionByClaudeSessionId\(convoId\)\?\.alive\) pendingRestartAutoCarryOn\.delete\(convoId\);\s*\}\s*if \(pendingRestartAutoCarryOn\.size === 0\) clearInterval\(watch\);\s*\}, 1000\);/);
   });

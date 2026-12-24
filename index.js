@@ -73,6 +73,7 @@ import {
   restartAutoCarryOnEnabled, planRestartAutoCarryOn, loadHistory as loadRestartAutoCarryOnHistory, saveHistory as saveRestartAutoCarryOnHistory,
   RESTART_AUTO_CARRY_ON_TEXT, STAGGER_MS as RESTART_AUTO_CARRY_ON_STAGGER_MS,
 } from './lib/restart-auto-carry-on.js';
+import { preferAsOomVictim, parseOomScoreAdj } from './lib/oom-victim.js';
 import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
@@ -282,8 +283,9 @@ import { createInflightMarker } from './lib/inflight-marker.js';
 import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
 import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
-import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
+import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, permissionGateEntry, permissionRequestEntry, INFRA_MCP_ALLOW, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
+import { routeInteractivePrompt, screenPermissionPrompt, permissionHookActive, permissionDialogMayBeOnScreen, screenShowsPermissionQuestion, PERMISSION_HOOK_RACE_MS, PERMISSION_HOOK_GRACE_MS, PERMISSION_HOOK_FORGET_MS } from './lib/permission-hook-cover.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
 import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
 import { createJournalInputConsumer, resolvePromptChoice, resolvePromptChoices } from './lib/journal-input-router.js';
@@ -559,6 +561,11 @@ const RESTART_AUTO_CARRY_ON_FILE = path.join(os.homedir(), '.matron-bridge-resta
 // else that resumes one first (the user writing to it, a reminder) takes it
 // out, and its turn in the stagger then does nothing.
 const pendingRestartAutoCarryOn = new Map();
+// Every way a chat comes back registers its session (SessionMap.set), which
+// takes it out the moment anything else brings it back.
+function supersedeRestartAutoCarryOn(session) {
+  for (const id of [session?.journalConvoId, session?.claudeSessionId]) if (id) pendingRestartAutoCarryOn.delete(id);
+}
 // Restart before the heap runs out (lib/heap-guard.js): over
 // MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
 // the first moment no session holds work; over MATRON_HEAP_FORCE_PCT for a
@@ -569,6 +576,14 @@ const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_
 // Kill a bridge whose main thread has run no JavaScript for this long
 // (lib/stall-watchdog.js); 0 switches it off.
 const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
+// The out-of-memory score adjustment given to every agent process the bridge
+// starts (Linux; its children inherit it), so a machine that runs out of
+// memory loses one session's runaway command and not the bridge
+// (lib/oom-victim.js); 0 leaves the processes as they are.
+const SESSION_OOM_SCORE_ADJ = parseOomScoreAdj(process.env.MATRON_SESSION_OOM_SCORE_ADJ);
+function markSessionProcess(pid) {
+  if (SESSION_OOM_SCORE_ADJ > 0) preferAsOomVictim(pid, { adj: SESSION_OOM_SCORE_ADJ });
+}
 // Notice kinds published as silent events: shown in the chat, but no push
 // and never counted unread. MATRON_SILENT_NOTICE_KINDS, when set, decides.
 // Otherwise, only with MATRON_DISPLAY_MODE_NOTICES=1, the user's display mode
@@ -2151,7 +2166,7 @@ function findPersistedAgentSession(agent, sessionId) {
 // A session that starts and stops between two heartbeat ticks is never seen by
 // the sampler (heartbeatClaudeLimits), so both ends stamp lastLiveSessionAt.
 class SessionMap extends Map {
-  set(key, value) { lastLiveSessionAt = Date.now(); return super.set(key, value); }
+  set(key, value) { lastLiveSessionAt = Date.now(); supersedeRestartAutoCarryOn(value); return super.set(key, value); }
   delete(key) { if (this.has(key)) lastLiveSessionAt = Date.now(); return super.delete(key); }
 }
 const sessions = new SessionMap(); // roomId -> session
@@ -3544,6 +3559,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     }),
   });
 
+  markSessionProcess(proc.pid);
+
   const session = {
     agent: AGENT_CLAUDE,
     proc,
@@ -4045,6 +4062,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
 
   codex.on('spawn', ({ child, args }) => {
     session.proc = child;
+    markSessionProcess(child?.pid);
     session._codexTurnFinished = false;
     // A refusal belongs to the turn it was raised for (guest-refused, below).
     session._codexGuestRefusal = null;
@@ -4060,6 +4078,10 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     debug(`Spawning codex with args: ${args.join(' ')}`);
     debug(`Working directory: ${cwd}`);
   });
+  // The app server is started later than a turn's 'spawn' event, by its
+  // connection; 'server-spawn' fires in that spawn's own tick, before the
+  // server has started any helper of its own.
+  codex.on('server-spawn', child => markSessionProcess(child?.pid));
   codex.on('event', event => {
     if (session.codexSafeOutput) {
       if (typeof event.message === 'string') event = { ...event, message: session.codexSafeOutput(event.message) };
@@ -4467,6 +4489,22 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? undefined
     : resolveModel({ option: options.model, persisted: persistedForRoom?.model, fallback: defaultModelNow(), resumed: identity.resumed });
 
+  // Interactive sessions follow the session's own permission mode, resolved
+  // exactly as a print spawn resolves it: an explicit --bypass/--auto wins,
+  // then the saved choice as far as trustedPersistedBypass trusts it (it may
+  // only lower permissions), then the box default. So a saved interactive
+  // flag never raises a session's permissions: an auto session switched to
+  // interactive runs Claude's screen in auto mode, and its permission requests
+  // reach the user as the same Matron cards as print mode, through Claude's
+  // PermissionRequest hook (hooks/permission-request.mjs). Root and managed
+  // settings that disable bypass downgrade it the same way.
+  const ivRequestedBypass = resolveBypassMode(options.bypass, persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE);
+  const ivPersistedBypassIgnored = typeof options.bypass !== 'boolean'
+    && trustedPersistedBypass(persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE).raised;
+  if (ivPersistedBypassIgnored) console.warn(`[permissions] ${roomId}: persisted bypassMode=true is above the box default (auto); resuming in auto mode`);
+  const { bypass: ivBypass, warning: ivBypassWarning } = guardSpawnBypass(ivRequestedBypass);
+  if (ivBypassWarning) console.warn(`[permissions] ${roomId}: ${ivBypassWarning}`);
+
   // Hook entries per platform (lib/hook-command.js): .sh shell-form on
   // POSIX, the .mjs ports in exec form on Windows.
   const ivHook = (name, extra = {}) => hookEntry({ hooksDir: path.join(__dirname, 'hooks'), name, ...extra });
@@ -4474,6 +4512,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // The foreign-turn gate below is an authorisation boundary: an on-disk
     // `disableAllHooks: true` must not switch it off.
     disableAllHooks: false,
+    // The bridge's own MCP servers are never gated (as in print mode).
+    permissions: { allow: [...INFRA_MCP_ALLOW] },
     ...(connectorsOn ? { deniedMcpServers: connectorFence.deniedMcpServers } : {}),
     hooks: {
       PreCompact: [{
@@ -4489,7 +4529,19 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         foreignGateEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) }),
         ...(connectorsOn ? [connectorGateEntry({ hooksDir: path.join(__dirname, 'hooks'), gatePolicy: connectorFence.gatePolicy })] : []),
         { matcher: 'Bash', hooks: [ivHook('matron-bash-tee')] },
+        // A gated session's MCP calls go through the bridge's permission
+        // classifier, as in print mode; its `ask` becomes a permission request.
+        ...(ivBypass ? [] : [permissionGateEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) })]),
       ],
+      // A gated session's permission requests become the same Matron cards
+      // as print mode's, with the exact tool input; Claude takes the card's
+      // answer instead of waiting on its own dialog.
+      ...(ivBypass ? {} : {
+        PermissionRequest: [permissionRequestEntry({
+          hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId),
+          timeoutMs: resolvePermissionTimeoutMs(process.env.PERMISSION_PROMPT_TIMEOUT_MS),
+        })],
+      }),
       // The user's on-demand memories that bear on each message
       // (lib/memory-recall-hook.js).
       UserPromptSubmit: [memoryRecallEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) })],
@@ -4502,12 +4554,6 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // Fresh sessions pre-assign --session-id so the transcript path is known
   // before spawn; resumes pass --resume only. The exclusivity rule lives in
   // planSessionIdentity.
-  // Interactive sessions run bypassed; under root (where Claude Code exits 1
-  // on the bypass flag) they fall back to auto mode, whose TUI permission
-  // prompts lib/prompt-detector.js already surfaces as Matron yes/no cards.
-  // Managed settings that disable bypass mode fall back the same way.
-  const { bypass: ivBypass, warning: ivBypassWarning } = guardSpawnBypass(true);
-  if (ivBypassWarning) console.warn(`[permissions] ${roomId}: ${ivBypassWarning}`);
   const matronMd = loadMatronMd(cwd);
   // A bridge-made worktree adds its notice ahead of the repository's MATRON.md.
   const worktreeInfo = worktreeService.info(cwd);
@@ -4532,6 +4578,11 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   }
   const { level: ivEffort, implied: ivEffortImplied } = spawnEffortFor({ option: options.effort, persisted: persistedForRoom, resumed: identity.resumed, model });
   if (ivEffort) claudeArgs.push('--effort', ivEffort);
+  // Same caveat as print mode: Haiku-class models have no auto mode.
+  if (!ivBypass && model && /haiku/i.test(model)) {
+    Promise.resolve(sendToRoom(roomId,
+      `Model ${model} doesn't support auto permission mode — the session may fall back to default mode and prompt frequently. Use --bypass to run without permission gating instead.`)).catch(() => {});
+  }
 
   // Child env (lib/spawn-env.js): same shape as the print spawn.
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
@@ -4572,6 +4623,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     }),
   });
 
+  markSessionProcess(iv.pty?.pid);
+
   // Same shape as the --print session object. `proc` is null in iv mode;
   // call sites that need raw input go via session.iv.sendText / sendKeystroke
   // (wired up in Task 4.2).
@@ -4598,6 +4651,15 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // must not show them as running, while mcpExtras keeps the request.
     // The connectors opt-in refused by managed settings counts as left out too, so status and the start line leave it off.
     skippedMcpExtras: ivMcp.skipped.map((s) => s.extra).concat(connectors.refusal ? [CONNECTORS_EXTRA] : []),
+    // The session's permission mode and MCP classifier state, as in print
+    // mode (see createSession): the gate hook reads them through
+    // POST /permission-check.
+    bypassMode: ivRequestedBypass,
+    // Whether this screen runs in auto mode (permission dialogs possible):
+    // the spawn's actual mode, after the root and managed-policy downgrade.
+    permissionGated: !ivBypass,
+    permAllowedTools: new Set(),
+    permissionSnapshot: sessionPermissionSnapshot({ bypass: ivBypass, workdir: cwd }),
     responseBuffer: '',
     sendCallback: null,
     pendingPlan: null,
@@ -4652,11 +4714,54 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   });
 
   iv.on('unclassified-prompt', update => {
+    // A half-drawn permission dialog the hook is already handling.
+    if (session.permissionGated === true && permissionHookActive(session._permHookSeenAt, Date.now())
+        && screenShowsPermissionQuestion(update?.screen)) {
+      debug('IV unclassified-prompt: permission hook active; hidden');
+      session._permScreenHidden = true;
+      return;
+    }
     debug('IV unclassified-prompt: surfacing best-effort');
+    session._permScreenHidden = false;
     handleUnclassifiedPrompt(session, update);
   });
 
-  iv.on('prompt', prompt => {
+  // A gated session's permission dialogs reach the user through the
+  // PermissionRequest hook's card; Claude's own copy on screen is hidden
+  // while the hook handles it, and may only be cancelled otherwise
+  // (lib/permission-hook-cover.js). Nothing is typed into the screen while
+  // such a hidden dialog may be up.
+  iv.inputGuard = () => permissionDialogHidden(session);
+  const routeIvPrompt = (prompt, held = false) => {
+    if (!held && session._permHeldPrompt) {
+      clearTimeout(session._permHoldTimer);
+      session._permHeldPrompt = null;
+    }
+    const route = routeInteractivePrompt({
+      prompt, gated: session.permissionGated === true, lastHookAt: session._permHookSeenAt, now: Date.now(), held,
+    });
+    if (route === 'drop') {
+      // Forgotten once the hook's answer has closed it (notePermissionHook).
+      debug('IV prompt: permission dialog covered by the PermissionRequest hook; hidden');
+      session._permScreenHidden = true;
+      return;
+    }
+    if (route === 'hold') {
+      session._permHeldPrompt = prompt;
+      session._permHoldTimer = setTimeout(() => {
+        if (session._permHeldPrompt !== prompt || !session.alive) return;
+        session._permHeldPrompt = null;
+        routeIvPrompt(prompt, true);
+      }, PERMISSION_HOOK_RACE_MS);
+      session._permHoldTimer.unref?.();
+      return;
+    }
+    session._permScreenHidden = false;
+    surfaceIvPrompt(screenPermissionPrompt(prompt, session.permissionGated === true));
+  };
+  iv.on('prompt', (prompt) => routeIvPrompt(prompt));
+
+  const surfaceIvPrompt = (prompt) => {
     debug('IV prompt:', prompt.kind, prompt.question);
     session.pendingInteractivePrompt = prompt;
     // A real structured prompt supersedes any best-effort unclassified-prompt
@@ -4698,7 +4803,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
       // carry-on card is for.
     }
     handleInteractivePrompt(session, prompt);
-  });
+  };
 
   iv.on('parseError', err => {
     debug('IV transcript parse error:', err.line?.slice(0, 80));
@@ -4706,6 +4811,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
 
   iv.on('exit', exitCode => {
     session.alive = false;
+    clearTimeout(session._permHoldTimer);
+    clearTimeout(session._permForgetTimer);
+    session._permHeldPrompt = null;
     debug(`Interactive claude session ${sessionId} exited code=${exitCode}`);
     teardownSubagentTracking(session);
     flushResponse(session);
@@ -4944,6 +5052,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   setupSubagentWatcher(session, cwd, sessionId);
   // After sessions.set for the same reason as in createSession.
   if (ivBypassWarning) postBypassDowngradeWarning(roomId, ivBypassWarning);
+  else if (ivPersistedBypassIgnored) postBypassDowngradeWarning(roomId, PERSISTED_BYPASS_IGNORED_WARNING);
   postSkippedExtrasNotice(roomId, ivMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
   return session;
@@ -7050,6 +7159,13 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
       session,
       'Codex programmatic mode needs a text prompt or a saved-file path.',
     );
+  }
+
+  // A permission dialog the bridge keeps off the chat is waiting on its card.
+  // Typing now would land in that dialog, so refuse before anything changes:
+  // the turn the dialog belongs to is still running and stays as it is.
+  if (session.iv && permissionDialogHidden(session)) {
+    return reportSessionSendFailure(session, `${PERMISSION_CARD_WAITING_NOTICE} Send your message again after that.`);
   }
 
   // Resume-hold gate: while a just-resumed iv session isn't input-ready yet,
@@ -10436,6 +10552,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     sendRescueKeystroke: async (rescue) => {
       const ctx = journalSessionCommandCtx(session);
       if (rescue === 'enter') {
+        if (permissionDialogHidden(session)) {
+          ctx.sendReply(PERMISSION_CARD_WAITING_NOTICE);
+          return;
+        }
         if (session.pendingInteractivePrompt?.questionComplete === false || session.pendingUnclassifiedPrompt) {
           ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
           return;
@@ -11874,9 +11994,8 @@ function startLoginFromButton(session, sendReply) {
 // (MATRON_PERMISSION_MODE): the norm needs no badge — on a default-bypass
 // box, stamping every session "permissions bypassed" is noise, and on an
 // opted-in auto box the same goes for the auto badge — but running counter
-// to the box's posture is worth a line. bypassMode is undefined for
-// provider sessions (codex, interactive) that don't route through the
-// print-mode permission flow, which is the '' case. Optional chaining lets
+// to the box's posture is worth a line. bypassMode is undefined for Codex
+// sessions, which have their own permission settings: the '' case. Optional chaining lets
 // a possibly-null/undefined session (e.g. a failed /restart) fall through
 // to the same '' result as the old inline ternaries.
 function permissionNote(session) {
@@ -14160,6 +14279,42 @@ setInterval(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_EVE
 // journal prompt_reply perm: path. The TTL resolves from the same env var the
 // tool's poll deadline uses, so an unanswered card expires exactly when the
 // tool fail-closes to deny — a stale tap can't record a verdict afterwards.
+// Whether nothing may be typed into this session's screen right now (the
+// interactive session's inputGuard; lib/permission-hook-cover.js).
+function permissionDialogHidden(session) {
+  return permissionDialogMayBeOnScreen({
+    gated: session?.permissionGated,
+    held: session?._permHeldPrompt != null,
+    pending: session?.roomId ? permissionRegistry.pendingFor(session.roomId) : 0,
+    lastHookAt: session?._permHookSeenAt,
+    now: Date.now(),
+  });
+}
+const PERMISSION_CARD_WAITING_NOTICE = 'Claude is waiting on a permission card in this chat. Answer the card first: nothing is typed into its screen until then.';
+
+// An interactive session's PermissionRequest hook has just called the bridge
+// (its POST, or a poll while its card is open): Claude's own copy of the
+// dialog on screen is hidden for a moment (lib/permission-hook-cover.js).
+// `answered`: this call hands the hook its answer, and Claude closes the
+// dialog on it, so the detector forgets the hidden copy shortly after. With
+// no answer seen (the hook gave up or failed), it forgets once the hook has
+// gone quiet. Only a hidden copy is forgotten: a prompt the chat was shown
+// since keeps its state. Print sessions' MCP tool uses the same routes and
+// is ignored.
+function notePermissionHook(roomId, { answered = false } = {}) {
+  const s = roomId ? sessions.get(roomId) : null;
+  if (!s?.iv) return;
+  s._permHookSeenAt = Date.now();
+  clearTimeout(s._permForgetTimer);
+  s._permForgetTimer = setTimeout(() => {
+    s._permForgetTimer = null;
+    if (sessions.get(roomId) !== s || !s.alive || !s.iv?.detector || !s._permScreenHidden) return;
+    s._permScreenHidden = false;
+    s.iv.detector.forgetPrompt();
+  }, answered ? PERMISSION_HOOK_FORGET_MS : PERMISSION_HOOK_GRACE_MS);
+  s._permForgetTimer.unref?.();
+}
+
 const permissionRegistry = createPermissionRegistry({
   ttlMs: resolvePermissionTimeoutMs(process.env.PERMISSION_PROMPT_TIMEOUT_MS),
 });
@@ -14824,7 +14979,9 @@ const apiServer = createServer(async (req, res) => {
   // GET /permission-request/:id — permission_request MCP tool polls for a tap
   if (req.method === 'GET' && url.pathname.startsWith('/permission-request/')) {
     const permId = url.pathname.split('/')[2];
+    const pollRoom = permissionRegistry.roomOf(permId);
     const entry = permissionRegistry.read(permId);
+    notePermissionHook(pollRoom, { answered: entry?.answered === true });
     if (!entry) {
       res.writeHead(404);
       res.end(JSON.stringify({ error: 'Permission request not found' }));
@@ -15176,6 +15333,9 @@ const apiServer = createServer(async (req, res) => {
           snapshot: permSession.permissionSnapshot,
           toolName,
         });
+        // An interactive session's hook (lib/permission-hook-cover.js): an
+        // allow or deny here is its answer; a card means it now polls.
+        notePermissionHook(roomId, { answered: outcome.kind === 'allow' || outcome.kind === 'deny' });
         if (outcome.kind === 'allow') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(outcome.body));
@@ -15194,6 +15354,7 @@ const apiServer = createServer(async (req, res) => {
         // exactly what the user read.
         const inputRefusal = permissionInputRefusal(toolName, input);
         if (inputRefusal) {
+          notePermissionHook(roomId, { answered: true });
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ behavior: 'deny', message: inputRefusal }));
           return;
@@ -15208,6 +15369,7 @@ const apiServer = createServer(async (req, res) => {
           // non-OK so the tool denies immediately instead of polling for five
           // minutes on a card nobody can see.
           permissionRegistry.cancel(permRequestId);
+          notePermissionHook(roomId, { answered: true });
           debug(`permission-request card delivery failed for ${roomId}: ${err.message}`);
           res.writeHead(502);
           res.end(JSON.stringify({ error: 'Could not deliver the permission card to the room' }));
@@ -16396,12 +16558,6 @@ function applyModeSwitch(roomId, session, wantInteractive, { sendReply, announce
     // and sending both lines double-messaged the user (Bugbot, PR #162).
     sendReply(refusalAnnouncement || decision.message);
     return null;
-  }
-  // iv-mode has no auto-permission support yet (spec 2026-08-10 out-of-scope):
-  // switching an auto session to interactive silently widens permissions, so
-  // say it out loud rather than refusing the switch.
-  if (wantInteractive && session.bypassMode === false) {
-    sendReply('Heads-up: interactive mode currently runs with permissions bypassed (auto permission mode support is coming).');
   }
   // `announcement` replaces the generic "Switching to … mode" line on SUCCESS
   // only. Used by flows where the switch is an implementation detail the user
