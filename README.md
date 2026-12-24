@@ -336,6 +336,23 @@ viewer signs its calls to the bridge cannot leave secret forms and one-time
 links failing until the machine reboots. `MATRON_CODE_UPDATE_RESTART=0` in
 the viewer's environment turns it off.
 
+### When the machine runs out of memory (Linux)
+
+Sessions run whatever the agent starts: test runners, builds, browsers. When
+those use up the machine's memory and swap, the kernel's out-of-memory killer
+picks a victim by score, and desktop or user services with a raised score can
+outrank every large process. The killer then takes a tiny helper that is
+started again at once, nothing is freed, and the machine stays out of memory
+for minutes: long enough for the stall watchdog below to see a bridge that
+runs no JavaScript and kill it, with every session on the machine.
+
+So the bridge raises the score of each agent process it starts
+(`oom_score_adj` 500, inherited by everything the agent runs). The biggest
+process in some session's tree, usually the runaway command, is killed first;
+its memory comes back at once, the agent sees one failed command, and the
+bridge and the other sessions carry on. `MATRON_SESSION_OOM_SCORE_ADJ` sets
+another value from 1 to 1000; `0` leaves the processes as they are.
+
 ### When the bridge runs low on memory
 
 A bridge whose heap grows to Node's limit does not crash cleanly: V8 spends
@@ -417,6 +434,7 @@ that POST instead of restarting at once.
 | `MATRON_CODE_UPDATE_WARN_EVERY_MS` | How often the bridge logs that it is still waiting for a running turn before it can restart onto new code | `1800000` (30 minutes) |
 | `MATRON_CODE_UPDATE_FORCE_AFTER_MS` | Opt-in: after this long waiting for a running turn, restart anyway (the turn is cut off and carries on by itself, see the next row). `0` never forces. | `0` (never) |
 | `MATRON_CODE_UPDATE_AUTO_CARRY_ON` | After a forced self-restart (`MATRON_CODE_UPDATE_FORCE_AFTER_MS`) that cut turns off, resume those chats automatically with an `[auto-continue after bridge update]` turn instead of publishing a "Carry on" card. `0`/`false`/`off` keeps the card. | on |
+| `MATRON_SESSION_OOM_SCORE_ADJ` | Linux: the out-of-memory score adjustment (1-1000) given to every agent process the bridge starts and inherited by what the agent runs, so a machine out of memory loses a session's largest process first and not the bridge (see "When the machine runs out of memory"). `0` leaves the processes as they are. | `500` |
 | `MATRON_HEAP_GUARD` | `0`/`false`/`off` turns off the restart near the heap limit (see "When the bridge runs low on memory"). | on |
 | `MATRON_HEAP_RESTART_PCT` | Share of the V8 heap limit (1-99) that, held for five minutes, restarts the bridge once no session holds work | `75` |
 | `MATRON_HEAP_FORCE_PCT` | Share of the heap limit (1-99) that, held for a minute, restarts the bridge at once; never below `MATRON_HEAP_RESTART_PCT` | `90` |
