@@ -1084,9 +1084,8 @@ const memoryClient = createMemoryClient({
 });
 
 // Journal READ proxy (lib/journal-read-proxy.js): the loopback API forwards
-// the journal search routes under the bridge's own token, so Claude sessions
-// and app-server Codex sessions are spawned without JOURNAL_TOKEN /
-// JOURNAL_TOKEN_FILE (lib/spawn-env.js).
+// the journal search routes under the bridge's own token, so no session is
+// spawned with JOURNAL_TOKEN / JOURNAL_TOKEN_FILE (lib/spawn-env.js).
 //
 // The loopback port is open to every local user, so the proxy is gated by a
 // per-boot capability token. Children get it as a 0600 header FILE, never as
@@ -3920,9 +3919,8 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     effort,
     sandbox: codexCoord.sandbox,
     networkAccess: CODEX_NETWORK_ACCESS,
-    developerInstructions: codexCoord.developerInstructions + (CODEX_APP_SERVER ? '' : '\nLegacy exec transport: native approvals, native questions, and Matron MCP tools are unavailable. If blocked, explain it in your final response.'),
-    // Journal token stripped on app-server, kept on legacy exec for its /items
-    // HTTP fallback (see buildCodexSpawnEnv).
+    developerInstructions: codexCoord.developerInstructions + (CODEX_APP_SERVER ? '' : '\nLegacy exec transport: native approvals, native questions, and Matron MCP tools are unavailable; reach the tracker through the loopback routes under "Tracker tools without MCP". If blocked, explain it in your final response.'),
+    // No journal token on either transport (see buildCodexSpawnEnv).
     // A provider key (lib/codex-providers.js) is placed whenever one is
     // configured on the box (not gated on this session's model), so a later
     // switch onto one of that provider's models can authenticate — the app-server child's env is fixed when it spawns. The
@@ -3932,7 +3930,6 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
       roomId,
       convoId: codexJournalConvoId,
       apiPort: API_PORT,
-      appServer: CODEX_APP_SERVER,
       journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE,
       apiHeaderFile: apiHeaderFileFor(roomId),
     }), { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER }),
