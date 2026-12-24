@@ -299,7 +299,7 @@ describe('background work markers in the bridge', () => {
     const { startBackgroundMarkerMaintenance } = load(['startBackgroundMarkerMaintenance'], {
       setInterval: (fn) => { tick = fn; return { unref() {} }; },
       sessions: new Map(sessions.map((s, i) => [`r${i}`, s])), SESSION_IDLE_CHECK_MS: 1000, readProcessTableAsync,
-      journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown,
+      journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown, Date: { now: () => 1_000 },
       sessionHasBackgroundWork: (s) => hasWork(s),
       inflightMarker: { backgroundIds: () => ids, turnMarkers: () => turns, refreshBackground, clearBackground, clearTurn },
     });
@@ -329,7 +329,7 @@ describe('background work markers in the bridge', () => {
 
   it('drops the turn marker when the session that ran the turn was replaced and the new one is idle', async () => {
     const h = sweepHarness({
-      turns: [{ convoId: 'replaced', startedAt: 100 }, { convoId: 'replaced-busy', startedAt: 100 }, { convoId: 'same-session', startedAt: 100 }, { convoId: 'crash-restarted', startedAt: 100 }, { convoId: 'crashed-idle', startedAt: 100 }],
+      turns: [{ convoId: 'replaced', startedAt: 100 }, { convoId: 'replaced-busy', startedAt: 100 }, { convoId: 'same-session', startedAt: 100 }, { convoId: 'crash-restarted', startedAt: 100 }, { convoId: 'recovery-never-ran', startedAt: 100 }, { convoId: 'crashed-idle', startedAt: 100 }],
       sessions: [
         { alive: true, busy: false, startedAt: 200, id: 'replaced' },
         // The replacement is mid-turn: its own turn start rewrites the marker.
@@ -340,14 +340,17 @@ describe('background work markers in the bridge', () => {
         // The replacement of a session that crashed mid-turn, before its
         // recovery turn has started: the marker is the only record of the
         // interrupted turn.
-        { alive: true, busy: false, startedAt: 200, restartCount: 1, _crashRecoveryPending: true, id: 'crash-restarted' },
+        { alive: true, busy: false, startedAt: 200, restartCount: 1, _crashRecoveryPendingUntil: 1_001, id: 'crash-restarted' },
+        // The same, but the recovery turn never started (refused, or never
+        // delivered): the wait is bounded.
+        { alive: true, busy: false, startedAt: 200, restartCount: 1, _crashRecoveryPendingUntil: 1_000, id: 'recovery-never-ran' },
         // A crash while no turn was running (a prompt was waiting) schedules
         // no recovery turn, so nothing would ever rewrite this marker.
         { alive: true, busy: false, startedAt: 200, restartCount: 1, id: 'crashed-idle' },
       ],
     });
     await h.tick();
-    expect(h.clearTurn.mock.calls).toEqual([['replaced', 100], ['crashed-idle', 100]]);
+    expect(h.clearTurn.mock.calls).toEqual([['replaced', 100], ['recovery-never-ran', 100], ['crashed-idle', 100]]);
   });
 
   it('marks the replacement of a session that crashed mid-turn, and only that one, as waiting for its recovery turn', () => {
@@ -355,8 +358,8 @@ describe('background work markers in the bridge', () => {
     const body = src.slice(start, src.indexOf('\n}\n', start));
     const busyBranch = body.indexOf('if (wasBusy) {');
     expect(busyBranch).toBeGreaterThan(-1);
-    expect(body.indexOf('restarted._crashRecoveryPending = true;')).toBeGreaterThan(busyBranch);
-    expect(src.split('_crashRecoveryPending = true').length - 1).toBe(1);
+    expect(body.indexOf('restarted._crashRecoveryPendingUntil = Date.now() + CRASH_RECOVERY_MARKER_GRACE_MS;')).toBeGreaterThan(busyBranch);
+    expect(src.split('_crashRecoveryPendingUntil = ').length - 1).toBe(1);
   });
 
   it('the marker file stops saying a conversation is mid-turn once its session has gone, and later writes do not bring it back', async () => {
@@ -367,7 +370,7 @@ describe('background work markers in the bridge', () => {
     const { startBackgroundMarkerMaintenance } = load(['startBackgroundMarkerMaintenance'], {
       setInterval: (fn) => { tick = fn; return { unref() {} }; },
       sessions, SESSION_IDLE_CHECK_MS: 1000, readProcessTableAsync: async () => [],
-      journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown: false,
+      journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown: false, Date,
       sessionHasBackgroundWork: () => false, inflightMarker: marker,
     });
     startBackgroundMarkerMaintenance();

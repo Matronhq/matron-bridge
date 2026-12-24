@@ -3239,6 +3239,11 @@ function noteWorktreeGone(session) {
 const crashWatch = createCrashWatch();
 const CRASH_LOG_FILE = path.join(os.homedir(), '.matron-bridge-crash-log.jsonl');
 const CRASH_RECOVERY_DELAY_MS = 2_000;
+// How long the marker sweep waits for that recovery turn to start (it can sit
+// behind a resume hold) before it treats the interrupted turn's marker as
+// stale. Bounded so a recovery that is refused or never delivered cannot leave
+// the conversation marked mid-turn for the life of the bridge.
+const CRASH_RECOVERY_MARKER_GRACE_MS = 15 * 60_000;
 
 function onCrashRestart(session, restarted, exitCode, signal = null) {
   // A child the bridge itself killed during shutdown is not a crash.
@@ -3268,8 +3273,9 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
     }
     if (wasBusy) {
       // Until the recovery turn below starts, the interrupted turn's marker is
-      // its only record: the marker sweep leaves it alone on this session.
-      restarted._crashRecoveryPending = true;
+      // its only record: the marker sweep leaves it alone on this session, for
+      // a bounded time.
+      restarted._crashRecoveryPendingUntil = Date.now() + CRASH_RECOVERY_MARKER_GRACE_MS;
       const text = recoveryPrompt({ exitCode, signal });
       // The interrupted turn's causes, read now: the recovery turn does the
       // same work resumed, so an ask made there still names what started it.
@@ -16805,11 +16811,12 @@ function dropBackgroundMarkerWhenNoWork(session) {
 // sessions are left alone even when not busy. One older than the marker: busy
 // is cleared while a prompt waits and after an unanswered interrupt, and the
 // turn may still be running. And the replacement of a session that crashed
-// mid-turn (_crashRecoveryPending): its recovery turn starts a moment later,
-// or waits behind a resume hold, and until it does the marker is the only
-// record of the interrupted turn. The flag is never cleared: the recovery
-// turn rewrites the marker with a start time later than the session's, which
-// this rule never matches. Without this
+// mid-turn (_crashRecoveryPendingUntil): its recovery turn starts a moment
+// later, or waits behind a resume hold, and until it does the marker is the
+// only record of the interrupted turn. That wait is bounded, so a recovery
+// that is refused or never delivered does not keep the marker for good; one
+// that starts rewrites the marker with a start time later than the session's,
+// which this rule never matches. Without this
 // the marker stayed in memory, and in the file, for the life of the bridge.
 //
 // The process table is read (asynchronously) once per tick, and only when a
@@ -16825,9 +16832,11 @@ function startBackgroundMarkerMaintenance() {
     for (const session of sessions.values()) {
       if (session.alive && !session._autoStopped) live.set(journalConvoIdFor(session), session);
     }
+    const now = Date.now();
     for (const { convoId, startedAt } of turns) {
       const session = live.get(convoId);
-      if (!session || (!session.busy && !session._crashRecoveryPending && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
+      const awaitingRecovery = session?._crashRecoveryPendingUntil > now;
+      if (!session || (!session.busy && !awaitingRecovery && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
     }
     if (!ids.length) return;
     const table = await readProcessTableAsync();
