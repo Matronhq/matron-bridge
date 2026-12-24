@@ -16813,8 +16813,9 @@ function dropBackgroundMarkerWhenNoWork(session) {
 // turn may still be running. And the replacement of a session that crashed
 // mid-turn (_crashRecoveryPendingUntil): its recovery turn starts a moment
 // later, or waits behind a resume hold, and until it does the marker is the
-// only record of the interrupted turn. That wait is bounded, so a recovery
-// that is refused or never delivered does not keep the marker for good; one
+// only record of the interrupted turn. That wait ends at a deadline, or when
+// the session leaves its resume hold if that is later, so a recovery that is
+// refused or never delivered does not keep the marker for good; one
 // that starts rewrites the marker with a start time later than the session's,
 // which this rule never matches. Without this
 // the marker stayed in memory, and in the file, for the life of the bridge.
@@ -16835,7 +16836,11 @@ function startBackgroundMarkerMaintenance() {
     const now = Date.now();
     for (const { convoId, startedAt } of turns) {
       const session = live.get(convoId);
-      const awaitingRecovery = session?._crashRecoveryPendingUntil > now;
+      // Still waiting for the crash recovery turn: inside the grace, or the
+      // session has not left its resume hold yet (the recovery text is held
+      // until the TUI is ready for input).
+      const awaitingRecovery = session?._crashRecoveryPendingUntil > now
+        || !!(session?._crashRecoveryPendingUntil && session._awaitingInputReady);
       if (!session || (!session.busy && !awaitingRecovery && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
     }
     if (!ids.length) return;

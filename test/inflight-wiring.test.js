@@ -329,7 +329,7 @@ describe('background work markers in the bridge', () => {
 
   it('drops the turn marker when the session that ran the turn was replaced and the new one is idle', async () => {
     const h = sweepHarness({
-      turns: [{ convoId: 'replaced', startedAt: 100 }, { convoId: 'replaced-busy', startedAt: 100 }, { convoId: 'same-session', startedAt: 100 }, { convoId: 'crash-restarted', startedAt: 100 }, { convoId: 'recovery-never-ran', startedAt: 100 }, { convoId: 'crashed-idle', startedAt: 100 }],
+      turns: [{ convoId: 'replaced', startedAt: 100 }, { convoId: 'replaced-busy', startedAt: 100 }, { convoId: 'same-session', startedAt: 100 }, { convoId: 'crash-restarted', startedAt: 100 }, { convoId: 'recovery-never-ran', startedAt: 100 }, { convoId: 'recovery-held', startedAt: 100 }, { convoId: 'crashed-idle', startedAt: 100 }],
       sessions: [
         { alive: true, busy: false, startedAt: 200, id: 'replaced' },
         // The replacement is mid-turn: its own turn start rewrites the marker.
@@ -344,6 +344,9 @@ describe('background work markers in the bridge', () => {
         // The same, but the recovery turn never started (refused, or never
         // delivered): the wait is bounded.
         { alive: true, busy: false, startedAt: 200, restartCount: 1, _crashRecoveryPendingUntil: 1_000, id: 'recovery-never-ran' },
+        // Past the deadline but still in its resume hold: the recovery text
+        // is held until the session is ready for input.
+        { alive: true, busy: false, startedAt: 200, restartCount: 1, _crashRecoveryPendingUntil: 1_000, _awaitingInputReady: true, id: 'recovery-held' },
         // A crash while no turn was running (a prompt was waiting) schedules
         // no recovery turn, so nothing would ever rewrite this marker.
         { alive: true, busy: false, startedAt: 200, restartCount: 1, id: 'crashed-idle' },
