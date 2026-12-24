@@ -18,15 +18,9 @@ describe('persisted bypassMode wiring', () => {
     expect(index).not.toMatch(/resumePersisted\??\.bypassMode : undefined/);
   });
 
-  it('the interactive gate reads the persisted value only through resolveBypassMode', () => {
-    const reads = [...index.matchAll(/persistedMode\?\.bypassMode/g)];
-    expect(reads).toHaveLength(1);
-    expect(index).toMatch(/const bypassChoice = resolveBypassMode\(options\.bypass, persistedMode\?\.bypassMode, DEFAULT_BYPASS_MODE\);/);
-  });
-
   it('no other site reads bypassMode from a persisted entry', () => {
     const reads = [...index.matchAll(/(\w+)\??\.bypassMode/g)].map((m) => m[1]);
-    // live sessions (session, existing, live, ivSession) and the three vetted persisted reads.
-    for (const owner of reads) expect(['session', 'existing', 'live', 'ivSession', 'derived', 'persistedForRoom', 'resumePersisted', 'persistedMode']).toContain(owner);
+    // live sessions (session, existing, live) and the two vetted persisted reads.
+    for (const owner of reads) expect(['session', 'existing', 'live', 'derived', 'persistedForRoom', 'resumePersisted']).toContain(owner);
   });
 });
