@@ -2210,6 +2210,8 @@ const journalRpcHandler = createRpcRequestHandler({
   // The !stop teardown for the unsupported_mode orphan: kill, drop from the
   // sessions map (keyed by room id — scan, this path is rare), evict input.
   stopSession: (session) => {
+    // A deliberate stop, like !stop: the marker goes before the kill.
+    inflightMarker.noteTurnEnd(journalConvoIdFor(session));
     killSession(session);
     for (const [key, value] of sessions) {
       if (value === session) { sessions.delete(key); break; }
@@ -3815,6 +3817,10 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         if (session.sendCallback) {
           session.sendCallback(`[Session ended (exit ${exitCode})]`);
         }
+        // The process is gone and the bridge is not: whatever turn it was
+        // running is over, and no turn-end seam will run for it. (Not reached
+        // during a shutdown, whose markers the next boot needs.)
+        inflightMarker.noteTurnEnd(journalConvoIdFor(session));
         sessions.delete(roomId);
         journalSessionState(session, 'done');
         journalActivity(session, 'idle');
@@ -4836,6 +4842,10 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         } else if (session.sendCallback) {
           session.sendCallback(`[Session ended (exit ${exitCode})]`);
         }
+        // The process is gone and the bridge is not: whatever turn it was
+        // running is over, and no turn-end seam will run for it. (Not reached
+        // during a shutdown, whose markers the next boot needs.)
+        inflightMarker.noteTurnEnd(journalConvoIdFor(session));
         sessions.delete(roomId);
         journalSessionState(session, 'done');
         journalActivity(session, 'idle');
@@ -16774,24 +16784,44 @@ function dropBackgroundMarkerWhenNoWork(session) {
   });
 }
 
-// Keeps background markers honest while no turn runs. A marker is refreshed
-// while its work is still there (so a job longer than the carry-on window
-// still gets its card) and dropped once the work is gone, and also when the
-// conversation has no live session any more: reaped, killed, archived or
-// exited, the work it stood for is gone with it, and a card after a later
-// restart would be for something the restart never touched. The process table
-// is read (asynchronously) once per tick, and only when a background marker
-// exists. Not while shutting down: the sessions the SIGTERM path kills are
-// exactly the ones whose cards the restart must keep.
+// Keeps markers honest between turn boundaries.
+//
+// A background marker is refreshed while its work is still there (so a job
+// longer than the carry-on window still gets its card) and dropped once the
+// work is gone, and also when the conversation has no live session any more:
+// reaped, killed, archived or exited, the work it stood for is gone with it,
+// and a card after a later restart would be for something the restart never
+// touched.
+//
+// A turn marker is normally deleted at the turn-end seam. This is the backstop
+// for a turn that never reaches one while the bridge keeps running: the marker
+// is dropped once no live session could still be running that turn. That is
+// when the conversation has no live session at all, or when its live session
+// was started after the turn and is not busy (the process that ran the turn
+// was replaced; a replacement's own turn rewrites the marker). A live session
+// that is older than the marker is left alone even when it is not busy: busy
+// is cleared while a prompt waits and after an unanswered interrupt, and the
+// turn may still be running. Without this the marker stayed in memory, and in
+// the file, for the life of the bridge.
+//
+// The process table is read (asynchronously) once per tick, and only when a
+// background marker exists. Not while shutting down: the sessions the SIGTERM
+// path kills are exactly the ones whose cards the restart must keep.
 function startBackgroundMarkerMaintenance() {
   setInterval(async () => {
     if (shuttingDown) return;
     const ids = inflightMarker.backgroundIds();
-    if (!ids.length) return;
+    const turns = inflightMarker.turnMarkers();
+    if (!ids.length && !turns.length) return;
     const live = new Map();
     for (const session of sessions.values()) {
       if (session.alive && !session._autoStopped) live.set(journalConvoIdFor(session), session);
     }
+    for (const { convoId, startedAt } of turns) {
+      const session = live.get(convoId);
+      if (!session || (!session.busy && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
+    }
+    if (!ids.length) return;
     const table = await readProcessTableAsync();
     if (shuttingDown) return;
     for (const convoId of ids) {
@@ -16986,8 +17016,11 @@ function startIdleReaper() {
       const idleHours = Math.round((now - last) / 3600000);
       debug(`Reaping idle session in ${roomId} (idle ${idleHours}h)`);
       session._autoStopped = true;
-      // The child dies with the session: no background-work card for it.
-      inflightMarker.clearBackground(journalConvoIdFor(session));
+      // The child dies with the session, and so does a turn it never
+      // finished (a turn that went silent is reaped once the work hold's cap
+      // passes): no card for either, and no marker left saying the
+      // conversation is still mid-turn.
+      inflightMarker.noteTurnEnd(journalConvoIdFor(session));
       killSession(session, 'SIGTERM');
       // Claude's persistent child close handler performs this cleanup. An
       // idle Codex logical session normally has no child between turns, so
