@@ -3267,6 +3267,9 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
       }));
     }
     if (wasBusy) {
+      // Until the recovery turn below starts, the interrupted turn's marker is
+      // its only record: the marker sweep leaves it alone on this session.
+      restarted._crashRecoveryPending = true;
       const text = recoveryPrompt({ exitCode, signal });
       // The interrupted turn's causes, read now: the recovery turn does the
       // same work resumed, so an ask made there still names what started it.
@@ -16801,9 +16804,12 @@ function dropBackgroundMarkerWhenNoWork(session) {
 // was replaced; a replacement's own turn rewrites the marker). Two live
 // sessions are left alone even when not busy. One older than the marker: busy
 // is cleared while a prompt waits and after an unanswered interrupt, and the
-// turn may still be running. And a crash restart's replacement: its recovery
-// turn starts a moment later, or waits behind a resume hold, and until it
-// does the marker is the only record of the interrupted turn. Without this
+// turn may still be running. And the replacement of a session that crashed
+// mid-turn (_crashRecoveryPending): its recovery turn starts a moment later,
+// or waits behind a resume hold, and until it does the marker is the only
+// record of the interrupted turn. The flag is never cleared: the recovery
+// turn rewrites the marker with a start time later than the session's, which
+// this rule never matches. Without this
 // the marker stayed in memory, and in the file, for the life of the bridge.
 //
 // The process table is read (asynchronously) once per tick, and only when a
@@ -16821,7 +16827,7 @@ function startBackgroundMarkerMaintenance() {
     }
     for (const { convoId, startedAt } of turns) {
       const session = live.get(convoId);
-      if (!session || (!session.busy && !session.restartCount && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
+      if (!session || (!session.busy && !session._crashRecoveryPending && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
     }
     if (!ids.length) return;
     const table = await readProcessTableAsync();
