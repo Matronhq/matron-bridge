@@ -280,7 +280,7 @@ import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
 import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, permissionGateEntry, permissionRequestEntry, INFRA_MCP_ALLOW, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
-import { routeInteractivePrompt, screenPermissionPrompt, permissionHookActive, PERMISSION_HOOK_RACE_MS } from './lib/permission-hook-cover.js';
+import { routeInteractivePrompt, screenPermissionPrompt, permissionHookActive, permissionDialogMayBeOnScreen, screenShowsPermissionQuestion, PERMISSION_HOOK_RACE_MS, PERMISSION_HOOK_GRACE_MS, PERMISSION_HOOK_FORGET_MS } from './lib/permission-hook-cover.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
 import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
 import { createJournalInputConsumer, resolvePromptChoice, resolvePromptChoices } from './lib/journal-input-router.js';
@@ -4677,19 +4677,23 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
 
   iv.on('unclassified-prompt', update => {
     // A half-drawn permission dialog the hook is already handling.
-    if (session.permissionGated === true && permissionHookActive(session._permHookSeenAt, Date.now())) {
+    if (session.permissionGated === true && permissionHookActive(session._permHookSeenAt, Date.now())
+        && screenShowsPermissionQuestion(update?.screen)) {
       debug('IV unclassified-prompt: permission hook active; hidden');
-      session.iv.detector.forgetPrompt();
+      session._permScreenHidden = true;
       return;
     }
     debug('IV unclassified-prompt: surfacing best-effort');
+    session._permScreenHidden = false;
     handleUnclassifiedPrompt(session, update);
   });
 
   // A gated session's permission dialogs reach the user through the
   // PermissionRequest hook's card; Claude's own copy on screen is hidden
   // while the hook handles it, and may only be cancelled otherwise
-  // (lib/permission-hook-cover.js).
+  // (lib/permission-hook-cover.js). Nothing is typed into the screen while
+  // such a hidden dialog may be up.
+  iv.inputGuard = () => permissionDialogHidden(session);
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
       clearTimeout(session._permHoldTimer);
@@ -4699,8 +4703,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
       prompt, gated: session.permissionGated === true, lastHookAt: session._permHookSeenAt, now: Date.now(), held,
     });
     if (route === 'drop') {
+      // Forgotten once the hook's answer has closed it (notePermissionHook).
       debug('IV prompt: permission dialog covered by the PermissionRequest hook; hidden');
-      session.iv.detector.forgetPrompt();
+      session._permScreenHidden = true;
       return;
     }
     if (route === 'hold') {
@@ -4713,6 +4718,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
       session._permHoldTimer.unref?.();
       return;
     }
+    session._permScreenHidden = false;
     surfaceIvPrompt(screenPermissionPrompt(prompt, session.permissionGated === true));
   };
   iv.on('prompt', (prompt) => routeIvPrompt(prompt));
@@ -4768,6 +4774,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   iv.on('exit', exitCode => {
     session.alive = false;
     clearTimeout(session._permHoldTimer);
+    clearTimeout(session._permForgetTimer);
     session._permHeldPrompt = null;
     debug(`Interactive claude session ${sessionId} exited code=${exitCode}`);
     teardownSubagentTracking(session);
@@ -7114,6 +7121,13 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
       session,
       'Codex programmatic mode needs a text prompt or a saved-file path.',
     );
+  }
+
+  // A permission dialog the bridge keeps off the chat is waiting on its card.
+  // Typing now would land in that dialog, so refuse before anything changes:
+  // the turn the dialog belongs to is still running and stays as it is.
+  if (session.iv && permissionDialogHidden(session)) {
+    return reportSessionSendFailure(session, `${PERMISSION_CARD_WAITING_NOTICE} Send your message again after that.`);
   }
 
   // Resume-hold gate: while a just-resumed iv session isn't input-ready yet,
@@ -10500,6 +10514,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     sendRescueKeystroke: async (rescue) => {
       const ctx = journalSessionCommandCtx(session);
       if (rescue === 'enter') {
+        if (permissionDialogHidden(session)) {
+          ctx.sendReply(PERMISSION_CARD_WAITING_NOTICE);
+          return;
+        }
         if (session.pendingInteractivePrompt?.questionComplete === false || session.pendingUnclassifiedPrompt) {
           ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
           return;
@@ -14220,13 +14238,40 @@ setInterval(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_EVE
 // journal prompt_reply perm: path. The TTL resolves from the same env var the
 // tool's poll deadline uses, so an unanswered card expires exactly when the
 // tool fail-closes to deny — a stale tap can't record a verdict afterwards.
+// Whether nothing may be typed into this session's screen right now (the
+// interactive session's inputGuard; lib/permission-hook-cover.js).
+function permissionDialogHidden(session) {
+  return permissionDialogMayBeOnScreen({
+    gated: session?.permissionGated,
+    held: session?._permHeldPrompt != null,
+    pending: session?.roomId ? permissionRegistry.pendingFor(session.roomId) : 0,
+    lastHookAt: session?._permHookSeenAt,
+    now: Date.now(),
+  });
+}
+const PERMISSION_CARD_WAITING_NOTICE = 'Claude is waiting on a permission card in this chat. Answer the card first: nothing is typed into its screen until then.';
+
 // An interactive session's PermissionRequest hook has just called the bridge
 // (its POST, or a poll while its card is open): Claude's own copy of the
 // dialog on screen is hidden for a moment (lib/permission-hook-cover.js).
-// Print sessions' MCP tool uses the same routes and is ignored here.
-function notePermissionHook(roomId) {
+// `answered`: this call hands the hook its answer, and Claude closes the
+// dialog on it, so the detector forgets the hidden copy shortly after. With
+// no answer seen (the hook gave up or failed), it forgets once the hook has
+// gone quiet. Only a hidden copy is forgotten: a prompt the chat was shown
+// since keeps its state. Print sessions' MCP tool uses the same routes and
+// is ignored.
+function notePermissionHook(roomId, { answered = false } = {}) {
   const s = roomId ? sessions.get(roomId) : null;
-  if (s?.iv) s._permHookSeenAt = Date.now();
+  if (!s?.iv) return;
+  s._permHookSeenAt = Date.now();
+  clearTimeout(s._permForgetTimer);
+  s._permForgetTimer = setTimeout(() => {
+    s._permForgetTimer = null;
+    if (sessions.get(roomId) !== s || !s.alive || !s.iv?.detector || !s._permScreenHidden) return;
+    s._permScreenHidden = false;
+    s.iv.detector.forgetPrompt();
+  }, answered ? PERMISSION_HOOK_FORGET_MS : PERMISSION_HOOK_GRACE_MS);
+  s._permForgetTimer.unref?.();
 }
 
 const permissionRegistry = createPermissionRegistry({
@@ -14893,8 +14938,9 @@ const apiServer = createServer(async (req, res) => {
   // GET /permission-request/:id — permission_request MCP tool polls for a tap
   if (req.method === 'GET' && url.pathname.startsWith('/permission-request/')) {
     const permId = url.pathname.split('/')[2];
-    notePermissionHook(permissionRegistry.roomOf(permId));
+    const pollRoom = permissionRegistry.roomOf(permId);
     const entry = permissionRegistry.read(permId);
+    notePermissionHook(pollRoom, { answered: entry?.answered === true });
     if (!entry) {
       res.writeHead(404);
       res.end(JSON.stringify({ error: 'Permission request not found' }));
@@ -15234,7 +15280,6 @@ const apiServer = createServer(async (req, res) => {
           res.end(JSON.stringify({ error: 'No session for roomId' }));
           return;
         }
-        notePermissionHook(roomId);
         // Decision sequence (extracted to resolvePermissionRequest for
         // route-level testing): an "Always allow (session)" grant short-circuits
         // to a silent allow BEFORE the classifier; otherwise the classifier
@@ -15247,6 +15292,9 @@ const apiServer = createServer(async (req, res) => {
           snapshot: permSession.permissionSnapshot,
           toolName,
         });
+        // An interactive session's hook (lib/permission-hook-cover.js): an
+        // allow or deny here is its answer; a card means it now polls.
+        notePermissionHook(roomId, { answered: outcome.kind === 'allow' || outcome.kind === 'deny' });
         if (outcome.kind === 'allow') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(outcome.body));
@@ -15265,6 +15313,7 @@ const apiServer = createServer(async (req, res) => {
         // exactly what the user read.
         const inputRefusal = permissionInputRefusal(toolName, input);
         if (inputRefusal) {
+          notePermissionHook(roomId, { answered: true });
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ behavior: 'deny', message: inputRefusal }));
           return;
@@ -15279,6 +15328,7 @@ const apiServer = createServer(async (req, res) => {
           // non-OK so the tool denies immediately instead of polling for five
           // minutes on a card nobody can see.
           permissionRegistry.cancel(permRequestId);
+          notePermissionHook(roomId, { answered: true });
           debug(`permission-request card delivery failed for ${roomId}: ${err.message}`);
           res.writeHead(502);
           res.end(JSON.stringify({ error: 'Could not deliver the permission card to the room' }));

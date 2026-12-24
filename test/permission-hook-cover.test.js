@@ -1,13 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
 import {
   looksLikePermissionDialog,
   permissionHookActive,
+  permissionDialogMayBeOnScreen,
   routeInteractivePrompt,
   screenPermissionPrompt,
+  screenShowsPermissionQuestion,
   PERMISSION_HOOK_GRACE_MS,
 } from '../lib/permission-hook-cover.js';
 import { PromptDetector } from '../lib/prompt-detector.js';
+import { InteractiveSession } from '../lib/interactive-session.js';
+import { createPermissionRegistry } from '../lib/permission-prompt.js';
 
 const opts = (...labels) => labels.map((label, i) => ({ key: String(i + 1), label }));
 // As read off a live Claude Code 2.1 screen in auto mode.
@@ -22,10 +27,11 @@ const editDialog = {
   question: 'Edit file src/a.js Do you want to make this edit to a.js?',
   options: opts('Yes', 'Yes, allow all edits during this session (shift+tab)', 'No, and tell Claude what to do differently (esc)'),
 };
+// As read off a live Claude Code 2.1 screen in an auto-mode session.
 const planDialog = {
-  kind: 'numbered', questionComplete: true,
-  question: 'Here is Claude\'s plan: … Would you like to proceed?',
-  options: opts('Yes, and auto-accept edits', 'Yes, and manually approve edits', 'No, keep planning'),
+  kind: 'numbered', questionComplete: false,
+  question: 'Would you like to proceed?',
+  options: opts('Yes, and use auto mode', 'Yes, manually approve edits', 'Tell Claude what to change'),
 };
 const askQuestion = {
   kind: 'numbered', questionComplete: true,
@@ -39,12 +45,71 @@ describe('looksLikePermissionDialog', () => {
     expect(looksLikePermissionDialog(editDialog)).toBe(true);
   });
 
+  it('judges by the options alone, so a repaint that lost the question still counts', () => {
+    expect(looksLikePermissionDialog({ ...bashDialog, question: 'live check' })).toBe(true);
+    expect(looksLikePermissionDialog({ ...editDialog, question: '' })).toBe(true);
+  });
+
   it('leaves plan approval and questions alone', () => {
     expect(looksLikePermissionDialog(planDialog)).toBe(false);
     expect(looksLikePermissionDialog(askQuestion)).toBe(false);
     expect(looksLikePermissionDialog({ ...bashDialog, options: opts('Yes') })).toBe(false);
     expect(looksLikePermissionDialog({ ...bashDialog, options: opts('No', 'Yes') })).toBe(false);
     expect(looksLikePermissionDialog(null)).toBe(false);
+  });
+});
+
+describe('screenShowsPermissionQuestion', () => {
+  it('finds the permission question in an unparsed screen', () => {
+    expect(screenShowsPermissionQuestion('Bash command\n  rm -rf x\n Do you want to proceed?\n ❯ 1. Ye')).toBe(true);
+    expect(screenShowsPermissionQuestion('Select a theme\n ❯ 1. Dark')).toBe(false);
+    expect(screenShowsPermissionQuestion(undefined)).toBe(false);
+  });
+});
+
+describe('permissionDialogMayBeOnScreen', () => {
+  const now = 10_000;
+  it('blocks typing while a screen copy waits for the hook', () => {
+    expect(permissionDialogMayBeOnScreen({ gated: true, held: true, pending: 0, lastHookAt: 0, now })).toBe(true);
+  });
+  it('blocks typing while the hook polls for an unanswered card', () => {
+    expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 1, lastHookAt: now - 400, now })).toBe(true);
+  });
+  it('lets typing through once the card is answered, the hook has stopped, or the session is bypassed', () => {
+    expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 0, lastHookAt: now - 400, now })).toBe(false);
+    expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 1, lastHookAt: now - PERMISSION_HOOK_GRACE_MS, now })).toBe(false);
+    expect(permissionDialogMayBeOnScreen({ gated: false, held: true, pending: 1, lastHookAt: now, now })).toBe(false);
+  });
+});
+
+describe('InteractiveSession input guard', () => {
+  function makeSession() {
+    const writes = [];
+    const tail = new EventEmitter();
+    tail.stop = () => Promise.resolve();
+    const ptyHandle = { onData() {}, onExit() {}, write: (d) => writes.push(d) };
+    const s = new InteractiveSession({ roomId: 'room', workdir: '/tmp', sessionId: 'session', ptyHandle, tail });
+    s.alive = true;
+    s.pty = ptyHandle;
+    return { s, writes };
+  }
+
+  it('types nothing but Esc while the guard says a hidden dialog may be up', () => {
+    const { s, writes } = makeSession();
+    s.inputGuard = () => true;
+    expect(s.sendText('hello')).toBe(false);
+    expect(s.sendKeystroke('enter')).toBe(false);
+    expect(writes).toEqual([]);
+    expect(s.sendKeystroke('esc')).toBe(true);
+    expect(writes).toHaveLength(1);
+  });
+
+  it('types as before with no guard, or a guard that allows it', () => {
+    const { s, writes } = makeSession();
+    expect(s.sendKeystroke('enter')).toBe(true);
+    s.inputGuard = () => false;
+    expect(s.sendKeystroke('enter')).toBe(true);
+    expect(writes).toHaveLength(2);
   });
 });
 
@@ -86,6 +151,20 @@ describe('screenPermissionPrompt', () => {
   });
 });
 
+describe('registry pendingFor', () => {
+  it('counts only a room\'s unanswered cards', () => {
+    let n = 0;
+    const reg = createPermissionRegistry({ setTimeout: () => 0, clearTimeout: () => {}, mintId: () => `id-${++n}` });
+    const a = reg.create({ roomId: 'room-1', toolName: 'Bash' }).id;
+    reg.create({ roomId: 'room-1', toolName: 'Edit' });
+    reg.create({ roomId: 'room-2', toolName: 'Bash' });
+    expect(reg.pendingFor('room-1')).toBe(2);
+    reg.answer(a, 'deny', 'room-1');
+    expect(reg.pendingFor('room-1')).toBe(1);
+    expect(reg.pendingFor('room-3')).toBe(0);
+  });
+});
+
 describe('PromptDetector.forgetPrompt', () => {
   it('clears the incomplete mark and the dedupe so the next prompt is judged on its own', () => {
     const d = new PromptDetector();
@@ -112,7 +191,11 @@ describe('index.js wiring', () => {
 
   it('routes every detector prompt through the hook rules before surfacing it', () => {
     expect(iv).toContain("iv.on('prompt', (prompt) => routeIvPrompt(prompt));");
-    expect(iv).toMatch(/if \(route === 'drop'\) \{[\s\S]*?session\.iv\.detector\.forgetPrompt\(\);\s*return;\s*\}/);
+    // A dropped copy is forgotten only once the hook's answer has closed it.
+    expect(iv).toMatch(/if \(route === 'drop'\) \{[^}]*session\._permScreenHidden = true;\s*return;\s*\}/);
+    expect(iv).not.toMatch(/if \(route === 'drop'\) \{[^}]*forgetPrompt/);
+    // A prompt the chat is shown is never forgotten by the hook's timer.
+    expect(iv).toContain('session._permScreenHidden = false;\n    surfaceIvPrompt(screenPermissionPrompt(prompt, session.permissionGated === true));');
     expect(iv).toMatch(/if \(route === 'hold'\) \{[\s\S]*?setTimeout\([\s\S]*?routeIvPrompt\(prompt, true\);[\s\S]*?PERMISSION_HOOK_RACE_MS\);/);
     expect(iv).toContain('surfaceIvPrompt(screenPermissionPrompt(prompt, session.permissionGated === true));');
     // Nothing else surfaces a detector prompt.
@@ -120,14 +203,30 @@ describe('index.js wiring', () => {
   });
 
   it('hides a half-drawn dialog the hook is handling, and drops a held prompt on exit', () => {
-    expect(iv).toMatch(/iv\.on\('unclassified-prompt', update => \{\s*\/\/[^\n]*\n\s*if \(session\.permissionGated === true && permissionHookActive\(session\._permHookSeenAt, Date\.now\(\)\)\) \{/);
+    expect(iv).toMatch(/iv\.on\('unclassified-prompt', update => \{\s*\/\/[^\n]*\n\s*if \(session\.permissionGated === true && permissionHookActive\(session\._permHookSeenAt, Date\.now\(\)\)\s*&& screenShowsPermissionQuestion\(update\?\.screen\)\) \{/);
+    expect(iv).toMatch(/debug\('IV unclassified-prompt: permission hook active; hidden'\);\s*session\._permScreenHidden = true;\s*return;/);
+    expect(iv).toMatch(/debug\('IV unclassified-prompt: surfacing best-effort'\);\s*session\._permScreenHidden = false;\s*handleUnclassifiedPrompt/);
     expect(iv).toMatch(/iv\.on\('exit', exitCode => \{\s*session\.alive = false;\s*clearTimeout\(session\._permHoldTimer\);/);
   });
 
   it('notes the hook\'s calls on both permission routes, for interactive sessions only', () => {
-    expect(index).toMatch(/function notePermissionHook\(roomId\) \{\s*const s = roomId \? sessions\.get\(roomId\) : null;\s*if \(s\?\.iv\) s\._permHookSeenAt = Date\.now\(\);\s*\}/);
-    expect(index).toMatch(/const permId = url\.pathname\.split\('\/'\)\[2\];\s*notePermissionHook\(permissionRegistry\.roomOf\(permId\)\);\s*const entry = permissionRegistry\.read\(permId\);/);
-    const post = index.slice(index.indexOf("url.pathname === '/permission-request'"));
-    expect(post.slice(0, 800)).toMatch(/notePermissionHook\(roomId\);/);
+    const note = index.slice(index.indexOf('function notePermissionHook('), index.indexOf('const permissionRegistry = createPermissionRegistry('));
+    expect(note).toMatch(/if \(!s\?\.iv\) return;\s*s\._permHookSeenAt = Date\.now\(\);/);
+    // Forgets the hidden copy shortly after the answer, or once the hook goes quiet.
+    expect(note).toMatch(/!s\._permScreenHidden\) return;\s*s\._permScreenHidden = false;\s*s\.iv\.detector\.forgetPrompt\(\);\s*\}, answered \? PERMISSION_HOOK_FORGET_MS : PERMISSION_HOOK_GRACE_MS\);/);
+    expect(index).toMatch(/const pollRoom = permissionRegistry\.roomOf\(permId\);\s*const entry = permissionRegistry\.read\(permId\);\s*notePermissionHook\(pollRoom, \{ answered: entry\?\.answered === true \}\);/);
+    const post = index.slice(index.indexOf("url.pathname === '/permission-request'"), index.indexOf("url.pathname === '/send-attachment'"));
+    expect(post).toMatch(/notePermissionHook\(roomId, \{ answered: outcome\.kind === 'allow' \|\| outcome\.kind === 'deny' \}\);\s*if \(outcome\.kind === 'allow'\)/);
+    expect([...post.matchAll(/notePermissionHook\(roomId, \{ answered: true \}\);/g)]).toHaveLength(2);
+  });
+
+  it('keeps keystrokes out of the screen while a hidden dialog may be up', () => {
+    expect(iv).toContain('iv.inputGuard = () => permissionDialogHidden(session);');
+    expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.pendingFor\(session\.roomId\) : 0,/);
+    // The rescue Enter and a typed message say why instead of failing quietly.
+    expect(index).toMatch(/if \(rescue === 'enter'\) \{\s*if \(permissionDialogHidden\(session\)\) \{\s*ctx\.sendReply\(PERMISSION_CARD_WAITING_NOTICE\);/);
+    // A typed message is refused before it starts or joins a turn.
+    const send = index.slice(index.indexOf('function sendToSession('), index.indexOf('const beganTurn = beginOrJoinTurn(session, causes);'));
+    expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, `\$\{PERMISSION_CARD_WAITING_NOTICE\} Send your message again after that\.`\);/);
   });
 });
