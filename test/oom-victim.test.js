@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { preferAsOomVictim, parseOomScoreAdj, DEFAULT_OOM_SCORE_ADJ } from '../lib/oom-victim.js';
+import { CodexRpcClient } from '../lib/codex-rpc.js';
+import { CodexAppServerSession } from '../lib/codex-app-session.js';
+import { EventEmitter } from 'node:events';
 
 // Session processes are the kernel's first choice when the machine runs out
 // of memory, so one runaway command dies instead of the whole machine
@@ -75,13 +78,48 @@ describe('wiring (index.js)', () => {
     expect(index).toMatch(/\}\);\n\n {2}markSessionProcess\(proc\.pid\);\n\n {2}const session = \{\n {4}agent: AGENT_CLAUDE,\n {4}proc,/);
     expect(index).toMatch(/markSessionProcess\(iv\.pty\?\.pid\);/);
     expect(index).toMatch(/codex\.on\('spawn', \(\{ child, args \}\) => \{\n {4}session\.proc = child;\n {4}markSessionProcess\(child\?\.pid\);/);
-    // The Codex app server does not exist yet at a turn's 'spawn' event; it
-    // is announced by 'process', before the turn runs anything.
-    expect(index).toMatch(/codex\.on\('process', child => markSessionProcess\(child\?\.pid\)\);/);
+    // The Codex app server is started later, by its connection, which says
+    // so in the spawn's own tick.
+    expect(index).toMatch(/codex\.on\('server-spawn', child => markSessionProcess\(child\?\.pid\)\);/);
   });
 
   it('never marks the bridge itself', () => {
     expect(index).not.toMatch(/markSessionProcess\(process\.pid\)/);
     expect(index).not.toMatch(/preferAsOomVictim\(process\.pid/);
+  });
+});
+
+describe('Codex app server', () => {
+  const fakeChild = () => {
+    const child = new EventEmitter();
+    child.pid = 4321;
+    child.stdout = Object.assign(new EventEmitter(), { setEncoding() {} });
+    child.stderr = Object.assign(new EventEmitter(), { setEncoding() {} });
+    child.stdin = Object.assign(new EventEmitter(), { write() { return true; }, end() {} });
+    child.kill = () => true;
+    return child;
+  };
+
+  it('the connection announces its server in the same tick as the spawn', async () => {
+    const child = fakeChild();
+    const client = new CodexRpcClient({ spawnImpl: () => child, timeoutMs: 50 });
+    const seen = [];
+    client.on('spawn', c => seen.push(c.pid));
+    const connecting = client.connect().catch(() => {});
+    // Nothing has been awaited yet: the handshake has not answered.
+    expect(seen).toEqual([4321]);
+    client.close?.();
+    await connecting;
+  });
+
+  it('the session passes it on as server-spawn', () => {
+    const client = new EventEmitter();
+    client.closed = false;
+    const session = new CodexAppServerSession({ cwd: '/tmp', clientFactory: () => client });
+    const seen = [];
+    session.on('server-spawn', c => seen.push(c.pid));
+    session.connection();
+    client.emit('spawn', { pid: 77 });
+    expect(seen).toEqual([77]);
   });
 });

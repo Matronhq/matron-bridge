@@ -4057,9 +4057,10 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     debug(`Spawning codex with args: ${args.join(' ')}`);
     debug(`Working directory: ${cwd}`);
   });
-  // The app server's process exists only once its connection is open, which
-  // 'process' announces before the turn runs anything.
-  codex.on('process', child => markSessionProcess(child?.pid));
+  // The app server is started later than a turn's 'spawn' event, by its
+  // connection; 'server-spawn' fires in that spawn's own tick, before the
+  // server has started any helper of its own.
+  codex.on('server-spawn', child => markSessionProcess(child?.pid));
   codex.on('event', event => {
     if (session.codexSafeOutput) {
       if (typeof event.message === 'string') event = { ...event, message: session.codexSafeOutput(event.message) };
