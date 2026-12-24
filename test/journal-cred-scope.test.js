@@ -178,7 +178,7 @@ describe('index.js child spawns are scoped', () => {
   });
 
   it('passes an explicit env to every direct spawn (none inherits process.env)', () => {
-    const sites = [...indexSrc.matchAll(/\b(spawn|execFileSync)\(/g)].map(m => m.index);
+    const sites = [...indexSrc.matchAll(/(?<![.\w])(spawn|spawnSync|execFile|execFileSync)\(/g)].map(m => m.index);
     expect(sites.length).toBeGreaterThan(0);
     for (const at of sites) {
       // Walk to the matching close paren and require an env key in between.
