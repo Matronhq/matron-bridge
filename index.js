@@ -278,8 +278,9 @@ import { createInflightMarker } from './lib/inflight-marker.js';
 import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
 import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
-import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, permissionGateEntry, INFRA_MCP_ALLOW, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
+import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, permissionGateEntry, permissionRequestEntry, INFRA_MCP_ALLOW, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
+import { routeInteractivePrompt, screenPermissionPrompt, permissionHookActive, PERMISSION_HOOK_RACE_MS } from './lib/permission-hook-cover.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
 import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
 import { createJournalInputConsumer, resolvePromptChoice, resolvePromptChoices } from './lib/journal-input-router.js';
@@ -4457,9 +4458,10 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // then the saved choice as far as trustedPersistedBypass trusts it (it may
   // only lower permissions), then the box default. So a saved interactive
   // flag never raises a session's permissions: an auto session switched to
-  // interactive runs Claude's screen in auto mode, and its permission prompts
-  // reach the user as Matron cards through lib/prompt-detector.js. Root and
-  // managed settings that disable bypass downgrade it the same way.
+  // interactive runs Claude's screen in auto mode, and its permission requests
+  // reach the user as the same Matron cards as print mode, through Claude's
+  // PermissionRequest hook (hooks/permission-request.mjs). Root and managed
+  // settings that disable bypass downgrade it the same way.
   const ivRequestedBypass = resolveBypassMode(options.bypass, persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE);
   const ivPersistedBypassIgnored = typeof options.bypass !== 'boolean'
     && trustedPersistedBypass(persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE).raised;
@@ -4492,9 +4494,18 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         ...(connectorsOn ? [connectorGateEntry({ hooksDir: path.join(__dirname, 'hooks'), gatePolicy: connectorFence.gatePolicy })] : []),
         { matcher: 'Bash', hooks: [ivHook('matron-bash-tee')] },
         // A gated session's MCP calls go through the bridge's permission
-        // classifier, as in print mode; its `ask` opens Claude's own prompt.
+        // classifier, as in print mode; its `ask` becomes a permission request.
         ...(ivBypass ? [] : [permissionGateEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) })]),
       ],
+      // A gated session's permission requests become the same Matron cards
+      // as print mode's, with the exact tool input; Claude takes the card's
+      // answer instead of waiting on its own dialog.
+      ...(ivBypass ? {} : {
+        PermissionRequest: [permissionRequestEntry({
+          hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId),
+          timeoutMs: resolvePermissionTimeoutMs(process.env.PERMISSION_PROMPT_TIMEOUT_MS),
+        })],
+      }),
       // The user's on-demand memories that bear on each message
       // (lib/memory-recall-hook.js).
       UserPromptSubmit: [memoryRecallEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) })],
@@ -4606,6 +4617,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // mode (see createSession): the gate hook reads them through
     // POST /permission-check.
     bypassMode: ivRequestedBypass,
+    // Whether this screen runs in auto mode (permission dialogs possible):
+    // the spawn's actual mode, after the root and managed-policy downgrade.
+    permissionGated: !ivBypass,
     permAllowedTools: new Set(),
     permissionSnapshot: sessionPermissionSnapshot({ bypass: ivBypass, workdir: cwd }),
     responseBuffer: '',
@@ -4662,11 +4676,48 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   });
 
   iv.on('unclassified-prompt', update => {
+    // A half-drawn permission dialog the hook is already handling.
+    if (session.permissionGated === true && permissionHookActive(session._permHookSeenAt, Date.now())) {
+      debug('IV unclassified-prompt: permission hook active; hidden');
+      session.iv.detector.forgetPrompt();
+      return;
+    }
     debug('IV unclassified-prompt: surfacing best-effort');
     handleUnclassifiedPrompt(session, update);
   });
 
-  iv.on('prompt', prompt => {
+  // A gated session's permission dialogs reach the user through the
+  // PermissionRequest hook's card; Claude's own copy on screen is hidden
+  // while the hook handles it, and may only be cancelled otherwise
+  // (lib/permission-hook-cover.js).
+  const routeIvPrompt = (prompt, held = false) => {
+    if (!held && session._permHeldPrompt) {
+      clearTimeout(session._permHoldTimer);
+      session._permHeldPrompt = null;
+    }
+    const route = routeInteractivePrompt({
+      prompt, gated: session.permissionGated === true, lastHookAt: session._permHookSeenAt, now: Date.now(), held,
+    });
+    if (route === 'drop') {
+      debug('IV prompt: permission dialog covered by the PermissionRequest hook; hidden');
+      session.iv.detector.forgetPrompt();
+      return;
+    }
+    if (route === 'hold') {
+      session._permHeldPrompt = prompt;
+      session._permHoldTimer = setTimeout(() => {
+        if (session._permHeldPrompt !== prompt || !session.alive) return;
+        session._permHeldPrompt = null;
+        routeIvPrompt(prompt, true);
+      }, PERMISSION_HOOK_RACE_MS);
+      session._permHoldTimer.unref?.();
+      return;
+    }
+    surfaceIvPrompt(screenPermissionPrompt(prompt, session.permissionGated === true));
+  };
+  iv.on('prompt', (prompt) => routeIvPrompt(prompt));
+
+  const surfaceIvPrompt = (prompt) => {
     debug('IV prompt:', prompt.kind, prompt.question);
     session.pendingInteractivePrompt = prompt;
     // A real structured prompt supersedes any best-effort unclassified-prompt
@@ -4708,7 +4759,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
       // carry-on card is for.
     }
     handleInteractivePrompt(session, prompt);
-  });
+  };
 
   iv.on('parseError', err => {
     debug('IV transcript parse error:', err.line?.slice(0, 80));
@@ -4716,6 +4767,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
 
   iv.on('exit', exitCode => {
     session.alive = false;
+    clearTimeout(session._permHoldTimer);
+    session._permHeldPrompt = null;
     debug(`Interactive claude session ${sessionId} exited code=${exitCode}`);
     teardownSubagentTracking(session);
     flushResponse(session);
@@ -14167,6 +14220,15 @@ setInterval(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_EVE
 // journal prompt_reply perm: path. The TTL resolves from the same env var the
 // tool's poll deadline uses, so an unanswered card expires exactly when the
 // tool fail-closes to deny — a stale tap can't record a verdict afterwards.
+// An interactive session's PermissionRequest hook has just called the bridge
+// (its POST, or a poll while its card is open): Claude's own copy of the
+// dialog on screen is hidden for a moment (lib/permission-hook-cover.js).
+// Print sessions' MCP tool uses the same routes and is ignored here.
+function notePermissionHook(roomId) {
+  const s = roomId ? sessions.get(roomId) : null;
+  if (s?.iv) s._permHookSeenAt = Date.now();
+}
+
 const permissionRegistry = createPermissionRegistry({
   ttlMs: resolvePermissionTimeoutMs(process.env.PERMISSION_PROMPT_TIMEOUT_MS),
 });
@@ -14831,6 +14893,7 @@ const apiServer = createServer(async (req, res) => {
   // GET /permission-request/:id — permission_request MCP tool polls for a tap
   if (req.method === 'GET' && url.pathname.startsWith('/permission-request/')) {
     const permId = url.pathname.split('/')[2];
+    notePermissionHook(permissionRegistry.roomOf(permId));
     const entry = permissionRegistry.read(permId);
     if (!entry) {
       res.writeHead(404);
@@ -15171,6 +15234,7 @@ const apiServer = createServer(async (req, res) => {
           res.end(JSON.stringify({ error: 'No session for roomId' }));
           return;
         }
+        notePermissionHook(roomId);
         // Decision sequence (extracted to resolvePermissionRequest for
         // route-level testing): an "Always allow (session)" grant short-circuits
         // to a silent allow BEFORE the classifier; otherwise the classifier
