@@ -16798,11 +16798,13 @@ function dropBackgroundMarkerWhenNoWork(session) {
 // is dropped once no live session could still be running that turn. That is
 // when the conversation has no live session at all, or when its live session
 // was started after the turn and is not busy (the process that ran the turn
-// was replaced; a replacement's own turn rewrites the marker). A live session
-// that is older than the marker is left alone even when it is not busy: busy
+// was replaced; a replacement's own turn rewrites the marker). Two live
+// sessions are left alone even when not busy. One older than the marker: busy
 // is cleared while a prompt waits and after an unanswered interrupt, and the
-// turn may still be running. Without this the marker stayed in memory, and in
-// the file, for the life of the bridge.
+// turn may still be running. And a crash restart's replacement: its recovery
+// turn starts a moment later, or waits behind a resume hold, and until it
+// does the marker is the only record of the interrupted turn. Without this
+// the marker stayed in memory, and in the file, for the life of the bridge.
 //
 // The process table is read (asynchronously) once per tick, and only when a
 // background marker exists. Not while shutting down: the sessions the SIGTERM
@@ -16819,7 +16821,7 @@ function startBackgroundMarkerMaintenance() {
     }
     for (const { convoId, startedAt } of turns) {
       const session = live.get(convoId);
-      if (!session || (!session.busy && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
+      if (!session || (!session.busy && !session.restartCount && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
     }
     if (!ids.length) return;
     const table = await readProcessTableAsync();
@@ -16965,6 +16967,10 @@ function startIdleReaper() {
     // never rejects.
     let table = null;
     if ([...sessions.values()].some((s) => pastIdleTimeout(s, now))) table = await readProcessTableAsync();
+    // A shutdown that began while ps ran: reap nothing. The shutdown kills
+    // every session itself, and a reap here would delete a marker the next
+    // boot needs for its carry-on card.
+    if (shuttingDown) return;
     const processTable = () => table;
     let held = 0;
     for (const [roomId, session] of sessions) {

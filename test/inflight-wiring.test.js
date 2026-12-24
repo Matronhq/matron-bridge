@@ -329,7 +329,7 @@ describe('background work markers in the bridge', () => {
 
   it('drops the turn marker when the session that ran the turn was replaced and the new one is idle', async () => {
     const h = sweepHarness({
-      turns: [{ convoId: 'replaced', startedAt: 100 }, { convoId: 'replaced-busy', startedAt: 100 }, { convoId: 'same-session', startedAt: 100 }],
+      turns: [{ convoId: 'replaced', startedAt: 100 }, { convoId: 'replaced-busy', startedAt: 100 }, { convoId: 'same-session', startedAt: 100 }, { convoId: 'crash-restarted', startedAt: 100 }],
       sessions: [
         { alive: true, busy: false, startedAt: 200, id: 'replaced' },
         // The replacement is mid-turn: its own turn start rewrites the marker.
@@ -337,6 +337,9 @@ describe('background work markers in the bridge', () => {
         // Same process, busy cleared while a prompt waits or after an
         // interrupt that got no answer: the turn may still be running.
         { alive: true, busy: false, startedAt: 50, id: 'same-session' },
+        // A crash restart's replacement before its recovery turn has started:
+        // the marker is the only record of the interrupted turn.
+        { alive: true, busy: false, startedAt: 200, restartCount: 1, id: 'crash-restarted' },
       ],
     });
     await h.tick();
@@ -378,6 +381,15 @@ describe('background work markers in the bridge', () => {
     const body = src.slice(src.indexOf('session._autoStopped = true;'), src.indexOf('session._autoStopped = true;') + 600);
     expect(body.indexOf('inflightMarker.noteTurnEnd(journalConvoIdFor(session))')).toBeGreaterThan(-1);
     expect(body.indexOf('inflightMarker.noteTurnEnd')).toBeLessThan(body.indexOf('killSession(session'));
+  });
+
+  it('the reaper reaps nothing once a shutdown has begun while it read the process table', () => {
+    const body = src.slice(src.indexOf('function startIdleReaper()'), src.indexOf('session._autoStopped = true;'));
+    const read = body.indexOf('table = await readProcessTableAsync();');
+    const guard = body.indexOf('if (shuttingDown) return;', read);
+    expect(read).toBeGreaterThan(-1);
+    expect(guard).toBeGreaterThan(read);
+    expect(guard).toBeLessThan(body.indexOf('for (const [roomId, session] of sessions)'));
   });
 
   it('a session that ends while the bridge keeps running takes its marker with it', () => {
