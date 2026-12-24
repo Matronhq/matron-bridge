@@ -175,6 +175,8 @@ import {
   shouldRunAccountFlowReturn,
   shouldRunEffortFlowReturn,
   effortFlowHoldsInput,
+  interactiveAllowed,
+  INTERACTIVE_REFUSED_NOTICE,
 } from './lib/session-mode.js';
 import { resolveClaudeSpawnEffort, switchEffortInSession, planPrintEffortSwitch, effortButtons, effortOptions, effortLabel, VALID_EFFORT_HINT, isSpawnEffortArg, normalizeEffortArg, VALID_SPAWN_EFFORT_HINT } from './lib/effort-command.js';
 import {
@@ -581,6 +583,11 @@ const RESUME_READY_HARDCAP_MS = parseInt(process.env.RESUME_READY_HARDCAP_MS || 
 const MAX_MSG_LENGTH = 32768;  // practical size limit for one chat message
 const DEBUG = process.env.DEBUG === '1';
 const INTERACTIVE_MODE = process.env.MATRON_INTERACTIVE_MODE === '1';
+// Rooms the user switched to interactive mode (/mode, or a /login or /effort
+// flow) since this bridge process started. Held in memory only, where
+// sessions cannot write it: a saved interactive choice counts for an auto
+// session only when its room is here (lib/session-mode.js interactiveAllowed).
+const interactiveRoomsThisRun = new Set();
 // Mid-turn steering for print-mode Claude (lib/claude-steer.js): a message
 // that arrives while a turn runs is written into the running turn through
 // flushQueue (the same send-into-turn path Codex steering uses) instead of
@@ -3361,11 +3368,19 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     journalSpawnStatus(codexSession);
     return codexSession;
   }
-  const interactive = resolveInteractive({
-    option: options.interactive,
-    persisted: persistedMode?.interactiveMode,
-    fallback: INTERACTIVE_MODE,
+  // Interactive sessions run bypassed, so a saved interactive choice may not
+  // lift a session whose own mode is auto (see interactiveAllowed).
+  const { interactive, refused: interactiveRefused } = interactiveAllowed({
+    interactive: resolveInteractive({
+      option: options.interactive,
+      persisted: persistedMode?.interactiveMode,
+      fallback: INTERACTIVE_MODE,
+    }),
+    bypass: resolveBypassMode(options.bypass, persistedMode?.bypassMode, DEFAULT_BYPASS_MODE),
+    chosenLive: interactiveRoomsThisRun.has(roomId),
+    boxDefault: INTERACTIVE_MODE,
   });
+  if (interactiveRefused) console.warn(`[permissions] ${roomId}: saved interactive mode would bypass an auto session's permissions; starting in print mode`);
   // A failed interactive spawn (node-pty's "posix_spawnp failed." when its
   // macOS spawn-helper lost its execute bit — lib/pty-spawn-helper.js) falls
   // back to a print session on the same id instead of throwing. Throwing
@@ -3388,6 +3403,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
       return ivSession;
     }
   }
+  // A print session ends the room's interactive run: a later saved
+  // interactive flag needs the user's /mode again to bypass an auto session.
+  interactiveRoomsThisRun.delete(roomId);
   const cwd = expandHome(workdir || DEFAULT_WORKDIR);
   // Per-room live-bash-output gate. Defaults on; Codex sessions toggle it
   // with /show_bash (lib/codex-controls.js).
@@ -3842,6 +3860,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   else if (persistedBypassIgnored) postBypassDowngradeWarning(roomId, PERSISTED_BYPASS_IGNORED_WARNING);
   postSkippedExtrasNotice(roomId, printMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
+  // Exclusive with the fallback below: a refused spawn never tried interactive.
+  if (interactiveRefused) reportInteractiveRefused(session, persistedMode);
   if (interactiveSpawnError) reportInteractiveFallback(session, interactiveSpawnError, persistedMode);
   return session;
 }
@@ -3862,6 +3882,17 @@ function reportInteractiveFallback(session, error, persisted) {
   }
   Promise.resolve(sendToRoom(session.roomId,
     `Couldn't start interactive mode on this bridge (${reason}). The chat carries on in print mode; anything that needed interactive mode, such as /effort or /login, was not applied.`)).catch(() => {});
+}
+
+// The print session createSession started because a saved interactive choice
+// would have bypassed an auto session's permissions (interactiveAllowed).
+// Saves print mode, so the next spawn does not ask again, and tells the room.
+function reportInteractiveRefused(session, persisted) {
+  if (persisted && session.claudeSessionId) {
+    persistSession(session.roomId, session.claudeSessionId, session.workdir,
+      session.originRoomId || persisted.originRoomId || null, { interactiveMode: false });
+  }
+  Promise.resolve(sendToRoom(session.roomId, INTERACTIVE_REFUSED_NOTICE)).catch(() => {});
 }
 
 // --- Codex programmatic sessions ---
@@ -8919,6 +8950,9 @@ async function handleCommand(roomId, text, sendReply) {
       const restartSessionId = existing.claudeSessionId;
       const restartWorkdir = existing.workdir;
       await sendReply(`🔄 Restarting ${agentLabel(existing.agent)} session...`);
+      // An explicit --auto withdraws an earlier /mode interactive choice, so
+      // the restart cannot come back bypassed (interactiveAllowed).
+      if (restartBypass === false) interactiveRoomsThisRun.delete(roomId);
       const restarted = recreateSession(roomId, {
         mcpExtras: effectiveRestartExtras,
         // No --model preserves the live model: recreateSession already
@@ -16371,6 +16405,11 @@ function applyModeSwitch(roomId, session, wantInteractive, { sendReply, announce
   // didn't ask for (/login//logout from print mode) to say what's actually
   // happening instead of narrating the mechanics.
   sendReply(announcement || decision.message);
+  // The bridge itself chose interactive mode here (the user's /mode, or a
+  // /login or /effort flow), so the respawn may go interactive even for an
+  // auto session (interactiveAllowed); a switch to print withdraws that.
+  if (wantInteractive) interactiveRoomsThisRun.add(roomId);
+  else interactiveRoomsThisRun.delete(roomId);
   persistSession(roomId, session.claudeSessionId, session.workdir, session.originRoomId, { interactiveMode: wantInteractive });
   // Return the replacement session so callers can park follow-up work on it
   // (the /login-from-print flow tags _postReadySlashCommand).
