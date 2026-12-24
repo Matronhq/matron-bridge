@@ -278,7 +278,7 @@ import { createInflightMarker } from './lib/inflight-marker.js';
 import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
 import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
-import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, permissionGateEntry, INFRA_MCP_ALLOW, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
+import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, trustedPersistedBypass, PERSISTED_BYPASS_IGNORED_WARNING, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
 import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
@@ -4437,21 +4437,6 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? undefined
     : resolveModel({ option: options.model, persisted: persistedForRoom?.model, fallback: defaultModelNow(), resumed: identity.resumed });
 
-  // Interactive sessions follow the session's own permission mode, resolved
-  // exactly as a print spawn resolves it: an explicit --bypass/--auto wins,
-  // then the saved choice as far as trustedPersistedBypass trusts it (it may
-  // only lower permissions), then the box default. So a saved interactive
-  // flag never raises a session's permissions: an auto session switched to
-  // interactive runs Claude's screen in auto mode, and its permission prompts
-  // reach the user as Matron cards through lib/prompt-detector.js. Root and
-  // managed settings that disable bypass downgrade it the same way.
-  const ivRequestedBypass = resolveBypassMode(options.bypass, persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE);
-  const ivPersistedBypassIgnored = typeof options.bypass !== 'boolean'
-    && trustedPersistedBypass(persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE).raised;
-  if (ivPersistedBypassIgnored) console.warn(`[permissions] ${roomId}: persisted bypassMode=true is above the box default (auto); resuming in auto mode`);
-  const { bypass: ivBypass, warning: ivBypassWarning } = guardSpawnBypass(ivRequestedBypass);
-  if (ivBypassWarning) console.warn(`[permissions] ${roomId}: ${ivBypassWarning}`);
-
   // Hook entries per platform (lib/hook-command.js): .sh shell-form on
   // POSIX, the .mjs ports in exec form on Windows.
   const ivHook = (name, extra = {}) => hookEntry({ hooksDir: path.join(__dirname, 'hooks'), name, ...extra });
@@ -4459,8 +4444,6 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // The foreign-turn gate below is an authorisation boundary: an on-disk
     // `disableAllHooks: true` must not switch it off.
     disableAllHooks: false,
-    // The bridge's own MCP servers are never gated (as in print mode).
-    permissions: { allow: [...INFRA_MCP_ALLOW] },
     ...(connectorsOn ? { deniedMcpServers: connectorFence.deniedMcpServers } : {}),
     hooks: {
       PreCompact: [{
@@ -4476,9 +4459,6 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         foreignGateEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) }),
         ...(connectorsOn ? [connectorGateEntry({ hooksDir: path.join(__dirname, 'hooks'), gatePolicy: connectorFence.gatePolicy })] : []),
         { matcher: 'Bash', hooks: [ivHook('matron-bash-tee')] },
-        // A gated session's MCP calls go through the bridge's permission
-        // classifier, as in print mode; its `ask` opens Claude's own prompt.
-        ...(ivBypass ? [] : [permissionGateEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) })]),
       ],
       // The user's on-demand memories that bear on each message
       // (lib/memory-recall-hook.js).
@@ -4492,6 +4472,12 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // Fresh sessions pre-assign --session-id so the transcript path is known
   // before spawn; resumes pass --resume only. The exclusivity rule lives in
   // planSessionIdentity.
+  // Interactive sessions run bypassed; under root (where Claude Code exits 1
+  // on the bypass flag) they fall back to auto mode, whose TUI permission
+  // prompts lib/prompt-detector.js already surfaces as Matron yes/no cards.
+  // Managed settings that disable bypass mode fall back the same way.
+  const { bypass: ivBypass, warning: ivBypassWarning } = guardSpawnBypass(true);
+  if (ivBypassWarning) console.warn(`[permissions] ${roomId}: ${ivBypassWarning}`);
   const matronMd = loadMatronMd(cwd);
   // A bridge-made worktree adds its notice ahead of the repository's MATRON.md.
   const worktreeInfo = worktreeService.info(cwd);
@@ -4516,11 +4502,6 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   }
   const { level: ivEffort, implied: ivEffortImplied } = spawnEffortFor({ option: options.effort, persisted: persistedForRoom, resumed: identity.resumed, model });
   if (ivEffort) claudeArgs.push('--effort', ivEffort);
-  // Same caveat as print mode: Haiku-class models have no auto mode.
-  if (!ivBypass && model && /haiku/i.test(model)) {
-    Promise.resolve(sendToRoom(roomId,
-      `Model ${model} doesn't support auto permission mode — the session may fall back to default mode and prompt frequently. Use --bypass to run without permission gating instead.`)).catch(() => {});
-  }
 
   // Child env (lib/spawn-env.js): same shape as the print spawn.
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
@@ -4587,12 +4568,6 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // must not show them as running, while mcpExtras keeps the request.
     // The connectors opt-in refused by managed settings counts as left out too, so status and the start line leave it off.
     skippedMcpExtras: ivMcp.skipped.map((s) => s.extra).concat(connectors.refusal ? [CONNECTORS_EXTRA] : []),
-    // The session's permission mode and MCP classifier state, as in print
-    // mode (see createSession): the gate hook reads them through
-    // POST /permission-check.
-    bypassMode: ivRequestedBypass,
-    permAllowedTools: new Set(),
-    permissionSnapshot: sessionPermissionSnapshot({ bypass: ivBypass, workdir: cwd }),
     responseBuffer: '',
     sendCallback: null,
     pendingPlan: null,
@@ -4935,7 +4910,6 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   setupSubagentWatcher(session, cwd, sessionId);
   // After sessions.set for the same reason as in createSession.
   if (ivBypassWarning) postBypassDowngradeWarning(roomId, ivBypassWarning);
-  else if (ivPersistedBypassIgnored) postBypassDowngradeWarning(roomId, PERSISTED_BYPASS_IGNORED_WARNING);
   postSkippedExtrasNotice(roomId, ivMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
   return session;
@@ -11863,8 +11837,9 @@ function startLoginFromButton(session, sendReply) {
 // (MATRON_PERMISSION_MODE): the norm needs no badge — on a default-bypass
 // box, stamping every session "permissions bypassed" is noise, and on an
 // opted-in auto box the same goes for the auto badge — but running counter
-// to the box's posture is worth a line. bypassMode is undefined for Codex
-// sessions, which have their own permission settings: the '' case. Optional chaining lets
+// to the box's posture is worth a line. bypassMode is undefined for
+// provider sessions (codex, interactive) that don't route through the
+// print-mode permission flow, which is the '' case. Optional chaining lets
 // a possibly-null/undefined session (e.g. a failed /restart) fall through
 // to the same '' result as the old inline ternaries.
 function permissionNote(session) {
@@ -16384,6 +16359,12 @@ function applyModeSwitch(roomId, session, wantInteractive, { sendReply, announce
     // and sending both lines double-messaged the user (Bugbot, PR #162).
     sendReply(refusalAnnouncement || decision.message);
     return null;
+  }
+  // iv-mode has no auto-permission support yet (spec 2026-08-10 out-of-scope):
+  // switching an auto session to interactive silently widens permissions, so
+  // say it out loud rather than refusing the switch.
+  if (wantInteractive && session.bypassMode === false) {
+    sendReply('Heads-up: interactive mode currently runs with permissions bypassed (auto permission mode support is coming).');
   }
   // `announcement` replaces the generic "Switching to … mode" line on SUCCESS
   // only. Used by flows where the switch is an implementation detail the user
