@@ -69,6 +69,10 @@ import { pinSessionRoots } from './lib/session-roots.js';
 import v8 from 'node:v8';
 import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
 import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
+import {
+  restartAutoCarryOnEnabled, planRestartAutoCarryOn, loadHistory as loadRestartAutoCarryOnHistory, saveHistory as saveRestartAutoCarryOnHistory,
+  RESTART_AUTO_CARRY_ON_TEXT, STAGGER_MS as RESTART_AUTO_CARRY_ON_STAGGER_MS,
+} from './lib/restart-auto-carry-on.js';
 import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
@@ -544,6 +548,13 @@ const CODE_UPDATE_FORCE_AFTER_MS = parseCodeUpdateMsOrOff(process.env.MATRON_COD
 // them. MATRON_CODE_UPDATE_AUTO_CARRY_ON=0 keeps the tap.
 const CODE_UPDATE_AUTO_CARRY_ON = codeUpdateAutoCarryOnEnabled(process.env.MATRON_CODE_UPDATE_AUTO_CARRY_ON);
 const SELF_RESTART_STAMP_FILE = path.join(os.homedir(), '.matron-bridge-self-restart.json');
+// A restart nobody planned (the bridge was killed, crashed, or was restarted
+// under running turns) resumes the chats it cut off by itself too
+// (lib/restart-auto-carry-on.js): staggered, only recent turns, and back to
+// cards when the bridge keeps dying. MATRON_RESTART_AUTO_CARRY_ON=0 keeps
+// the tap.
+const RESTART_AUTO_CARRY_ON = restartAutoCarryOnEnabled(process.env.MATRON_RESTART_AUTO_CARRY_ON);
+const RESTART_AUTO_CARRY_ON_FILE = path.join(os.homedir(), '.matron-bridge-restart-auto-carry-on.json');
 // Restart before the heap runs out (lib/heap-guard.js): over
 // MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
 // the first moment no session holds work; over MATRON_HEAP_FORCE_PCT for a
@@ -17178,6 +17189,36 @@ function publishRestartCarryOnCards() {
     }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS);
   }
   const autoSet = new Set(autoResumable);
+  // Everything the stamp does not own was cut off by a restart nobody
+  // planned. Those carry on by themselves as well, one after another, unless
+  // the bridge keeps dying (lib/restart-auto-carry-on.js).
+  const unplanned = planRestartAutoCarryOn(stale.filter(rec => !autoSet.has(rec)), {
+    enabled: RESTART_AUTO_CARRY_ON,
+    history: loadRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE),
+    eligible: rec => !rec.foreignPerson && rec.kind !== 'background' && resumable.has(rec.convoId) && isResumeConvoId(rec.convoId),
+  });
+  if (unplanned.held === 'loop') {
+    try { console.warn('[inflight] the bridge has restarted under running turns several times in a short while: the interrupted chats get a Carry on card instead of resuming by themselves'); } catch { /* logging must never throw */ }
+  }
+  // A guard that cannot remember this boot is no guard: cards then.
+  if (unplanned.auto.length && !saveRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE, unplanned.history)) {
+    try { console.warn(`[inflight] could not write ${RESTART_AUTO_CARRY_ON_FILE}: the interrupted chats get a Carry on card instead of resuming by themselves`); } catch { /* logging must never throw */ }
+    unplanned.auto = [];
+  }
+  if (unplanned.auto.length) {
+    try { console.log(`[inflight] ${unplanned.auto.length} chat(s) cut off by an unplanned restart carry on by themselves, ${RESTART_AUTO_CARRY_ON_STAGGER_MS}ms apart, starting in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`); } catch { /* logging must never throw */ }
+    unplanned.auto.forEach((rec, i) => {
+      autoSet.add(rec);
+      const timer = setTimeout(() => {
+        // Going down again: leave it. The marker is spent, so this chat
+        // keeps its resume in the picker and nothing runs twice.
+        if (shuttingDown) return;
+        const notice = `🔄 The bridge stopped unexpectedly while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
+        void carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice);
+      }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+  }
   for (const rec of stale) {
     if (autoSet.has(rec)) continue;
     void card;
