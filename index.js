@@ -3252,7 +3252,7 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
       // process table taken now shows what else was running. Same portable
       // command the idle reaper uses; a failure only degrades the log line.
       const { file, args } = processTableCommand();
-      execFile(file, args, { timeout: 5000, maxBuffer: 1 << 20 }, (err, out) => {
+      execFile(file, args, { timeout: 5000, maxBuffer: 1 << 20, env: stripJournalCreds(), windowsHide: true }, (err, out) => {
         console.error(`[crash-restart] process snapshot at burst:\n${err ? `unavailable: ${err.message}` : truncateSnapshot(out)}`);
       });
       // One notice: the Coordinator's chat, or without a Coordinator the chat
