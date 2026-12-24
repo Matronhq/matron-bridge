@@ -69,6 +69,7 @@ import { pinSessionRoots } from './lib/session-roots.js';
 import v8 from 'node:v8';
 import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
 import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
+import { preferAsOomVictim, parseOomScoreAdj } from './lib/oom-victim.js';
 import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
@@ -554,6 +555,14 @@ const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_
 // Kill a bridge whose main thread has run no JavaScript for this long
 // (lib/stall-watchdog.js); 0 switches it off.
 const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
+// The out-of-memory score adjustment given to every agent process the bridge
+// starts (Linux; its children inherit it), so a machine that runs out of
+// memory loses one session's runaway command and not the bridge
+// (lib/oom-victim.js); 0 leaves the processes as they are.
+const SESSION_OOM_SCORE_ADJ = parseOomScoreAdj(process.env.MATRON_SESSION_OOM_SCORE_ADJ);
+function markSessionProcess(pid) {
+  if (SESSION_OOM_SCORE_ADJ > 0) void preferAsOomVictim(pid, { adj: SESSION_OOM_SCORE_ADJ });
+}
 // Notice kinds published as silent events: shown in the chat, but no push
 // and never counted unread. MATRON_SILENT_NOTICE_KINDS, when set, decides.
 // Otherwise, only with MATRON_DISPLAY_MODE_NOTICES=1, the user's display mode
@@ -3529,6 +3538,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     }),
   });
 
+  markSessionProcess(proc.pid);
+
   const session = {
     agent: AGENT_CLAUDE,
     proc,
@@ -4030,6 +4041,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
 
   codex.on('spawn', ({ child, args }) => {
     session.proc = child;
+    markSessionProcess(child?.pid);
     session._codexTurnFinished = false;
     // A refusal belongs to the turn it was raised for (guest-refused, below).
     session._codexGuestRefusal = null;
@@ -4556,6 +4568,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
       }),
     }),
   });
+
+  markSessionProcess(iv.pty?.pid);
 
   // Same shape as the --print session object. `proc` is null in iv mode;
   // call sites that need raw input go via session.iv.sendText / sendKeystroke
