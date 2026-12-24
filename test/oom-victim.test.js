@@ -23,30 +23,28 @@ describe('parseOomScoreAdj', () => {
 describe('preferAsOomVictim', () => {
   const recorder = () => {
     const writes = [];
-    return { writes, writeFile: async (file, data) => { writes.push([file, data]); } };
+    return { writes, writeFileSync: (file, data) => { writes.push([file, data]); } };
   };
 
-  it('writes the adjustment for the process on Linux', async () => {
+  it('writes the adjustment for the process on Linux', () => {
     const r = recorder();
-    expect(await preferAsOomVictim(4242, { platform: 'linux', writeFile: r.writeFile })).toBe(true);
+    expect(preferAsOomVictim(4242, { platform: 'linux', writeFileSync: r.writeFileSync })).toBe(true);
     expect(r.writes).toEqual([['/proc/4242/oom_score_adj', String(DEFAULT_OOM_SCORE_ADJ)]]);
   });
 
-  it('does nothing off Linux, without a pid, or switched off', async () => {
+  it('does nothing off Linux, without a pid, or switched off', () => {
     const r = recorder();
-    expect(await preferAsOomVictim(4242, { platform: 'darwin', writeFile: r.writeFile })).toBe(false);
-    expect(await preferAsOomVictim(4242, { platform: 'win32', writeFile: r.writeFile })).toBe(false);
-    expect(await preferAsOomVictim(undefined, { platform: 'linux', writeFile: r.writeFile })).toBe(false);
-    expect(await preferAsOomVictim(0, { platform: 'linux', writeFile: r.writeFile })).toBe(false);
-    expect(await preferAsOomVictim(4242, { platform: 'linux', adj: 0, writeFile: r.writeFile })).toBe(false);
+    expect(preferAsOomVictim(4242, { platform: 'darwin', writeFileSync: r.writeFileSync })).toBe(false);
+    expect(preferAsOomVictim(4242, { platform: 'win32', writeFileSync: r.writeFileSync })).toBe(false);
+    expect(preferAsOomVictim(undefined, { platform: 'linux', writeFileSync: r.writeFileSync })).toBe(false);
+    expect(preferAsOomVictim(0, { platform: 'linux', writeFileSync: r.writeFileSync })).toBe(false);
+    expect(preferAsOomVictim(4242, { platform: 'linux', adj: 0, writeFileSync: r.writeFileSync })).toBe(false);
     expect(r.writes).toEqual([]);
   });
 
-  it('never throws: a process already gone is just false', async () => {
-    const gone = async () => { throw Object.assign(new Error('no such process'), { code: 'ENOENT' }); };
-    expect(await preferAsOomVictim(4242, { platform: 'linux', writeFile: gone })).toBe(false);
-    const sync = () => { throw new Error('bad'); };
-    expect(await preferAsOomVictim(4242, { platform: 'linux', writeFile: sync })).toBe(false);
+  it('never throws: a process already gone is just false', () => {
+    const gone = () => { throw Object.assign(new Error('no such process'), { code: 'ENOENT' }); };
+    expect(preferAsOomVictim(4242, { platform: 'linux', writeFileSync: gone })).toBe(false);
   });
 
   const itOnLinux = process.platform === 'linux' ? it : it.skip;
@@ -55,7 +53,7 @@ describe('preferAsOomVictim', () => {
     // prints its own adjustment.
     const child = spawn('sh', ['-c', 'read _; cat /proc/self/oom_score_adj'], { stdio: ['pipe', 'pipe', 'ignore'] });
     try {
-      expect(await preferAsOomVictim(child.pid, { adj: 432 })).toBe(true);
+      expect(preferAsOomVictim(child.pid, { adj: 432 })).toBe(true);
       expect(fs.readFileSync(`/proc/${child.pid}/oom_score_adj`, 'utf8').trim()).toBe('432');
       let out = '';
       child.stdout.on('data', (d) => { out += d; });
@@ -77,6 +75,9 @@ describe('wiring (index.js)', () => {
     expect(index).toMatch(/\}\);\n\n {2}markSessionProcess\(proc\.pid\);\n\n {2}const session = \{\n {4}agent: AGENT_CLAUDE,\n {4}proc,/);
     expect(index).toMatch(/markSessionProcess\(iv\.pty\?\.pid\);/);
     expect(index).toMatch(/codex\.on\('spawn', \(\{ child, args \}\) => \{\n {4}session\.proc = child;\n {4}markSessionProcess\(child\?\.pid\);/);
+    // The Codex app server does not exist yet at a turn's 'spawn' event; it
+    // is announced by 'process', before the turn runs anything.
+    expect(index).toMatch(/codex\.on\('process', child => markSessionProcess\(child\?\.pid\)\);/);
   });
 
   it('never marks the bridge itself', () => {

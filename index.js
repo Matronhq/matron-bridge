@@ -561,7 +561,7 @@ const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
 // (lib/oom-victim.js); 0 leaves the processes as they are.
 const SESSION_OOM_SCORE_ADJ = parseOomScoreAdj(process.env.MATRON_SESSION_OOM_SCORE_ADJ);
 function markSessionProcess(pid) {
-  if (SESSION_OOM_SCORE_ADJ > 0) void preferAsOomVictim(pid, { adj: SESSION_OOM_SCORE_ADJ });
+  if (SESSION_OOM_SCORE_ADJ > 0) preferAsOomVictim(pid, { adj: SESSION_OOM_SCORE_ADJ });
 }
 // Notice kinds published as silent events: shown in the chat, but no push
 // and never counted unread. MATRON_SILENT_NOTICE_KINDS, when set, decides.
@@ -4057,6 +4057,9 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     debug(`Spawning codex with args: ${args.join(' ')}`);
     debug(`Working directory: ${cwd}`);
   });
+  // The app server's process exists only once its connection is open, which
+  // 'process' announces before the turn runs anything.
+  codex.on('process', child => markSessionProcess(child?.pid));
   codex.on('event', event => {
     if (session.codexSafeOutput) {
       if (typeof event.message === 'string') event = { ...event, message: session.codexSafeOutput(event.message) };
