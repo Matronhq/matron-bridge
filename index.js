@@ -17192,8 +17192,11 @@ function publishRestartCarryOnCards() {
   // Everything the stamp does not own was cut off by a restart nobody
   // planned. Those carry on by themselves as well, one after another, unless
   // the bridge keeps dying (lib/restart-auto-carry-on.js).
-  const unplanned = planRestartAutoCarryOn(stale.filter(rec => !autoSet.has(rec)), {
-    enabled: RESTART_AUTO_CARRY_ON,
+  // What the stamp owns is the self-restart's, whether it resumed by itself
+  // or MATRON_CODE_UPDATE_AUTO_CARRY_ON=0 kept its card. A locked account
+  // starts nothing, so everything keeps its card then.
+  const unplanned = planRestartAutoCarryOn(stale.filter(rec => !autoSet.has(rec) && !(stamp && rec.bootId === stamp.bootId)), {
+    enabled: RESTART_AUTO_CARRY_ON && !accountLock.isLocked(),
     history: loadRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE),
     eligible: rec => !rec.foreignPerson && rec.kind !== 'background' && resumable.has(rec.convoId) && isResumeConvoId(rec.convoId),
   });
@@ -17213,6 +17216,18 @@ function publishRestartCarryOnCards() {
         // Going down again: leave it. The marker is spent, so this chat
         // keeps its resume in the picker and nothing runs twice.
         if (shuttingDown) return;
+        // Back already (the user wrote to it, or a reminder woke it) while
+        // this one waited its turn: whoever resumed it has said what to do.
+        if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;
+        // Locked since boot: nothing may start, so the chat gets the card it
+        // would have had.
+        if (accountLock.isLocked()) {
+          journalPublishCardForConvo(rec.convoId, {
+            question: `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`,
+            options: [{ id: `resume-${rec.convoId}`, label: '▶️ Carry on', value: `resume:${rec.convoId}` }],
+          });
+          return;
+        }
         const notice = `🔄 The bridge stopped unexpectedly while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
         void carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice);
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);

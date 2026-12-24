@@ -121,7 +121,9 @@ describe('boot wiring (index.js)', () => {
 
   it('plans only what the self-restart stamp does not own, with the bridge\'s own eligibility test', () => {
     expect(boot.indexOf('selectAutoCarryOn(')).toBeLessThan(boot.indexOf('planRestartAutoCarryOn('));
-    expect(boot).toMatch(/planRestartAutoCarryOn\(stale\.filter\(rec => !autoSet\.has\(rec\)\), \{\s*enabled: RESTART_AUTO_CARRY_ON,/);
+    // Not what the stamp owns, even with the self-restart's own carry-on
+    // switched off; and nothing while the account is locked.
+    expect(boot).toMatch(/planRestartAutoCarryOn\(stale\.filter\(rec => !autoSet\.has\(rec\) && !\(stamp && rec\.bootId === stamp\.bootId\)\), \{\s*enabled: RESTART_AUTO_CARRY_ON && !accountLock\.isLocked\(\),/);
     expect(boot).toMatch(/eligible: rec => !rec\.foreignPerson && rec\.kind !== 'background' && resumable\.has\(rec\.convoId\) && isResumeConvoId\(rec\.convoId\)/);
     expect(index).toMatch(/const RESTART_AUTO_CARRY_ON = restartAutoCarryOnEnabled\(process\.env\.MATRON_RESTART_AUTO_CARRY_ON\)/);
   });
@@ -129,7 +131,17 @@ describe('boot wiring (index.js)', () => {
   it('resumes nothing unless the boot was remembered, and staggers the resumes', () => {
     expect(boot).toMatch(/if \(unplanned\.auto\.length && !saveRestartAutoCarryOnHistory\(RESTART_AUTO_CARRY_ON_FILE, unplanned\.history\)\) \{[\s\S]*?unplanned\.auto = \[\];/);
     expect(boot).toMatch(/carryOnConvo\(rec\.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice\);\s*\}, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS \+ i \* RESTART_AUTO_CARRY_ON_STAGGER_MS\)/);
-    expect(boot).toMatch(/if \(shuttingDown\) return;\s*const notice = `🔄 The bridge stopped unexpectedly/);
+    expect(boot).toMatch(/if \(shuttingDown\) return;/);
+  });
+
+  it('a chat that is already back, or an account locked meanwhile, is not resumed', () => {
+    const live = boot.indexOf('if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;');
+    const locked = boot.indexOf('if (accountLock.isLocked()) {\n          journalPublishCardForConvo(rec.convoId, {');
+    const resume = boot.indexOf('carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice)');
+    expect(live).toBeGreaterThan(-1);
+    expect(locked).toBeGreaterThan(live);
+    expect(resume).toBeGreaterThan(locked);
+    expect(boot.slice(locked, resume)).toMatch(/value: `resume:\$\{rec\.convoId\}`[\s\S]*?return;/);
   });
 
   it('a chat that resumes by itself gets no card', () => {
