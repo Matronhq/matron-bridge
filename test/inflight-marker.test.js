@@ -257,12 +257,26 @@ describe('background work markers', () => {
   it('clears only background work and tolerates missing markers', () => {
     const { marker, state } = harness({ initial: { alice: background() } });
     marker.noteTurnStart('bob', 'room-b');
-    marker.clearBackground('alice');
+    marker.clearBackground('alice', undefined); // written before `endedAt` existed
     expect(state.data.alice).toBeUndefined();
-    marker.clearBackground('bob');
+    marker.clearBackground('bob', 1_000_000);
     marker.clearBackground(null);
-    marker.clearBackground('missing');
+    marker.clearBackground('missing', 0);
     expect(state.data.bob?.kind).toBe('turn');
+  });
+
+  it('leaves the background marker of a later turn', () => {
+    const { marker, state, advance } = harness();
+    marker.noteTurnStart('alice', 'room-a');
+    marker.noteTurnEnd('alice', { hasWork: true });
+    const [listed] = marker.backgroundMarkers();
+    advance(5_000);
+    marker.noteTurnStart('alice', 'room-a');
+    marker.noteTurnEnd('alice', { hasWork: true });
+    marker.clearBackground(listed.convoId, listed.endedAt);
+    expect(state.data.alice).toMatchObject({ kind: 'background', endedAt: 1_005_000 });
+    marker.clearBackground('alice', 1_005_000);
+    expect(state.data.alice).toBeUndefined();
   });
 
   it('returns a seven-hour background job from its recent touch and defaults legacy records to turns', () => {
@@ -297,17 +311,17 @@ describe('background work markers', () => {
   });
 });
 
-describe('backgroundIds', () => {
-  it('lists only usable background markers', () => {
+describe('backgroundMarkers', () => {
+  it('lists only usable background markers, with the end time of their turn', () => {
     const { marker } = harness();
-    expect(marker.backgroundIds()).toEqual([]);
+    expect(marker.backgroundMarkers()).toEqual([]);
     marker.noteTurnStart('alice', 'room-a');
     marker.noteTurnStart('bob', 'room-b');
-    expect(marker.backgroundIds()).toEqual([]);
+    expect(marker.backgroundMarkers()).toEqual([]);
     marker.noteTurnEnd('alice', { hasWork: true });
-    expect(marker.backgroundIds()).toEqual(['alice']);
-    marker.clearBackground('alice');
-    expect(marker.backgroundIds()).toEqual([]);
+    expect(marker.backgroundMarkers()).toEqual([{ convoId: 'alice', endedAt: 1_000_000 }]);
+    marker.clearBackground('alice', 1_000_000);
+    expect(marker.backgroundMarkers()).toEqual([]);
   });
 });
 
