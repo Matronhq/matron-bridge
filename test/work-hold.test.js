@@ -85,6 +85,8 @@ describe('isRenamedMcpServerProcess', () => {
     expect(isRenamedMcpServerProcess('chrome-devtools-mcp', UNWRAPPED)).toBe(true);
     expect(isRenamedMcpServerProcess('  chrome-devtools-mcp  ', UNWRAPPED)).toBe(true);
     expect(isRenamedMcpServerProcess('ask-user', UNWRAPPED)).toBe(true);
+    // A script given with no directory still lends its name.
+    expect(isRenamedMcpServerProcess('server', mcpServerSignatures([{ command: 'node', args: ['server.js'] }]))).toBe(true);
     // Windows config: backslash path.
     expect(isRenamedMcpServerProcess('chrome-devtools-mcp', mcpServerSignatures([{ command: 'node.exe', args: ['C:\\bridge\\bin\\chrome-devtools-mcp.js'] }]))).toBe(true);
   });
