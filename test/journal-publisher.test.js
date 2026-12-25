@@ -213,6 +213,22 @@ describe('createJournalPublisher', () => {
     await fake.close();
   });
 
+  it('sends live-only prompts after the handshake and never queues them while offline', async () => {
+    const fake = await startFakeServer();
+    const pub = createJournalPublisher({ url: fake.url, token: 'tok', log: silentLog, ...FAST_BACKOFF });
+    try {
+      expect(pub.publishPrompt('demo', { question: 'expired' }, { liveOnly: true })).toBe(false);
+      pub.publishPrompt('demo', { question: 'ordinary' });
+      await waitFor(() => fake.received.length > 0);
+      expect(pub.publishPrompt('demo', { question: 'current' }, { liveOnly: true })).toBe(true);
+      await waitFor(() => fake.received.length >= 2);
+      expect(fake.received.map(frame => frame.payload.question)).toEqual(['ordinary', 'current']);
+    } finally {
+      pub.close();
+      await fake.close();
+    }
+  });
+
   it('covers publishPrompt and publishToolOutput with the right types', async () => {
     const fake = await startFakeServer();
     const pub = createJournalPublisher({ url: fake.url, token: 'tok', log: silentLog, ...FAST_BACKOFF });
