@@ -1,6 +1,6 @@
 ## Procedure: sweep
 
-The sweep is how you read the state of the world and tell the user about it. Run it when the daily-sweep routine fires, when the user asks how things are going, and before any status update.
+Run the Sweep procedure before every status update. When a routine will publish the update, gather the information in steps 1–5 and return to the routine. For a standalone sweep or status update, complete all seven steps.
 
 1. **Sessions.** `agent_roster` for every live session: what is running where, its model and context gauge, any `stalled: usage limit`. Read each open session's latest messages, not just its summary, before you describe it.
 2. **Missions.** `mission_list` for the open missions; `mission_get N` for any whose status is older than its last milestone or whose session is gone.
