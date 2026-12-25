@@ -72,6 +72,7 @@ import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
 import {
   restartAutoCarryOnEnabled, planRestartAutoCarryOn, loadHistory as loadRestartAutoCarryOnHistory, saveHistory as saveRestartAutoCarryOnHistory,
   RESTART_AUTO_CARRY_ON_TEXT, STAGGER_MS as RESTART_AUTO_CARRY_ON_STAGGER_MS,
+  saveWaiting as saveRestartAutoCarryOnWaiting, takeWaiting as takeRestartAutoCarryOnWaiting, mergeWaiting as mergeRestartAutoCarryOnWaiting,
 } from './lib/restart-auto-carry-on.js';
 import { preferAsOomVictim, parseOomScoreAdj } from './lib/oom-victim.js';
 import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
@@ -561,10 +562,25 @@ const RESTART_AUTO_CARRY_ON_FILE = path.join(os.homedir(), '.matron-bridge-resta
 // else that resumes one first (the user writing to it, a reminder) takes it
 // out, and its turn in the stagger then does nothing.
 const pendingRestartAutoCarryOn = new Map();
+// The same chats on disk, so a bridge that dies again while they wait finds
+// them at its next boot (lib/restart-auto-carry-on.js takeWaiting).
+const RESTART_AUTO_CARRY_ON_WAITING_FILE = path.join(os.homedir(), '.matron-bridge-restart-auto-carry-on-waiting.json');
+const waitingRestartAutoCarryOn = new Map();
+function saveRestartAutoCarryOnWaitingNow() {
+  if (!saveRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, [...waitingRestartAutoCarryOn.values()])) {
+    try { console.warn(`[inflight] could not write ${RESTART_AUTO_CARRY_ON_WAITING_FILE}`); } catch { /* logging must never throw */ }
+  }
+}
+// Take a chat out of the wait, in memory and on disk. Every way out goes
+// through here, so the file never names a chat that is no longer waiting.
+function dropRestartAutoCarryOn(convoId) {
+  pendingRestartAutoCarryOn.delete(convoId);
+  if (waitingRestartAutoCarryOn.delete(convoId)) saveRestartAutoCarryOnWaitingNow();
+}
 // Every way a chat comes back registers its session (SessionMap.set), which
 // takes it out the moment anything else brings it back.
 function supersedeRestartAutoCarryOn(session) {
-  for (const id of [session?.journalConvoId, session?.claudeSessionId]) if (id) pendingRestartAutoCarryOn.delete(id);
+  for (const id of [session?.journalConvoId, session?.claudeSessionId]) if (id) dropRestartAutoCarryOn(id);
 }
 // Restart before the heap runs out (lib/heap-guard.js): over
 // MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
@@ -11561,7 +11577,7 @@ function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE) {
   if (typeof noticeText !== 'string') noticeText = JOURNAL_RESUME_NOTICE;
   // Resumed by something other than its own staggered turn after an
   // unplanned restart (that turn takes itself out first).
-  pendingRestartAutoCarryOn.delete(convoId);
+  dropRestartAutoCarryOn(convoId);
   const data = loadPersistedSessions();
   for (const [roomId, prev] of Object.entries(data)) {
     if (!prev || (prev.journalConvoId !== convoId && prev.sessionId !== convoId)) continue;
@@ -17299,6 +17315,12 @@ function publishRestartCarryOnCards() {
     console.warn(`[inflight] boot reconciliation failed: ${e.message}`);
     return;
   }
+  // Chats the previous boot was still waiting to resume when it died: their
+  // markers were spent a boot earlier, so this list is all that is left of
+  // them. They join this boot's interrupted turns.
+  if (RESTART_AUTO_CARRY_ON) {
+    stale = mergeRestartAutoCarryOnWaiting(stale, takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS }));
+  }
   // The stamp is taken (read and removed) whether or not anything is stale,
   // so a stale stamp from an earlier boot can never claim a later crash's
   // interruptions.
@@ -17393,12 +17415,10 @@ function publishRestartCarryOnCards() {
         // resumes the chat first): whoever did has said what to do, and a
         // chat the user then stopped must stay stopped.
         if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) return;
-        pendingRestartAutoCarryOn.delete(rec.convoId);
-        // Going down again: leave it. Its marker is spent, so this chat gets
-        // no card at the next boot either; it stays resumable with /resume
-        // or by writing to it. Deferring the marker would bring back
-        // duplicate cards, the louder failure (see takeStale above).
+        // Going down again: leave it waiting on disk, where the next boot
+        // finds it (and every chat whose turn had not come yet).
         if (shuttingDown) return;
+        dropRestartAutoCarryOn(rec.convoId);
         // Locked since boot: nothing may start, so the chat gets the card it
         // would have had.
         if (accountLock.isLocked()) { cardInstead(rec); return; }
@@ -17409,13 +17429,17 @@ function publishRestartCarryOnCards() {
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
       if (typeof timer.unref === 'function') timer.unref();
       pendingRestartAutoCarryOn.set(rec.convoId, timer);
+      waitingRestartAutoCarryOn.set(rec.convoId, rec);
     });
+    // On disk before the first of them resumes: a bridge that dies again
+    // during the stagger finds the rest at its next boot.
+    saveRestartAutoCarryOnWaitingNow();
     // journalResumeConvo is not the only way back (a room message, /resume):
     // while chats wait, any that turns up live by whatever route is taken
     // out, so stopping it afterwards cannot hand it back to its timer.
     const watch = setInterval(() => {
       for (const convoId of pendingRestartAutoCarryOn.keys()) {
-        if (findSessionByClaudeSessionId(convoId)?.alive) pendingRestartAutoCarryOn.delete(convoId);
+        if (findSessionByClaudeSessionId(convoId)?.alive) dropRestartAutoCarryOn(convoId);
       }
       if (pendingRestartAutoCarryOn.size === 0) clearInterval(watch);
     }, 1000);

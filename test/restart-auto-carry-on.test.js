@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   planRestartAutoCarryOn, restartAutoCarryOnEnabled, loadHistory, saveHistory,
+  saveWaiting, takeWaiting, mergeWaiting,
   MAX_AGE_MS, LOOP_WINDOW_MS, LOOP_MAX_BOOTS, HISTORY_MAX, RESTART_AUTO_CARRY_ON_TEXT,
 } from '../lib/restart-auto-carry-on.js';
 
@@ -138,8 +139,8 @@ describe('boot wiring (index.js)', () => {
   it('checks, in order: superseded, shutting down, locked, already live, remembered; then resumes', () => {
     const order = [
       'if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) return;',
-      'pendingRestartAutoCarryOn.delete(rec.convoId);',
       'if (shuttingDown) return;',
+      'dropRestartAutoCarryOn(rec.convoId);',
       'if (accountLock.isLocked()) { cardInstead(rec); return; }',
       'if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;',
       'if (!remember()) { cardInstead(rec); return; }',
@@ -153,13 +154,25 @@ describe('boot wiring (index.js)', () => {
 
   it('anything else that resumes the chat first cancels its staggered turn', () => {
     const fn = index.slice(index.indexOf('function journalResumeConvo('), index.indexOf('function journalResumeConvo(') + 700);
-    expect(fn).toMatch(/pendingRestartAutoCarryOn\.delete\(convoId\);/);
+    expect(fn).toMatch(/dropRestartAutoCarryOn\(convoId\);/);
     // Every way back registers its session, which takes the chat out at once.
     expect(index).toMatch(/set\(key, value\) \{ lastLiveSessionAt = Date\.now\(\); supersedeRestartAutoCarryOn\(value\); return super\.set\(key, value\); \}/);
-    expect(index).toMatch(/function supersedeRestartAutoCarryOn\(session\) \{\s*for \(const id of \[session\?\.journalConvoId, session\?\.claudeSessionId\]\) if \(id\) pendingRestartAutoCarryOn\.delete\(id\);/);
+    expect(index).toMatch(/function supersedeRestartAutoCarryOn\(session\) \{\s*for \(const id of \[session\?\.journalConvoId, session\?\.claudeSessionId\]\) if \(id\) dropRestartAutoCarryOn\(id\);/);
     // And a session whose id is only known later is caught by watching for a live session while
     // chats wait.
-    expect(boot).toMatch(/const watch = setInterval\(\(\) => \{\s*for \(const convoId of pendingRestartAutoCarryOn\.keys\(\)\) \{\s*if \(findSessionByClaudeSessionId\(convoId\)\?\.alive\) pendingRestartAutoCarryOn\.delete\(convoId\);\s*\}\s*if \(pendingRestartAutoCarryOn\.size === 0\) clearInterval\(watch\);\s*\}, 1000\);/);
+    expect(boot).toMatch(/const watch = setInterval\(\(\) => \{\s*for \(const convoId of pendingRestartAutoCarryOn\.keys\(\)\) \{\s*if \(findSessionByClaudeSessionId\(convoId\)\?\.alive\) dropRestartAutoCarryOn\(convoId\);\s*\}\s*if \(pendingRestartAutoCarryOn\.size === 0\) clearInterval\(watch\);\s*\}, 1000\);/);
+  });
+
+  it('keeps the waiting chats on disk, and the next boot takes them in', () => {
+    // Every way out of the wait goes through one function that also rewrites the file.
+    expect(index).toMatch(/function dropRestartAutoCarryOn\(convoId\) \{\s*pendingRestartAutoCarryOn\.delete\(convoId\);\s*if \(waitingRestartAutoCarryOn\.delete\(convoId\)\) saveRestartAutoCarryOnWaitingNow\(\);\s*\}/);
+    expect(index.match(/pendingRestartAutoCarryOn\.delete\(/g)).toHaveLength(1);
+    // Written once the stagger is planned, before any timer can fire.
+    expect(boot).toMatch(/waitingRestartAutoCarryOn\.set\(rec\.convoId, rec\);\s*\}\);[\s\S]{0,200}?saveRestartAutoCarryOnWaitingNow\(\);/);
+    // Taken in right after the markers, before notes, the stamp and the plan.
+    const take = boot.indexOf('stale = mergeRestartAutoCarryOnWaiting(stale, takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS }));');
+    expect(take).toBeGreaterThan(boot.indexOf('inflightMarker.takeStale('));
+    expect(take).toBeLessThan(boot.indexOf('takeSelfRestartStamp('));
   });
 
   it('a chat that resumes by itself gets no card', () => {
@@ -170,5 +183,65 @@ describe('boot wiring (index.js)', () => {
     expect(add).toBeGreaterThan(plan);
     expect(loop).toBeGreaterThan(add);
     expect(boot.slice(loop, loop + 80)).toMatch(/if \(autoSet\.has\(rec\)\) continue;/);
+  });
+});
+
+describe('the waiting list', () => {
+  const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-')), 'waiting.json');
+  const waiting = (convoId, touchedAt, extra = {}) => ({ convoId, roomId: null, bootId: 'boot-0', kind: 'turn', startedAt: touchedAt - 1000, touchedAt, ageMs: 5, ...extra });
+
+  it('hands the chats a dead boot was still waiting on to the next boot, once', () => {
+    const file = tmp();
+    expect(saveWaiting(file, [waiting('a', T0 - 60_000), waiting('b', T0 - 120_000, { roomId: 'room-b' })])).toBe(true);
+    const got = takeWaiting(file, { now: T0 });
+    expect(got).toEqual([
+      { convoId: 'a', roomId: null, bootId: 'boot-0', startedAt: T0 - 61_000, touchedAt: T0 - 60_000, kind: 'turn', ageMs: 60_000 },
+      { convoId: 'b', roomId: 'room-b', bootId: 'boot-0', startedAt: T0 - 121_000, touchedAt: T0 - 120_000, kind: 'turn', ageMs: 120_000 },
+    ]);
+    expect(takeWaiting(file, { now: T0 })).toEqual([]);
+  });
+
+  it('drops entries that are too old, malformed or repeated', () => {
+    const file = tmp();
+    fs.writeFileSync(file, JSON.stringify([
+      waiting('old', T0 - 2 * MAX_AGE_MS), waiting('a', T0 - 1000), waiting('a', T0 - 2000),
+      waiting('future', T0 + 5000), { convoId: 'no-time' }, null, 'x',
+    ]));
+    expect(takeWaiting(file, { now: T0 }).map(r => r.convoId)).toEqual(['a']);
+  });
+
+  it('reports nothing when the file is missing, unreadable or cannot be emptied', () => {
+    const file = tmp();
+    expect(takeWaiting(file, { now: T0 })).toEqual([]);
+    fs.writeFileSync(file, 'not json');
+    expect(takeWaiting(file, { now: T0 })).toEqual([]);
+    saveWaiting(file, [waiting('a', T0 - 1000)]);
+    expect(takeWaiting(file, { now: T0, write: () => { throw new Error('disk full'); } })).toEqual([]);
+    // Still there for a boot whose write lands.
+    expect(takeWaiting(file, { now: T0 }).map(r => r.convoId)).toEqual(['a']);
+  });
+
+  it('saveWaiting says whether the list reached disk', () => {
+    expect(saveWaiting(tmp(), [], { write: () => { throw new Error('disk full'); } })).toBe(false);
+  });
+
+  it('a chat with a marker of its own keeps the marker', () => {
+    const marker = rec('a', 10);
+    const merged = mergeWaiting([marker], [waiting('a', T0), waiting('b', T0)]);
+    expect(merged.map(r => r.convoId)).toEqual(['a', 'b']);
+    expect(merged[0]).toBe(marker);
+    expect(mergeWaiting(null, null)).toEqual([]);
+  });
+
+  it('a waiting chat taken in at the next boot resumes by itself again', () => {
+    const file = tmp();
+    saveWaiting(file, [waiting('a', T0 - 60_000)]);
+    const plan = planRestartAutoCarryOn(mergeWaiting([], takeWaiting(file, { now: T0 })), { now: T0, history: [T0 - 60_000] });
+    expect(plan.auto.map(r => r.convoId)).toEqual(['a']);
+    // And the loop guard still sends it to a card when the bridge keeps dying.
+    saveWaiting(file, [waiting('a', T0 - 60_000)]);
+    const held = planRestartAutoCarryOn(mergeWaiting([], takeWaiting(file, { now: T0 })), { now: T0, history: [T0 - 120_000, T0 - 60_000] });
+    expect(held.held).toBe('loop');
+    expect(held.card.map(r => r.convoId)).toEqual(['a']);
   });
 });
