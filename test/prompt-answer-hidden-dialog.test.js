@@ -385,6 +385,40 @@ describe('answers that need more than one digit, or no Enter', () => {
     expect(writes).toEqual(['\r']);
   });
 
+  it('says so when the digit only moved the cursor to its option', () => {
+    const { iv, writes, draw, pty, claude } = makeTerminal(rawOf('numbered'));
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    claude.reacts = false;
+    iv.respondToPrompt({ kind: 'numbered', key: '2' });
+    draw('\r\x1b[2C\x1b[1B\x1b[38;5;153m❯\x1b[4G2. Second\x1b[39m', 5000);
+    expect(writes).toEqual(['2']);
+    expect(notTaken).toHaveBeenCalledOnce();
+    // The notice's handler has Claude draw its screen again (index.js).
+    expect(pty.resize).not.toHaveBeenCalled();
+  });
+
+  it('does not say so for a free-text option, which the digit only has to reach', () => {
+    const { iv, writes } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    iv.respondToPrompt({ kind: 'numbered', key: '2' });
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual(['2']);
+    expect(notTaken).not.toHaveBeenCalled();
+  });
+
+  it('nor when the option was taken after its row was highlighted', () => {
+    const { iv, draw, claude } = makeTerminal(rawOf('numbered'));
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    claude.reacts = false;
+    iv.respondToPrompt({ kind: 'numbered', key: '2' });
+    draw('\r\x1b[2C\x1b[1B❯\x1b[4GSecond', 5);
+    draw('\x1b[2K\x1b[1A● Answered', 5000);
+    expect(notTaken).not.toHaveBeenCalled();
+  });
+
   // Exactly what Claude Code 2.1.355 drew after the keys.
   it.each([
     ["a question, one down", "numbered", "SQLite|Postgres|MySQL|Type something else", 1, "\x1b[2D\x1b[9B\r\x1b[2C\x1b[9A \x1b[8GSQLite\r\x1b[2C\x1b[2B\x1b[38;5;153m❯\x1b[8GPostgres\x1b[39m\r\r\n\r\n\r\n\r\n\r\n\r\n\r\n\x1b[2C\x1b[7A"],
