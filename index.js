@@ -10611,8 +10611,8 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
         if (session.busy) {
           session.busy = false;
           // Esc cancels the turn: the user deliberately ended it, so there is
-          // nothing to carry on. (If the Stop hook still fires, onTurnEnd's
-          // noteTurnEnd is a harmless no-op.) The turn's causes are cleared
+          // nothing to carry on. (If the Stop hook still fires, onTurnEnd
+          // keeps a marker only for work still running.) The turn's causes are cleared
           // here too, not left to the Stop hook — it does not run when the
           // user interrupts, and a later turn must not ask with these causes.
           inflightMarker.noteTurnEnd(journalConvoIdFor(session));
