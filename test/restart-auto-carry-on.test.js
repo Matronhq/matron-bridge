@@ -165,12 +165,15 @@ describe('boot wiring (index.js)', () => {
 
   it('keeps the waiting chats on disk, and the next boot takes them in', () => {
     // Every way out of the wait goes through one function that also rewrites the file.
-    expect(index).toMatch(/function dropRestartAutoCarryOn\(convoId\) \{\s*pendingRestartAutoCarryOn\.delete\(convoId\);\s*if \(waitingRestartAutoCarryOn\.delete\(convoId\)\) saveRestartAutoCarryOnWaitingNow\(\);\s*\}/);
-    expect(index.match(/pendingRestartAutoCarryOn\.delete\(/g)).toHaveLength(1);
+    expect(index).toMatch(/function dropRestartAutoCarryOn\(convoId\) \{\s*if \(restartAutoCarryOnBackEarly\) restartAutoCarryOnBackEarly\.add\(convoId\);\s*pendingRestartAutoCarryOn\.delete\(convoId\);\s*if \(waitingRestartAutoCarryOn\.delete\(convoId\) \|\| restartAutoCarryOnWaitingUnsaved\) saveRestartAutoCarryOnWaitingNow\(\);\s*\}/);
     // Written once the stagger is planned, before any timer can fire.
-    expect(boot).toMatch(/waitingRestartAutoCarryOn\.set\(rec\.convoId, rec\);\s*\}\);[\s\S]{0,200}?saveRestartAutoCarryOnWaitingNow\(\);/);
+    expect(boot).toMatch(/waitingRestartAutoCarryOn\.set\(rec\.convoId, rec\);\s*\}\);[\s\S]{0,300}?if \(!saveRestartAutoCarryOnWaitingNow\(\)\) \{\s*for \(const rec of unplanned\.auto\) \{\s*clearTimeout\(pendingRestartAutoCarryOn\.get\(rec\.convoId\)\);[\s\S]{0,200}?cardInstead\(rec\);/);
+    // A failed write is tried again.
+    expect(index).toMatch(/restartAutoCarryOnWaitingUnsaved = !saved;/);
     // Taken in right after the markers, before notes, the stamp and the plan.
-    const take = boot.indexOf('stale = mergeRestartAutoCarryOnWaiting(stale, takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS }));');
+    // Whatever the setting says, and never a chat that is back already.
+    expect(boot).toMatch(/const waiting = takeRestartAutoCarryOnWaiting\(RESTART_AUTO_CARRY_ON_WAITING_FILE, \{ maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS \}\)\s*\.filter\(rec => !backEarly\.has\(rec\.convoId\) && !findSessionByClaudeSessionId\(rec\.convoId\)\?\.alive\);/);
+    const take = boot.indexOf('stale = mergeRestartAutoCarryOnWaiting(stale, waiting);');
     expect(take).toBeGreaterThan(boot.indexOf('inflightMarker.takeStale('));
     expect(take).toBeLessThan(boot.indexOf('takeSelfRestartStamp('));
   });

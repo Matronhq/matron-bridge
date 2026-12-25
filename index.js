@@ -566,16 +566,26 @@ const pendingRestartAutoCarryOn = new Map();
 // them at its next boot (lib/restart-auto-carry-on.js takeWaiting).
 const RESTART_AUTO_CARRY_ON_WAITING_FILE = path.join(os.homedir(), '.matron-bridge-restart-auto-carry-on-waiting.json');
 const waitingRestartAutoCarryOn = new Map();
+// A write that failed leaves the file naming a chat that no longer waits:
+// it is tried again at every later way out of the wait.
+let restartAutoCarryOnWaitingUnsaved = false;
 function saveRestartAutoCarryOnWaitingNow() {
-  if (!saveRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, [...waitingRestartAutoCarryOn.values()])) {
+  const saved = saveRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, [...waitingRestartAutoCarryOn.values()]);
+  restartAutoCarryOnWaitingUnsaved = !saved;
+  if (!saved) {
     try { console.warn(`[inflight] could not write ${RESTART_AUTO_CARRY_ON_WAITING_FILE}`); } catch { /* logging must never throw */ }
   }
+  return saved;
 }
+// Chats that came back before this boot had read the previous boot's waiting
+// list (a message can arrive first): the list must not bring them back.
+let restartAutoCarryOnBackEarly = new Set();
 // Take a chat out of the wait, in memory and on disk. Every way out goes
 // through here, so the file never names a chat that is no longer waiting.
 function dropRestartAutoCarryOn(convoId) {
+  if (restartAutoCarryOnBackEarly) restartAutoCarryOnBackEarly.add(convoId);
   pendingRestartAutoCarryOn.delete(convoId);
-  if (waitingRestartAutoCarryOn.delete(convoId)) saveRestartAutoCarryOnWaitingNow();
+  if (waitingRestartAutoCarryOn.delete(convoId) || restartAutoCarryOnWaitingUnsaved) saveRestartAutoCarryOnWaitingNow();
 }
 // Every way a chat comes back registers its session (SessionMap.set), which
 // takes it out the moment anything else brings it back.
@@ -17318,8 +17328,14 @@ function publishRestartCarryOnCards() {
   // Chats the previous boot was still waiting to resume when it died: their
   // markers were spent a boot earlier, so this list is all that is left of
   // them. They join this boot's interrupted turns.
-  if (RESTART_AUTO_CARRY_ON) {
-    stale = mergeRestartAutoCarryOnWaiting(stale, takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS }));
+  // Read whatever the setting says now: with it off they get their cards.
+  // A chat that has come back already this boot is left alone.
+  {
+    const backEarly = restartAutoCarryOnBackEarly;
+    restartAutoCarryOnBackEarly = null;
+    const waiting = takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS })
+      .filter(rec => !backEarly.has(rec.convoId) && !findSessionByClaudeSessionId(rec.convoId)?.alive);
+    stale = mergeRestartAutoCarryOnWaiting(stale, waiting);
   }
   // The stamp is taken (read and removed) whether or not anything is stale,
   // so a stale stamp from an earlier boot can never claim a later crash's
@@ -17432,8 +17448,16 @@ function publishRestartCarryOnCards() {
       waitingRestartAutoCarryOn.set(rec.convoId, rec);
     });
     // On disk before the first of them resumes: a bridge that dies again
-    // during the stagger finds the rest at its next boot.
-    saveRestartAutoCarryOnWaitingNow();
+    // during the stagger finds the rest at its next boot. If they cannot be
+    // written, nothing would be left of them then, so they get cards now.
+    if (!saveRestartAutoCarryOnWaitingNow()) {
+      for (const rec of unplanned.auto) {
+        clearTimeout(pendingRestartAutoCarryOn.get(rec.convoId));
+        pendingRestartAutoCarryOn.delete(rec.convoId);
+        waitingRestartAutoCarryOn.delete(rec.convoId);
+        cardInstead(rec);
+      }
+    }
     // journalResumeConvo is not the only way back (a room message, /resume):
     // while chats wait, any that turns up live by whatever route is taken
     // out, so stopping it afterwards cannot hand it back to its timer.
