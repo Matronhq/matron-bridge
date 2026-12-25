@@ -12284,7 +12284,7 @@ function heapCensus() {
   if (codexThreadLists.size) parts.push(`codex thread lists ${codexThreadLists.size} (${threadItems} items)`);
   try {
     const q = journalPublisher.queueStats();
-    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}`);
+    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}${q.unsentBytes >= 1024 * 1024 ? `, ${toMb(q.unsentBytes)} MB unsent in the socket` : ''}`);
   } catch { /* the census must never break the check */ }
   return parts.join(', ');
 }
