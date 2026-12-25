@@ -4758,6 +4758,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // (lib/permission-hook-cover.js). Nothing is typed into the screen while
   // such a hidden dialog may be up.
   iv.inputGuard = () => permissionDialogHidden(session);
+  iv.permissionDialogs = session.permissionGated === true;
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
       clearTimeout(session._permHoldTimer);
@@ -5190,6 +5191,11 @@ function maybeResolveInteractivePrompt(session, userText) {
   if (permissionDialogHidden(session)) {
     if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
     session.sendCallback?.(permissionDialogNotice(session, 'Send your answer again after that.'));
+    return 'blocked';
+  }
+  if (promptLeftScreen(session)) {
+    if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
+    session.sendCallback?.(refusePromptOffScreen(session));
     return 'blocked';
   }
   const trimmed = (userText || '').trim().toLowerCase();
@@ -11496,6 +11502,10 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
     journalPublishNotice(journalConvoIdFor(session), permissionDialogNotice(session, 'Send your answer again after that.'));
     return;
   }
+  if (promptLeftScreen(session)) {
+    journalPublishNotice(journalConvoIdFor(session), refusePromptOffScreen(session));
+    return;
+  }
   let label;
   try {
     label = journalRoutePromptReply(session, answer, { causes });
@@ -14326,6 +14336,7 @@ function permissionDialogHidden(session) {
     held: session?._permHeldPrompt != null,
     pending: session?.roomId ? permissionRegistry.waitingFor(session.roomId) : 0,
     lastHookAt: session?._permHookSeenAt,
+    answeredAt: session?._permAnsweredAt,
     now: Date.now(),
   });
 }
@@ -14339,6 +14350,25 @@ function permissionDialogNotice(session, next = '') {
   return answered ? PERMISSION_ANSWER_PENDING_NOTICE : `${PERMISSION_CARD_WAITING_NOTICE} ${next}`.trim();
 }
 
+// An answer is typed only while the screen still shows the prompt it is for. A
+// digit alone picks an option in Claude's dialogs, so one typed late could
+// approve a permission dialog the hook has not put on a card yet.
+function promptLeftScreen(session) {
+  return !!session.iv && !!session.pendingInteractivePrompt
+    && session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false;
+}
+const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answer was not typed. Try again in a few seconds.";
+const PROMPT_OFF_SCREEN_NOTICE = "Claude's screen has moved on from that question, so your answer was not typed. If Claude still needs it, the question will show up here again.";
+// The prompt is kept while the screen is still changing, and given up once the
+// screen has settled on something else, so later messages are not held up.
+function refusePromptOffScreen(session) {
+  const { detector } = session.iv;
+  if (!detector.settled) return PROMPT_SCREEN_CHANGING_NOTICE;
+  session.pendingInteractivePrompt = null;
+  detector.allowRepeat();
+  return PROMPT_OFF_SCREEN_NOTICE;
+}
+
 // An interactive session's PermissionRequest hook has just called the bridge
 // (its POST, or a poll while its card is open): Claude's own copy of the
 // dialog on screen is hidden for a moment (lib/permission-hook-cover.js).
@@ -14348,10 +14378,11 @@ function permissionDialogNotice(session, next = '') {
 // gone quiet. Only a hidden copy is forgotten: a prompt the chat was shown
 // since keeps its state. Print sessions' MCP tool uses the same routes and
 // is ignored.
-function notePermissionHook(roomId, { answered = false } = {}) {
+function notePermissionHook(roomId, { answered = false, polled = false } = {}) {
   const s = roomId ? sessions.get(roomId) : null;
   if (!s?.iv) return;
   s._permHookSeenAt = Date.now();
+  if (answered && polled) s._permAnsweredAt = s._permHookSeenAt;
   clearTimeout(s._permForgetTimer);
   s._permForgetTimer = setTimeout(() => {
     s._permForgetTimer = null;
@@ -15028,7 +15059,7 @@ const apiServer = createServer(async (req, res) => {
     const permId = url.pathname.split('/')[2];
     const pollRoom = permissionRegistry.roomOf(permId);
     const entry = permissionRegistry.read(permId);
-    notePermissionHook(pollRoom, { answered: entry?.answered === true });
+    notePermissionHook(pollRoom, { answered: entry?.answered === true, polled: true });
     if (!entry) {
       res.writeHead(404);
       res.end(JSON.stringify({ error: 'Permission request not found' }));
