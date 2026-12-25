@@ -279,6 +279,26 @@ describe('background work markers', () => {
     expect(state.data.alice).toBeUndefined();
   });
 
+  it('two turn ends in the same millisecond, or after the clock stepped back, get different end times', () => {
+    const { marker, state, advance } = harness();
+    marker.noteTurnStart('alice', 'room-a');
+    marker.noteTurnEnd('alice', { hasWork: true });
+    const [first] = marker.backgroundMarkers();
+    marker.noteTurnEnd('alice', { hasWork: true });
+    const [second] = marker.backgroundMarkers();
+    advance(-5_000);
+    marker.noteTurnEnd('alice', { hasWork: true });
+    const [third] = marker.backgroundMarkers();
+    expect([first, second, third].map(m => m.endedAt)).toEqual([1_000_000, 1_000_001, 1_000_002]);
+    // Its age is still measured from the real time.
+    expect(state.data.alice.touchedAt).toBe(995_000);
+    marker.clearBackground('alice', first.endedAt);
+    marker.clearBackground('alice', second.endedAt);
+    expect(state.data.alice?.kind).toBe('background');
+    marker.clearBackground('alice', third.endedAt);
+    expect(state.data.alice).toBeUndefined();
+  });
+
   it('returns a seven-hour background job from its recent touch and defaults legacy records to turns', () => {
     const { marker } = harness({ clock: 7 * 3600 * 1000,
       initial: { alice: background(7 * 3600 * 1000 - 1), bob: { ...background(7 * 3600 * 1000 - 1), kind: undefined } } });
