@@ -60,6 +60,8 @@ const server = new McpServer({
   version: '1.0.0',
 });
 
+const READ_ONLY = { readOnlyHint: true };
+
 // Filter both SDK registration methods before any tools are registered.
 // Only a confirmed worker role hides tools; other roles keep the full list.
 const TOOL_ROLE = process.env.BRIDGE_TOOL_ROLE;
@@ -326,6 +328,7 @@ server.tool(
   'agent_roster',
   "List this user's other agent sessions (boxes, conversation titles, states, rolling summaries) so you can pick a target for agent_chat_start, plus each session's model, context gauge (tokens used of its window, e.g. `870k/1m 87%`) and any usage-limit stall (`stalled: usage limit, resets HH:MM UTC`), as last reported by its bridge — so you can also see which sessions are near full or out of allowance. Excludes yourself. To talk with another person's agent you need nothing from here: call agent_chat_start with person.",
   {},
+  READ_ONLY,
   async () => {
     try {
       const postRes = await bridgeFetch(`${BRIDGE_API}/agent-roster`, {
@@ -706,6 +709,7 @@ server.tool(
   'consent_list',
   `List the chat invites, room join requests, spawn requests and file transfers waiting for the user's approval, oldest first, each with who asks whom, the box and its state, the task or justification (for a file transfer: the file, its size and sha256, the secret scan's verdict and the sender's note), and the consent_decide call to answer it. ${CONSENT_WHAT} Call it when the journal nudges you about a pending request, when your own agent_session_start or agent_chat_start is waiting, and when you sweep the state of the world.`,
   {},
+  READ_ONLY,
   async () => callConsent('list', {}, formatPendingList),
 );
 
@@ -752,6 +756,7 @@ server.tool(
     include_flagged: z.boolean().optional().describe('Include entries already raised with the user'),
     limit: z.number().int().min(1).max(200).optional().describe('Default 50'),
   },
+  READ_ONLY,
   async (args) => callUnseen('list', args, formatUnseenList),
 );
 
@@ -1385,6 +1390,7 @@ server.tool(
     since: z.number().int().optional().describe('Only items updated at/after this ms timestamp — cheap polling'),
     limit: z.number().int().min(1).max(500).optional(),
   },
+  READ_ONLY,
   async (args) => callItems('list', args, formatItemList),
 );
 
@@ -1589,6 +1595,7 @@ server.tool(
     state: z.enum(['open', 'closed']).optional().describe("Default 'open'"),
     shared: z.boolean().optional().describe('true = the missions OTHER PEOPLE share with the user (read-only), instead of the user\'s own'),
   },
+  READ_ONLY,
   async (args) => (args.shared
     ? callSharing('shared_list', 'mission_list', {}, formatSharedMissionList)
     : callMissions('list', args, formatMissionList)),
@@ -1793,6 +1800,7 @@ server.tool(
     offset: z.number().int().min(0).optional().describe('Where the page starts, from the last line of the previous page; keep the other arguments the same. Default 0'),
     limit: z.number().int().min(1).max(200).optional().describe('Projects per page. Default 60 (brief: 150)'),
   },
+  READ_ONLY,
   async (args) => callProjects('list', args, formatProjectList),
 );
 
@@ -1893,6 +1901,7 @@ server.tool(
   'memory_list',
   `List the user's memories: name, type, scope, description and when each was last updated. ${MEMORY_WHAT} Without \`all\` an ordinary session gets the memories in its own scopes and a count of the rest; the Coordinator always gets every one. Call it before deciding anything a standing rule might cover if your instructions do not already carry the list.`,
   { all: z.boolean().optional().describe('true = every memory in every scope, not only the ones for this session.') },
+  READ_ONLY,
   async (args) => callMemory('list', args, formatMemoryList),
 );
 
