@@ -110,11 +110,43 @@ describe('journal publisher send backlog', () => {
     const [socket] = BacklogSocket.instances;
     while (pub.streamAppend('c1', 'tu1', 0, 'x'.repeat(MIB))) { /* fill to the cap */ }
     const sent = socket.frames.length;
-    pub.publishActivity('c1', 'thinking');
     expect(pub.publishStatus('c1', { model: 'm' })).toBe(false);
     pub.stream('c1', 'ref', 'text so far');
     pub.respondRpc({ requestId: 'r1', toDeviceId: 2, ok: true, result: {} });
     expect(socket.frames.length).toBe(sent);
+  });
+
+  it('still sends an activity change and the frame that closes a streaming overlay', async () => {
+    publisher();
+    await tick();
+    const [socket] = BacklogSocket.instances;
+    while (pub.streamAppend('c1', 'tu1', 0, 'x'.repeat(MIB))) { /* fill to the cap */ }
+    pub.publishActivity('c1', 'idle');
+    pub.endStream('c1', 'ref', { clear: true });
+    expect(socket.frames.slice(-2)).toEqual([
+      { op: 'activity', convo_id: 'c1', state: 'idle' },
+      { op: 'stream', convo_id: 'c1', message_ref: 'ref', replace_text: '' },
+    ]);
+  });
+
+  it('ends a stuck socket when the frame that crossed the cap was the last one offered', async () => {
+    publisher({ sendStallMs: 30, sendBacklogLimitBytes: 512 * 1024 });
+    await tick();
+    const [stuck] = BacklogSocket.instances;
+    // One durable frame and one live frame, each over the cap by itself, and
+    // nothing offered afterwards.
+    pub.publishText('c1', { body: 'd'.repeat(600 * 1024) }, { idemKey: 'only' });
+    BacklogSocket.drain = 'now';
+    await until(() => BacklogSocket.instances.length === 2 && pub.queueStats().queued === 0);
+    expect(stuck.terminated).toBe(true);
+    expect(BacklogSocket.instances[1].frames.map(f => f.idem_key)).toEqual(['only']);
+
+    const second = BacklogSocket.instances[1];
+    second.drain = 'never';
+    BacklogSocket.drain = 'now';
+    expect(pub.streamAppend('c1', 'tu1', 0, 'x'.repeat(600 * 1024))).toBe(true);
+    await until(() => BacklogSocket.instances.length === 3);
+    expect(second.terminated).toBe(true);
   });
 
   it('keeps durable frames queued rather than dropping them, and sends them when the socket drains', async () => {
