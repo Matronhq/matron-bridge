@@ -16990,12 +16990,15 @@ function sessionHasBackgroundWork(session, table, idleSince = Date.now()) {
 // marker (inflightMarker.noteTurnEnd with hasWork: true, so nothing is lost if
 // the check is slow); this checks without blocking whether anything outlives
 // the turn and drops the marker when nothing does. clearBackground only touches
-// a background marker, so a turn that has already started again is left alone.
+// this turn's background marker, so a later turn, running or already ended, is
+// left alone.
 function dropBackgroundMarkerWhenNoWork(session) {
   const convoId = journalConvoIdFor(session);
+  const marker = inflightMarker.backgroundMarkers().find(m => m.convoId === convoId);
+  if (!marker) return;
   void readProcessTableAsync().then((table) => {
     if (shuttingDown) return;
-    if (!sessionHasBackgroundWork(session, table)) inflightMarker.clearBackground(convoId);
+    if (!sessionHasBackgroundWork(session, table)) inflightMarker.clearBackground(convoId, marker.endedAt);
   });
 }
 
@@ -17032,9 +17035,9 @@ function dropBackgroundMarkerWhenNoWork(session) {
 function startBackgroundMarkerMaintenance() {
   setInterval(async () => {
     if (shuttingDown) return;
-    const ids = inflightMarker.backgroundIds();
+    const background = inflightMarker.backgroundMarkers();
     const turns = inflightMarker.turnMarkers();
-    if (!ids.length && !turns.length) return;
+    if (!background.length && !turns.length) return;
     const live = new Map();
     for (const session of sessions.values()) {
       if (session.alive && !session._autoStopped) live.set(journalConvoIdFor(session), session);
@@ -17049,15 +17052,15 @@ function startBackgroundMarkerMaintenance() {
         || !!(session?._crashRecoveryPendingUntil && session._awaitingInputReady);
       if (!session || (!session.busy && !awaitingRecovery && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
     }
-    if (!ids.length) return;
+    if (!background.length) return;
     const table = await readProcessTableAsync();
     if (shuttingDown) return;
-    for (const convoId of ids) {
+    for (const { convoId, endedAt } of background) {
       const session = live.get(convoId);
-      if (!session) { inflightMarker.clearBackground(convoId); continue; }
+      if (!session) { inflightMarker.clearBackground(convoId, endedAt); continue; }
       if (session.busy) continue;
       if (sessionHasBackgroundWork(session, table, handoffIdleSince(session))) inflightMarker.refreshBackground(convoId);
-      else inflightMarker.clearBackground(convoId);
+      else inflightMarker.clearBackground(convoId, endedAt);
     }
   }, SESSION_IDLE_CHECK_MS).unref();
 }
