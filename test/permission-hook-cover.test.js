@@ -227,6 +227,6 @@ describe('index.js wiring', () => {
     expect(index).toMatch(/if \(rescue === 'enter'\) \{\s*if \(permissionDialogHidden\(session\)\) \{\s*ctx\.sendReply\(PERMISSION_CARD_WAITING_NOTICE\);/);
     // A typed message is refused before it starts or joins a turn.
     const send = index.slice(index.indexOf('function sendToSession('), index.indexOf('const beganTurn = beginOrJoinTurn(session, causes);'));
-    expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, `\$\{PERMISSION_CARD_WAITING_NOTICE\} Send your message again after that\.`\);/);
+    expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, `\$\{PERMISSION_CARD_WAITING_NOTICE\} Send your message again after that\.`, \{ preserveRunningTurn: true \}\);/);
   });
 });

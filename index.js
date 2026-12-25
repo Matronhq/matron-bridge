@@ -7039,8 +7039,9 @@ function reportSessionSendFailure(session, message, { restoreJournalState = fals
     // Some callers (the Codex/iv/stdin dispatch failures in sendToSession) run
     // AFTER session.busy = true, so a marker for this turn already exists. The
     // dispatch failed, so no agent output is coming — clear it or the next boot
-    // offers to carry on a turn that never started. A failed steer still has
-    // the original turn's output coming, so it must keep that marker and state.
+    // offers to carry on a turn that never started. A failed steer, or a message
+    // refused while a permission dialog waits, still has the original turn's
+    // output coming, so it must keep that marker and state.
     inflightMarker.noteTurnEnd(journalConvoIdFor(session));
     if (restoreJournalState) {
       journalSessionState(session, 'waiting');
@@ -7200,7 +7201,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // Typing now would land in that dialog, so refuse before anything changes:
   // the turn the dialog belongs to is still running and stays as it is.
   if (session.iv && permissionDialogHidden(session)) {
-    return reportSessionSendFailure(session, `${PERMISSION_CARD_WAITING_NOTICE} Send your message again after that.`);
+    return reportSessionSendFailure(session, `${PERMISSION_CARD_WAITING_NOTICE} Send your message again after that.`, { preserveRunningTurn: true });
   }
 
   // Resume-hold gate: while a just-resumed iv session isn't input-ready yet,

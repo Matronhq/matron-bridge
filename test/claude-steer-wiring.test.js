@@ -1330,3 +1330,57 @@ describe('item replies into a running Codex turn', () => {
     expect(steerFn).not.toHaveBeenCalled();
   });
 });
+
+describe('a message refused because a permission dialog waits on its card', () => {
+  const NOTICE = 'Answer the permission card first.';
+
+  function refused(overrides = {}) {
+    const turn = { causes: [{ kind: 'user' }] };
+    const h = setup({
+      session: {
+        proc: null, iv: { alive: true, sendText: vi.fn() }, currentTurn: turn, sendCallback: vi.fn(), ...overrides,
+      },
+    });
+    h.context.permissionDialogHidden = vi.fn(() => true);
+    h.context.PERMISSION_CARD_WAITING_NOTICE = NOTICE;
+    h.context.permissionDialogNotice = vi.fn(() => NOTICE);
+    h.context.sendTextToSession = (session, text, opts) => h.context.sendToSession(session, [{ type: 'text', text }], opts);
+    return { ...h, turn };
+  }
+
+  function expectTurnKept({ session, context, turn }) {
+    expect(session.busy).toBe(true);
+    expect(session.currentTurn).toBe(turn);
+    expect(context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+    expect(context.journalSessionState).not.toHaveBeenCalled();
+    expect(context.journalActivity).not.toHaveBeenCalled();
+  }
+
+  it('leaves the running turn busy, with its in-flight marker', () => {
+    const h = refused();
+    expect(h.context.sendToSession(h.session, [{ type: 'text', text: 'hello' }], { causes: [{ kind: 'user' }] })).toBe(false);
+    expect(h.session.iv.sendText).not.toHaveBeenCalled();
+    expect(h.session.sendCallback).toHaveBeenCalledWith(expect.stringContaining(NOTICE));
+    expectTurnKept(h);
+  });
+
+  it('does so for a slash command that goes straight to the screen mid-turn', async () => {
+    const h = refused();
+    h.context.isIvSlashPassthrough = (text) => text === '/usage';
+    await h.context.journalRouteTextToSession(h.session, '/usage');
+    expect(h.session.iv.sendText).not.toHaveBeenCalled();
+    expect(h.session.sendCallback).toHaveBeenCalledWith(expect.stringContaining(NOTICE));
+    expectTurnKept(h);
+    // The turn is still running, so the next plain message waits in the queue.
+    await h.context.journalRouteTextToSession(h.session, 'and then this');
+    expect(h.session.queuedMessages).toHaveLength(1);
+  });
+
+  it('starts no turn on an idle session', () => {
+    const h = refused({ busy: false, currentTurn: null });
+    expect(h.context.sendToSession(h.session, [{ type: 'text', text: 'hello' }])).toBe(false);
+    expect(h.session.busy).toBe(false);
+    expect(h.session.currentTurn).toBe(null);
+    expect(h.context.inflightMarker.noteTurnStart).not.toHaveBeenCalled();
+  });
+});
