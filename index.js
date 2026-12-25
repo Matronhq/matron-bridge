@@ -4759,6 +4759,12 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // such a hidden dialog may be up.
   iv.inputGuard = () => permissionDialogHidden(session);
   iv.permissionDialogs = session.permissionGated === true;
+  // The user was already told these went in.
+  iv.on('enter-withheld', () => session.sendCallback?.(MESSAGE_NOT_SUBMITTED_NOTICE));
+  iv.on('answer-not-taken', () => {
+    iv.redraw();
+    session.sendCallback?.(ANSWER_NOT_TAKEN_NOTICE);
+  });
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
       clearTimeout(session._permHoldTimer);
@@ -10601,7 +10607,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           return;
         }
         try {
-          session.iv.sendKeystroke('enter');
+          if (session.iv.sendKeystroke('enter') !== true) {
+            ctx.sendReply(permissionDialogNotice(session));
+            return;
+          }
           ctx.sendReply('↵ Sent Enter to claude. If you had text queued in the input box, it should submit now.');
         } catch (err) {
           ctx.sendReply(`Could not send Enter: ${err.message}`);
@@ -14331,7 +14340,7 @@ setInterval(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_EVE
 // Whether nothing may be typed into this session's screen right now (the
 // interactive session's inputGuard; lib/permission-hook-cover.js).
 function permissionDialogHidden(session) {
-  return permissionDialogMayBeOnScreen({
+  return session?.iv?.dialogJustDrawn?.() === true || permissionDialogMayBeOnScreen({
     gated: session?.permissionGated,
     held: session?._permHeldPrompt != null,
     pending: session?.roomId ? permissionRegistry.waitingFor(session.roomId) : 0,
@@ -14341,31 +14350,40 @@ function permissionDialogHidden(session) {
   });
 }
 const PERMISSION_CARD_WAITING_NOTICE = 'Claude is waiting on a permission card in this chat. Answer the card first: nothing is typed into its screen until then.';
+const PERMISSION_JUST_ASKED_NOTICE = 'Claude has just asked for a permission, so nothing was typed. Answer that request first: it will show up in this chat in a moment.';
 const PERMISSION_ANSWER_PENDING_NOTICE = 'Claude is still picking up your answer to the permission card, so nothing was typed. Try again in a few seconds.';
 // Why nothing may be typed right now. Once every card is answered, the guard
 // only waits for the hook to collect the answer: "answer the card" would be
 // wrong then.
 function permissionDialogNotice(session, next = '') {
+  // The hook has not reported this dialog yet, so there is no card to answer.
+  if (session.iv?.dialogJustDrawn?.() && permissionRegistry.waitingFor(session.roomId) === 0
+      && !(session._permAnsweredAt >= session.iv.detector.dialogDrawnAt)) {
+    return `${PERMISSION_JUST_ASKED_NOTICE} ${next}`.trim();
+  }
   const answered = session._permHeldPrompt == null && permissionRegistry.pendingFor(session.roomId) === 0;
   return answered ? PERMISSION_ANSWER_PENDING_NOTICE : `${PERMISSION_CARD_WAITING_NOTICE} ${next}`.trim();
 }
 
 // An answer is typed only while the screen still shows the prompt it is for. A
 // digit alone picks an option in Claude's dialogs, so one typed late could
-// approve a permission dialog the hook has not put on a card yet.
+// approve a permission dialog the hook has not put on a card yet, or answer the
+// next question.
 function promptLeftScreen(session) {
   return !!session.iv && !!session.pendingInteractivePrompt
     && session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false;
 }
 const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answer was not typed. Try again in a few seconds.";
+const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
+const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
 const PROMPT_OFF_SCREEN_NOTICE = "Claude's screen has moved on from that question, so your answer was not typed. If Claude still needs it, the question will show up here again.";
 // The prompt is kept while the screen is still changing, and given up once the
 // screen has settled on something else, so later messages are not held up.
 function refusePromptOffScreen(session) {
-  const { detector } = session.iv;
-  if (!detector.settled) return PROMPT_SCREEN_CHANGING_NOTICE;
+  if (!session.iv.detector.settled) return PROMPT_SCREEN_CHANGING_NOTICE;
   session.pendingInteractivePrompt = null;
-  detector.allowRepeat();
+  // Shows the question again if Claude still has it on screen.
+  session.iv.redraw();
   return PROMPT_OFF_SCREEN_NOTICE;
 }
 

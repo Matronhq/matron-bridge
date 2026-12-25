@@ -271,9 +271,13 @@ describe('index.js wiring', () => {
   it('keeps keystrokes out of the screen while a hidden dialog may be up', () => {
     expect(iv).toContain('iv.inputGuard = () => permissionDialogHidden(session);\n  iv.permissionDialogs = session.permissionGated === true;');
     expect(index).toMatch(/lastHookAt: session\?\._permHookSeenAt,\s*answeredAt: session\?\._permAnsweredAt,/);
-    expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.waitingFor\(session\.roomId\) : 0,/);
+    expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return session\?\.iv\?\.dialogJustDrawn\?\.\(\) === true \|\| permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.waitingFor\(session\.roomId\) : 0,/);
     // The rescue Enter and a typed message say why instead of failing quietly.
     expect(index).toMatch(/if \(rescue === 'enter'\) \{\s*if \(permissionDialogHidden\(session\)\) \{\s*ctx\.sendReply\(permissionDialogNotice\(session\)\);/);
+    expect(index).toMatch(/if \(session\.iv\.sendKeystroke\('enter'\) !== true\) \{\s*ctx\.sendReply\(permissionDialogNotice\(session\)\);\s*return;/);
+    // An Enter held back later is reported too.
+    expect(iv).toContain("iv.on('enter-withheld', () => session.sendCallback?.(MESSAGE_NOT_SUBMITTED_NOTICE));");
+    expect(iv).toMatch(/iv\.on\('answer-not-taken', \(\) => \{\s*iv\.redraw\(\);\s*session\.sendCallback\?\.\(ANSWER_NOT_TAKEN_NOTICE\);/);
     // A typed message is refused before it starts or joins a turn.
     const send = index.slice(index.indexOf('function sendToSession('), index.indexOf('const beganTurn = beginOrJoinTurn(session, causes);'));
     expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, permissionDialogNotice\(session, 'Send your message again after that\.'\)\);/);
