@@ -299,6 +299,21 @@ describe('background work markers', () => {
     expect(state.data.alice).toBeUndefined();
   });
 
+  it('a turn that started and ended within the same millisecond does not reuse an earlier end time', () => {
+    const { marker, state } = harness();
+    const end = () => { marker.noteTurnEnd('alice', { hasWork: true }); return marker.backgroundMarkers()[0].endedAt; };
+    marker.noteTurnStart('alice', 'room-a');
+    const first = end();
+    marker.noteTurnStart('alice', 'room-a');
+    const second = end();
+    marker.clearBackground('alice', first);
+    expect(state.data.alice?.kind).toBe('background');
+    // Nor when the marker was dropped in between.
+    marker.clearBackground('alice', second);
+    marker.noteTurnStart('alice', 'room-a');
+    expect(new Set([first, second, end()]).size).toBe(3);
+  });
+
   it('returns a seven-hour background job from its recent touch and defaults legacy records to turns', () => {
     const { marker } = harness({ clock: 7 * 3600 * 1000,
       initial: { alice: background(7 * 3600 * 1000 - 1), bob: { ...background(7 * 3600 * 1000 - 1), kind: undefined } } });
