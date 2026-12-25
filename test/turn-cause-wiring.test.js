@@ -15,9 +15,9 @@ const fnBody = (sig) => {
 describe('turn causes reach sendToSession from every turn source', () => {
   it('a user\'s message names itself by convo and seq, on the direct send and on the queue entry', () => {
     expect(fnBody('function journalOnText(')).toContain('const causes = seq != null && convoId ? [userMessageCause(convoId, seq)] : null;');
-    expect(fnBody('function journalOnText(')).toContain('journalRouteTextToSession(session, body, { causes })');
+    expect(fnBody('function journalOnText(')).toContain('journalRouteTextToSession(session, body, { causes, seq, convoId })');
     const route = fnBody('async function journalRouteTextToSession(');
-    expect(route).toContain('{ keepRestartBudget = false, causes = null, bridgeOrigin = false } = {}');
+    expect(route).toContain('{ keepRestartBudget = false, causes = null, bridgeOrigin = false, seq, convoId } = {}');
     expect(route).toContain('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text: trimmed }]), causes);');
     expect(route.match(/sendTextToSession\(session, trimmed, \{ skipJournalMirror: true, causes \}\)/g)).toHaveLength(2);
   });
