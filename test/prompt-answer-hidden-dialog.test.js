@@ -533,7 +533,116 @@ describe('answers that need more than one digit, or no Enter', () => {
       if (drawn) h.draw(drawn, 20);
       vi.advanceTimersByTime(5000);
       expect(h.writes).toEqual(drawn ? [DOWN] : [DOWN, '\r', expect.stringContaining('use both'), '\r']);
-      expect([onDelivered.mock.calls.length, onError.mock.calls.length]).toEqual(drawn ? [0, 1] : [1, 0]);
+      // 'answer-not-taken' has told the user already when no Enter was sent.
+      expect([onDelivered.mock.calls.length, onError.mock.calls.length]).toEqual(drawn ? [0, 0] : [1, 0]);
+    }
+  });
+
+  const FREE_TEXT = {
+    numbered: ['Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n', '2'],
+    'arrow-menu': ['Which one?\r\n❯ First\r\n  Type something else\r\n', '1'],
+    lettered: ['Which one?\r\n❯ a) First\r\n  b) Type something else\r\n', 'b'],
+  };
+  // A free-text answer on its way to a menu Claude shows, and what came of it.
+  function freeText(kind, { reacts = true } = {}) {
+    const [raw, key] = FREE_TEXT[kind];
+    const h = makeTerminal(raw);
+    expect(h.iv.detector.shown.kind).toBe(kind);
+    h.claude.reacts = reacts;
+    const [notTaken, onDelivered, onError] = [vi.fn(), vi.fn(), vi.fn()];
+    h.iv.on('answer-not-taken', notTaken);
+    const session = { iv: h.iv };
+    sendDelayedPromptAnswer(session, { response: { kind, key }, text: 'use both', onDelivered, onError });
+    return { ...h, session, calls: () => [notTaken, onDelivered, onError].map((f) => f.mock.calls.length) };
+  }
+
+  it.each(['numbered', 'arrow-menu'])('tells the user once when a %s menu never reaches the free-text option', (kind) => {
+    const h = freeText(kind, { reacts: false });
+    vi.advanceTimersByTime(15000);
+    expect(h.writes).toHaveLength(1);
+    expect(h.calls()).toEqual([1, 0, 0]);
+    // Left set, it would refuse to switch agents (lib/agent-handoff.js).
+    expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+  });
+
+  it('types free text when a lettered option is highlighted, and only then', () => {
+    for (const row of ['b) Type something else', 'a) First']) {
+      const h = freeText('lettered', { reacts: false });
+      h.draw(`\r\x1b[2C❯\x1b[4G${row}`, 5000);
+      const reached = row.startsWith('b');
+      expect(h.writes).toEqual(reached ? ['b', '\r', expect.stringContaining('use both'), '\r'] : ['b']);
+      expect(h.calls()).toEqual(reached ? [0, 1, 0] : [1, 0, 0]);
+    }
+  });
+
+  it('types free text into the field that Enter opened, but not into another question', () => {
+    for (const next of ['\x1b[2J\x1b[H❯ ', '\x1b[2J\x1b[HWhich runner?\r\n❯ Vitest\r\n  Jest\r\n']) {
+      const h = freeText('arrow-menu');
+      while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
+      h.draw(next, 5000);
+      const opened = next.endsWith('❯ ');
+      expect(h.writes).toEqual(opened ? [DOWN, '\r', expect.stringContaining('use both'), '\r'] : [DOWN, '\r']);
+      expect(h.calls()).toEqual(opened ? [0, 1, 0] : [0, 0, 1]);
+    }
+  });
+
+  it('gives Claude a moment after that Enter, and waits while it still draws', () => {
+    const h = freeText('arrow-menu');
+    while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
+    vi.advanceTimersByTime(290);
+    expect(h.writes).toEqual([DOWN, '\r']);
+    for (let i = 0; i < 10; i++) h.draw('\r✻ Opening…', 100);
+    expect(h.writes).toEqual([DOWN, '\r']);
+    vi.advanceTimersByTime(1500);
+    expect(h.writes).toEqual([DOWN, '\r', expect.stringContaining('use both'), '\r']);
+  });
+
+  it('counts that wait from the Enter, however late the screen let it go', () => {
+    const h = freeText('arrow-menu');
+    for (let i = 0; i < 16; i++) h.draw('\x1b[?25l', 100);
+    expect(h.writes).toEqual([DOWN]);
+    vi.advanceTimersByTime(5000);
+    expect(h.writes).toEqual([DOWN, '\r', expect.stringContaining('use both'), '\r']);
+    expect(h.calls()).toEqual([0, 1, 0]);
+  });
+
+  it.each([
+    ['yes-no', 'yes-no', 'y', 'y'], ['arrow menu', 'arrow-menu', '1', DOWN],
+  ])('sends no Enter after Esc has cancelled the answer to a %s prompt', (menu, kind, key, typed) => {
+    const { iv, writes, draw } = makeTerminal(rawOf(menu));
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    iv.respondToPrompt({ kind, key });
+    vi.advanceTimersByTime(100);
+    expect(iv.sendKeystroke('esc')).toBe(true);
+    // What Claude shows next is read at once, not when the answer gives up.
+    draw('\x1b[2J\x1b[HWhich runner?\r\n❯ 1. Vitest\r\n  2. Jest\r\n', 400);
+    expect(iv.detector.shown.question).toBe('Which runner?');
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual([typed, '\x1b']);
+    expect(notTaken).not.toHaveBeenCalled();
+  });
+
+  it('nor when Claude draws nothing for the Esc', () => {
+    const { iv, writes } = makeTerminal(rawOf('yes-no'));
+    iv.respondToPrompt({ kind: 'yes-no', key: 'y' });
+    vi.advanceTimersByTime(100);
+    iv.sendKeystroke('esc');
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual(['y', '\x1b']);
+  });
+
+  it('types no free text after Esc, and says so once', () => {
+    for (const kind of ['numbered', 'arrow-menu']) {
+      const h = freeText(kind);
+      vi.advanceTimersByTime(100);
+      h.iv.sendKeystroke('esc');
+      vi.advanceTimersByTime(300);
+      expect(h.calls()).toEqual([0, 0, 1]);
+      vi.advanceTimersByTime(5000);
+      expect(h.writes).toEqual([kind === 'numbered' ? '2' : DOWN, '\x1b']);
+      expect(h.calls()).toEqual([0, 0, 1]);
+      expect(h.session._pendingPromptAnswerDelivery).toBeNull();
     }
   });
 });
