@@ -10966,6 +10966,7 @@ function journalOnText(session, body, { seq, convoId }) {
 const hasLocalWhisper = () => localWhisperAvailable({ modelPath: WHISPER_MODEL_PATH });
 const journalMediaRouter = createJournalMediaRouter({
   beginInput: beginInflightInput,
+  onIdle: flushAfterMediaIdle,
   fetchMedia: (blobRef) => journalPublisher.fetchMedia(blobRef),
   transcribe: async (buffer, mime) => transcribeAudio(buffer, mime, { modelPath: WHISPER_MODEL_PATH, language: WHISPER_LANGUAGE, prompt: await whisperPrompt() }),
   // The journal is the transcriber: it has the words already (transcribed at
@@ -11388,7 +11389,7 @@ async function deliverCoordinatorTurn(session, text) {
     // else would flush it, so flush now. That respawns first when a respawn
     // is due, and otherwise types the turn into the session as it is (a
     // refused respawn, or a parked command that left the role pending). An
-    // attachment in flight waits for journalOnMedia's flush instead, and a
+    // attachment in flight waits for flushAfterMediaIdle instead, and a
     // turn still running with busy cleared waits for its own end, whose
     // queue flush respawns first.
     if (!sessionOccupiedForRoomDelivery(session) && !session.currentTurn && !mediaGateActive(session)) queueEditHoldReleased(session);
@@ -11478,14 +11479,18 @@ function journalOnMedia(session, media, ctx) {
   // auto-continue a self-restart queues never enters here.
   session._agentRestartCount = 0;
   rearmPreReapHandoff(session);
-  const routed = journalMediaRouter(session, media, ctx);
-  // An attachment in flight holds back a Coordinator respawn, and the
-  // Coordinator's turn waits in the queue meanwhile. If the attachment ends
-  // without starting a turn, nothing else would flush that queue.
-  Promise.resolve(routed).catch(() => {}).then(() => {
-    const current = sessions.get(session.roomId);
-    // Only the last attachment to end: while another is in flight no respawn
-    // is due, and a flush would type the turn into the old session.
+  journalMediaRouter(session, media, ctx);
+}
+
+// The media router's onIdle: nothing is in flight for this conversation any
+// more. An attachment in flight holds back a Coordinator respawn, and the
+// Coordinator's turn waits in the queue meanwhile. If the attachments ended
+// without starting a turn, nothing else would flush that queue. On the next
+// tick, so whatever the delivery started is visible; the session may have
+// been replaced since the attachment arrived.
+function flushAfterMediaIdle(session) {
+  setImmediate(() => {
+    const current = sessions.get(session?.roomId);
     if (current?._coordinatorPending && !mediaGateActive(current)) queueEditHoldReleased(current);
   });
 }

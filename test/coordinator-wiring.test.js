@@ -226,8 +226,9 @@ describe('live coordinator events — occupied but not busy (fix round 2)', () =
     const fn = body('async function deliverCoordinatorTurn(', '\nfunction ');
     expect(fn).toContain('if (sessionOccupiedForRoomDelivery(session) || session._coordinatorPending) {');
     expect(fn).toContain('if (!sessionOccupiedForRoomDelivery(session) && !session.currentTurn && !mediaGateActive(session)) queueEditHoldReleased(session);');
-    const media = body('function journalOnMedia(session, media, ctx) {', '\nfunction ');
-    expect(media).toContain('if (current?._coordinatorPending && !mediaGateActive(current)) queueEditHoldReleased(current);');
+    const idle = body('function flushAfterMediaIdle(session) {', '\nfunction ');
+    expect(idle).toContain('if (current?._coordinatorPending && !mediaGateActive(current)) queueEditHoldReleased(current);');
+    expect(body('const journalMediaRouter = createJournalMediaRouter({', '\n});')).toContain('onIdle: flushAfterMediaIdle,');
   });
 
   it("a /model typed over the Coordinator's parked restart does not claim to replace a /restart the user never asked for", () => {

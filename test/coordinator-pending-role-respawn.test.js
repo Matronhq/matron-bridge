@@ -7,9 +7,10 @@
 // The real functions are lifted out of index.js and run in a vm context.
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decideCoordinatorEvent, planCoordinatorTransition } from '../lib/coordinator.js';
 import { compactBatchSize } from '../lib/compact-priority.js';
+import { createJournalMediaRouter } from '../lib/journal-media.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function between(from, to) {
@@ -25,7 +26,7 @@ const code = [
   fn('async function journalOnCoordinator('), fn('async function deliverCoordinatorTurn('),
   fn('function flushPendingSessionQueue('), fn('function sessionOccupiedForRoomDelivery('),
   fn('function flushQueue('), fn('function restoreQueuedBatch('), fn('function queueEditHoldReleased('),
-  fn('function journalOnMedia('),
+  optional('function flushAfterMediaIdle('),
   between('const MENU_CLOSE_LOOK_MS', '\n// What arrived while'), fn('function flushWhenMenuCloses('),
   optional('function applyPendingCoordinatorRole('), optional('function coordinatorSwitchLine('),
   optional('function coordinatorRoleRespawnDue('),
@@ -40,7 +41,6 @@ let log;
 let first;
 let mediaInFlight;
 let refuseRespawn;
-let routeMedia;
 let timers;
 let screenIdle;
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
@@ -57,7 +57,6 @@ function setup(sessionExtra) {
   log = [];
   mediaInFlight = false;
   refuseRespawn = false;
-  routeMedia = async () => { mediaInFlight = false; };
   timers = [];
   screenIdle = false;
   first = makeSession(sessionExtra);
@@ -79,14 +78,12 @@ function setup(sessionExtra) {
     getPersistedSession: () => ({ model: 'opus[1m]', modelExplicit: true }),
     persistSession: () => {},
     applyModelSwitch: () => {},
-    mediaGateActive: () => mediaInFlight,
-    setImmediate,
+    mediaGateActive: () => (typeof mediaInFlight === 'function' ? mediaInFlight() : mediaInFlight),
+    setImmediate: (run) => setImmediate(run),
     setTimeout: (run) => { timers.push(run); },
     isIdleReadyScreen: () => screenIdle,
     Promise,
     maybeFlushRoomDelivery: () => {},
-    rearmPreReapHandoff: () => {},
-    journalMediaRouter: () => routeMedia(),
     journalConvoIdFor: (session) => session.claudeSessionId,
     journalPublishNotice: () => {},
     finalizeSentQueue: () => {},
@@ -312,19 +309,6 @@ describe('a role that arrives while only an attachment is in flight', () => {
     expect(first.queuedMessages).toHaveLength(1);
   });
 
-  it('respawns once the attachment has been dealt with, then types the turn into the new session', async () => {
-    setup();
-    mediaInFlight = true;
-    await assign();
-    // Another attachment arrives and ends without starting a turn.
-    ctx.journalOnMedia(first, {}, {});
-    await nextTick();
-    expect(log.filter(([what]) => what === 'respawn' || what === 'typed')).toEqual([
-      ['respawn', 'coordinator'],
-      ['typed', 'new', TURN],
-    ]);
-  });
-
   it('respawns at the end of the turn the attachment starts', async () => {
     setup();
     mediaInFlight = true;
@@ -425,30 +409,79 @@ describe('a later bridge turn for a session whose role is still pending', () => 
   });
 });
 
-describe('two attachments in flight when the role arrives', () => {
-  it('the first to end flushes nothing; the last one respawns and the turn goes to the new session', async () => {
-    setup();
-    let inFlight = 2;
-    const ends = [];
-    mediaInFlight = true;
-    routeMedia = () => new Promise((resolve) => {
-      ends.push(() => { inFlight -= 1; mediaInFlight = inFlight > 0; resolve(); });
+// The real media router, wired the way index.js wires it: the gate is its
+// in-flight count, and its onIdle is the flush.
+describe('attachments that end without starting a turn', () => {
+  const frame = (name, batch = undefined) => ({ type: 'image', blobRef: `blob-${name}`, contentType: 'image/png', name, batch });
+  // Every blob is unfetchable, so no delivery ever starts a turn.
+  function router(overrides = {}) {
+    const fetches = [];
+    const route = createJournalMediaRouter({
+      isCanonicalSession: () => true,
+      fetchMedia: () => new Promise((resolve) => { fetches.push(() => resolve(null)); }),
+      buildSavedBlocks: () => [],
+      injectText: () => true,
+      injectBlocks: () => true,
+      queueMedia: async () => {},
+      publishNotice: () => {},
+      log: { warn() {}, error() {} },
+      onIdle: (session) => ctx.flushAfterMediaIdle?.(session),
+      ...overrides,
     });
-    ctx.journalOnMedia(first, {}, {});
-    ctx.journalOnMedia(first, {}, {});
+    mediaInFlight = () => route.hasInflightMedia(first);
+    return { route, fetches };
+  }
+  const outcome = () => log.filter(([what]) => what === 'respawn' || what === 'typed');
+  const RESPAWNED = [['respawn', 'coordinator'], ['typed', 'new', TURN]];
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('one attachment: the respawn follows its end, and the turn goes to the new session', async () => {
+    setup();
+    const { route, fetches } = router();
+    const routed = route(first, frame('a.png'), {});
     await assign();
     expect(first.queuedMessages).toHaveLength(1);
-    ends[0]();
+    expect(outcome()).toEqual([]);
+    fetches[0]();
+    await routed;
     await nextTick();
-    expect(typed()).toEqual([]);
-    expect(respawns()).toEqual([]);
+    expect(outcome()).toEqual(RESPAWNED);
+  });
+
+  it('two attachments: the first to end flushes nothing, the last one respawns', async () => {
+    setup();
+    const { route, fetches } = router();
+    const one = route(first, frame('a.png'), {});
+    const two = route(first, frame('b.png'), {});
+    await assign();
+    await nextTick();
+    fetches[0]();
+    await one;
+    await nextTick();
+    expect(outcome()).toEqual([]);
     expect(first.queuedMessages).toHaveLength(1);
-    ends[1]();
+    fetches[1]();
+    await two;
     await nextTick();
-    expect(log.filter(([what]) => what === 'respawn' || what === 'typed')).toEqual([
-      ['respawn', 'coordinator'],
-      ['typed', 'new', TURN],
-    ]);
+    expect(outcome()).toEqual(RESPAWNED);
+  });
+
+  it('an incomplete batch: nothing at its last frame, the respawn when its quiet timer lets go', async () => {
+    vi.useFakeTimers();
+    setup();
+    const { route, fetches } = router({ batchQuietMs: 5_000 });
+    const routed = route(first, frame('a.png', { id: 'B1', index: 1, total: 3 }), {});
+    await assign();
+    await vi.advanceTimersByTimeAsync(0);
+    fetches[0]();
+    await routed;
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The frame has settled, but the batch still holds the gate.
+    expect(outcome()).toEqual([]);
+    expect(first.queuedMessages).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(outcome()).toEqual(RESPAWNED);
   });
 });
 
