@@ -11404,9 +11404,9 @@ function journalOnMedia(session, media, ctx) {
 // released with its original text (lib/queue-edit-hold.js).
 const QUEUE_EDIT_HOLD_MS = Number(process.env.MATRON_QUEUE_EDIT_HOLD_MS) || DEFAULT_EDIT_HOLD_MS;
 
-// An edit hold ended (saved, cancelled or expired). If the agent went idle
-// while the message was held, nothing else will flush the queue, so deliver
-// it now — exactly what the turn end would have done.
+// An edit hold ended (saved, cancelled or expired), or a menu that ends no
+// turn closed (flushWhenMenuCloses). If the agent is idle, nothing else will
+// flush the queue, so deliver it now — exactly what the turn end would have done.
 function queueEditHoldReleased(session) {
   // The same "genuinely free" test room delivery uses: an open TUI menu or a
   // resume hold clears busy but must not have queued text typed into it.
@@ -12863,7 +12863,10 @@ function flushWhenMenuCloses(session) {
       return;
     }
     iv.off('pty-data', onData);
-    if (current && closed) maybeFlushRoomDelivery(session);
+    if (!current || !closed) return;
+    // The queue goes first, as at a turn's end: a Coordinator turn waits there.
+    if (session.queuedMessages?.length) queueEditHoldReleased(session);
+    else maybeFlushRoomDelivery(session);
   };
   setTimeout(look, MENU_CLOSE_LOOK_MS);
 }
