@@ -202,7 +202,7 @@ import { parseTimerCommand, formatDuration as formatTimerDuration, createTimerSt
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
-import { promptCardQuestion, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
+import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
 import { sendDelayedPromptAnswer, writePromptAnswer } from './lib/prompt-answer-delivery.js';
 import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watcher.js';
@@ -4767,6 +4767,13 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // (lib/permission-hook-cover.js). Nothing is typed into the screen while
   // such a hidden dialog may be up.
   iv.inputGuard = () => permissionDialogHidden(session);
+  iv.permissionDialogs = session.permissionGated === true;
+  // The user was already told these went in.
+  iv.on('enter-withheld', () => session.sendCallback?.(MESSAGE_NOT_SUBMITTED_NOTICE));
+  iv.on('answer-not-taken', () => {
+    iv.redraw();
+    session.sendCallback?.(ANSWER_NOT_TAKEN_NOTICE);
+  });
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
       clearTimeout(session._permHoldTimer);
@@ -5170,6 +5177,7 @@ async function handleInteractivePrompt(session, prompt) {
     prompt.kind === 'yes-no' ? ' or "y" / "n"' : '',
     ftLabel ? `, or send any other text to ${JSON.stringify(ftLabel)}` : '',
     '.',
+    takesSeveralAnswers(prompt) ? ` ${SEVERAL_ANSWERS_NOTE}` : '',
   ].join('');
   const plain = [
     'Claude is asking:',
@@ -5193,6 +5201,18 @@ function maybeResolveInteractivePrompt(session, userText) {
     if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
     session.sendCallback?.(INCOMPLETE_PROMPT_NOTICE);
     return 'refused';
+  }
+  // A hidden permission dialog owns the screen: keep this prompt for later and
+  // consume the reply, so it is neither typed nor sent on as a message.
+  if (permissionDialogHidden(session)) {
+    if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
+    session.sendCallback?.(permissionDialogNotice(session, 'Send your answer again after that.'));
+    return 'blocked';
+  }
+  if (promptLeftScreen(session)) {
+    if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
+    session.sendCallback?.(refusePromptOffScreen(session));
+    return 'blocked';
   }
   const trimmed = (userText || '').trim().toLowerCase();
   const mirrorAnswer = (text) => recordUserAnswer(session, text);
@@ -7201,7 +7221,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // Typing now would land in that dialog, so refuse before anything changes:
   // the turn the dialog belongs to is still running and stays as it is.
   if (session.iv && permissionDialogHidden(session)) {
-    return reportSessionSendFailure(session, `${PERMISSION_CARD_WAITING_NOTICE} Send your message again after that.`, { preserveRunningTurn: true });
+    return reportSessionSendFailure(session, permissionDialogNotice(session, 'Send your message again after that.'), { preserveRunningTurn: true });
   }
 
   // Resume-hold gate: while a just-resumed iv session isn't input-ready yet,
@@ -10537,7 +10557,8 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       session.pendingUnclassifiedPrompt = false;
       joinHeldTurn(session, causes);
     }
-    return;
+    // /wake reads false as "not delivered".
+    return interactiveAnswer === 'blocked' ? false : undefined;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
@@ -10589,7 +10610,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       const ctx = journalSessionCommandCtx(session);
       if (rescue === 'enter') {
         if (permissionDialogHidden(session)) {
-          ctx.sendReply(PERMISSION_CARD_WAITING_NOTICE);
+          ctx.sendReply(permissionDialogNotice(session));
           return;
         }
         if (session.pendingInteractivePrompt?.questionComplete === false || session.pendingUnclassifiedPrompt) {
@@ -10597,7 +10618,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           return;
         }
         try {
-          session.iv.sendKeystroke('enter');
+          if (session.iv.sendKeystroke('enter') !== true) {
+            ctx.sendReply(permissionDialogNotice(session));
+            return;
+          }
           ctx.sendReply('↵ Sent Enter to claude. If you had text queued in the input box, it should submit now.');
         } catch (err) {
           ctx.sendReply(`Could not send Enter: ${err.message}`);
@@ -11493,6 +11517,15 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
   // user's reply row is what the answer's turn carries on with
   // (lib/turn-cause.js), cited like a typed message.
   const causes = seq != null && replyConvoId ? [userMessageCause(replyConvoId, seq)] : null;
+  // Same refusal as a typed reply (maybeResolveInteractivePrompt).
+  if (session.iv && session.pendingInteractivePrompt && permissionDialogHidden(session)) {
+    journalPublishNotice(journalConvoIdFor(session), permissionDialogNotice(session, 'Send your answer again after that.'));
+    return;
+  }
+  if (promptLeftScreen(session)) {
+    journalPublishNotice(journalConvoIdFor(session), refusePromptOffScreen(session));
+    return;
+  }
   let label;
   try {
     label = journalRoutePromptReply(session, answer, { causes });
@@ -14318,15 +14351,53 @@ setInterval(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_EVE
 // Whether nothing may be typed into this session's screen right now (the
 // interactive session's inputGuard; lib/permission-hook-cover.js).
 function permissionDialogHidden(session) {
-  return permissionDialogMayBeOnScreen({
+  return session?.iv?.dialogJustDrawn?.() === true || permissionDialogMayBeOnScreen({
     gated: session?.permissionGated,
     held: session?._permHeldPrompt != null,
-    pending: session?.roomId ? permissionRegistry.pendingFor(session.roomId) : 0,
+    pending: session?.roomId ? permissionRegistry.waitingFor(session.roomId) : 0,
     lastHookAt: session?._permHookSeenAt,
+    answeredAt: session?._permAnsweredAt,
     now: Date.now(),
   });
 }
 const PERMISSION_CARD_WAITING_NOTICE = 'Claude is waiting on a permission card in this chat. Answer the card first: nothing is typed into its screen until then.';
+const PERMISSION_JUST_ASKED_NOTICE = 'Claude has just asked for a permission, so nothing was typed. Answer that request first: it will show up in this chat in a moment.';
+const PERMISSION_ANSWER_PENDING_NOTICE = 'Claude is still picking up your answer to the permission card, so nothing was typed. Try again in a few seconds.';
+// Why nothing may be typed right now. Once every card is answered, the guard
+// only waits for the hook to collect the answer: "answer the card" would be
+// wrong then.
+function permissionDialogNotice(session, next = '') {
+  // The hook has not reported this dialog yet, so there is no card to answer.
+  if (session.iv?.dialogJustDrawn?.() && permissionRegistry.waitingFor(session.roomId) === 0
+      && !(session._permAnsweredAt >= session.iv.detector.dialogDrawnAt)) {
+    return `${PERMISSION_JUST_ASKED_NOTICE} ${next}`.trim();
+  }
+  const answered = session._permHeldPrompt == null && permissionRegistry.pendingFor(session.roomId) === 0;
+  return answered ? PERMISSION_ANSWER_PENDING_NOTICE : `${PERMISSION_CARD_WAITING_NOTICE} ${next}`.trim();
+}
+
+// An answer is typed only while the screen still shows the prompt it is for. A
+// digit alone picks an option in Claude's dialogs, so one typed late could
+// approve a permission dialog the hook has not put on a card yet, or answer the
+// next question.
+function promptLeftScreen(session) {
+  return !!session.iv && !!session.pendingInteractivePrompt
+    && session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false;
+}
+const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answer was not typed. Try again in a few seconds.";
+const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
+const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
+const PROMPT_OFF_SCREEN_NOTICE = "Claude's screen has moved on from that question, so your answer was not typed. If Claude still needs it, the question will show up here again.";
+// The prompt is kept while the screen is still changing, and given up once the
+// screen has settled on something else, so later messages are not held up.
+function refusePromptOffScreen(session) {
+  session.iv.logRefusedAnswer('answer refused');
+  if (!session.iv.detector.settled) return PROMPT_SCREEN_CHANGING_NOTICE;
+  session.pendingInteractivePrompt = null;
+  // Shows the question again if Claude still has it on screen.
+  session.iv.redraw();
+  return PROMPT_OFF_SCREEN_NOTICE;
+}
 
 // An interactive session's PermissionRequest hook has just called the bridge
 // (its POST, or a poll while its card is open): Claude's own copy of the
@@ -14337,10 +14408,11 @@ const PERMISSION_CARD_WAITING_NOTICE = 'Claude is waiting on a permission card i
 // gone quiet. Only a hidden copy is forgotten: a prompt the chat was shown
 // since keeps its state. Print sessions' MCP tool uses the same routes and
 // is ignored.
-function notePermissionHook(roomId, { answered = false } = {}) {
+function notePermissionHook(roomId, { answered = false, polled = false } = {}) {
   const s = roomId ? sessions.get(roomId) : null;
   if (!s?.iv) return;
   s._permHookSeenAt = Date.now();
+  if (answered && polled) s._permAnsweredAt = s._permHookSeenAt;
   clearTimeout(s._permForgetTimer);
   s._permForgetTimer = setTimeout(() => {
     s._permForgetTimer = null;
@@ -15017,7 +15089,7 @@ const apiServer = createServer(async (req, res) => {
     const permId = url.pathname.split('/')[2];
     const pollRoom = permissionRegistry.roomOf(permId);
     const entry = permissionRegistry.read(permId);
-    notePermissionHook(pollRoom, { answered: entry?.answered === true });
+    notePermissionHook(pollRoom, { answered: entry?.answered === true, polled: true });
     if (!entry) {
       res.writeHead(404);
       res.end(JSON.stringify({ error: 'Permission request not found' }));

@@ -1342,7 +1342,6 @@ describe('a message refused because a permission dialog waits on its card', () =
       },
     });
     h.context.permissionDialogHidden = vi.fn(() => true);
-    h.context.PERMISSION_CARD_WAITING_NOTICE = NOTICE;
     h.context.permissionDialogNotice = vi.fn(() => NOTICE);
     h.context.sendTextToSession = (session, text, opts) => h.context.sendToSession(session, [{ type: 'text', text }], opts);
     return { ...h, turn };
