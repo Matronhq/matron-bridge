@@ -460,6 +460,25 @@ describe('a note held back for a background-work card', () => {
     expect(held.peek('c1')).toBe(null);
   });
 
+  it('Carry on with a question drawn only in part on screen keeps the note', async () => {
+    // The router's own mapping of the resolver's answer, lifted from
+    // index.js so the test runs the line that decides it.
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const line = index.match(/if \(interactiveAnswer === [^\n]*\) return false;/)[0];
+    const route = new Function('interactiveAnswer', `${line} return undefined;`);
+    expect(route(true)).toBe(undefined);
+    expect(route('blocked')).toBe(false);
+    const { store } = tmpStore();
+    store.put('c1', 'finish the deploy check');
+    const { held } = boot(store, background);
+    held.carded('c1');
+    expect(await tap(held, 'c1', async () => route('refused'))).toBe(false);
+    expect(held.peek('c1').text).toBe('finish the deploy check');
+    // The question finished drawing and was answered; the next Carry on is taken.
+    expect(await tap(held, 'c1', async () => route(false))).toBe(true);
+    expect(held.peek('c1')).toBe(null);
+  });
+
   it('a chat with no held note has nothing to take', () => {
     const held = createHeldNotes({});
     held.carded('nope');
@@ -506,6 +525,11 @@ describe('resume note delivery wiring', () => {
     expect(codex).toMatch(/if \(!answer\) \{\s*journalPublishNotice\([^\n]*Choose one of Codex[^\n]*\n(\s*\/\/[^\n]*\n)*\s*return false;\s*\}\s*return;\s*\}/);
     const incomplete = fn.slice(fn.indexOf('INCOMPLETE_PROMPT_NOTICE);'), fn.indexOf('INCOMPLETE_PROMPT_NOTICE);') + 200);
     expect(incomplete).toMatch(/INCOMPLETE_PROMPT_NOTICE\);\n(\s*\/\/[^\n]*\n)*\s*return false;\n\s*\}/);
+    // A question drawn only in part: the resolver posts the notice itself and
+    // answers 'refused', which the router must not pass on as delivered.
+    const resolver = index.slice(index.indexOf('function maybeResolveInteractivePrompt('), index.indexOf('function maybeResolveInteractivePrompt(') + 500);
+    expect(resolver).toMatch(/if \(p\.questionComplete === false\) \{[\s\S]*?INCOMPLETE_PROMPT_NOTICE\);\s*return 'refused';/);
+    expect(fn.slice(0, fn.indexOf('if (session.waitingForAnswer)'))).toMatch(/if \(interactiveAnswer === 'blocked' \|\| interactiveAnswer === 'refused'\) return false;/);
     // Both callers that keep a note until it is taken read false as "not sent".
     const carry = index.slice(index.indexOf('async function carryOnConvo('), index.indexOf('async function carryOnFromButton'));
     expect(carry).toMatch(/return result !== false;/);

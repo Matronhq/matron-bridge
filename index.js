@@ -10605,7 +10605,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       joinHeldTurn(session, causes);
     }
     // /wake reads false as "not delivered", and waits to know (untilDelivered).
-    if (interactiveAnswer === 'blocked') return false;
+    // 'refused' (a question drawn only in part got the notice, not the
+    // text) is not delivered either: a restart note or a held note's Carry
+    // on sent then must be kept.
+    if (interactiveAnswer === 'blocked' || interactiveAnswer === 'refused') return false;
     return untilDelivered ? session._pendingPromptAnswerDelivery?.outcome : undefined;
   }
 
