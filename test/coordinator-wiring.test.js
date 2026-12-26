@@ -225,9 +225,9 @@ describe('live coordinator events — occupied but not busy (fix round 2)', () =
   it('the Coordinator turn is queued whenever a role is pending, and an attachment that ends flushes it', () => {
     const fn = body('async function deliverCoordinatorTurn(', '\nfunction ');
     expect(fn).toContain('if (sessionOccupiedForRoomDelivery(session) || session._coordinatorPending) {');
-    expect(fn).toContain('if (!sessionOccupiedForRoomDelivery(session) && !mediaGateActive(session)) queueEditHoldReleased(session);');
+    expect(fn).toContain('if (!sessionOccupiedForRoomDelivery(session) && !session.currentTurn && !mediaGateActive(session)) queueEditHoldReleased(session);');
     const media = body('function journalOnMedia(session, media, ctx) {', '\nfunction ');
-    expect(media).toContain('if (current?._coordinatorPending) queueEditHoldReleased(current);');
+    expect(media).toContain('if (current?._coordinatorPending && !mediaGateActive(current)) queueEditHoldReleased(current);');
   });
 
   it("a /model typed over the Coordinator's parked restart does not claim to replace a /restart the user never asked for", () => {

@@ -40,6 +40,7 @@ let log;
 let first;
 let mediaInFlight;
 let refuseRespawn;
+let routeMedia;
 let timers;
 let screenIdle;
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
@@ -56,6 +57,7 @@ function setup(sessionExtra) {
   log = [];
   mediaInFlight = false;
   refuseRespawn = false;
+  routeMedia = async () => { mediaInFlight = false; };
   timers = [];
   screenIdle = false;
   first = makeSession(sessionExtra);
@@ -84,7 +86,7 @@ function setup(sessionExtra) {
     Promise,
     maybeFlushRoomDelivery: () => {},
     rearmPreReapHandoff: () => {},
-    journalMediaRouter: async () => { mediaInFlight = false; },
+    journalMediaRouter: () => routeMedia(),
     journalConvoIdFor: (session) => session.claudeSessionId,
     journalPublishNotice: () => {},
     finalizeSentQueue: () => {},
@@ -420,5 +422,58 @@ describe('a later bridge turn for a session whose role is still pending', () => 
     await ctx.deliverCoordinatorTurn(first, 'a nudge');
     expect(typed()).toEqual([]);
     expect(first.queuedMessages).toHaveLength(2);
+  });
+});
+
+describe('two attachments in flight when the role arrives', () => {
+  it('the first to end flushes nothing; the last one respawns and the turn goes to the new session', async () => {
+    setup();
+    let inFlight = 2;
+    const ends = [];
+    mediaInFlight = true;
+    routeMedia = () => new Promise((resolve) => {
+      ends.push(() => { inFlight -= 1; mediaInFlight = inFlight > 0; resolve(); });
+    });
+    ctx.journalOnMedia(first, {}, {});
+    ctx.journalOnMedia(first, {}, {});
+    await assign();
+    expect(first.queuedMessages).toHaveLength(1);
+    ends[0]();
+    await nextTick();
+    expect(typed()).toEqual([]);
+    expect(respawns()).toEqual([]);
+    expect(first.queuedMessages).toHaveLength(1);
+    ends[1]();
+    await nextTick();
+    expect(log.filter(([what]) => what === 'respawn' || what === 'typed')).toEqual([
+      ['respawn', 'coordinator'],
+      ['typed', 'new', TURN],
+    ]);
+  });
+});
+
+describe('a bridge turn for a pending role while a turn runs with busy cleared', () => {
+  it('waits for that turn to end, whose flush respawns first', async () => {
+    setup({ waitingForAnswer: true });
+    await assign();
+    first.waitingForAnswer = false;
+    first._deferredCommandText = '!effort high';
+    flush(first);
+    first._deferredCommandText = null;
+    // The role is still pending, the queue is empty, and a turn is running
+    // that the busy flag does not show.
+    first.busy = false;
+    expect(first.currentTurn).toBeTruthy();
+    await ctx.deliverCoordinatorTurn(first, 'a nudge');
+    expect(typed()).toEqual([['typed', 'old', TURN]]);
+    expect(respawns()).toEqual([]);
+    expect(first.queuedMessages).toHaveLength(1);
+    // The turn ends; its end flushes the queue.
+    first.currentTurn = null;
+    expect(flush(first)).toBe(true);
+    expect(log.filter(([what]) => what === 'respawn' || what === 'typed').slice(-2)).toEqual([
+      ['respawn', 'coordinator'],
+      ['typed', 'new', 'a nudge'],
+    ]);
   });
 });

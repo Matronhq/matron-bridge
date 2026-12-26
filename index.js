@@ -11388,8 +11388,10 @@ async function deliverCoordinatorTurn(session, text) {
     // else would flush it, so flush now. That respawns first when a respawn
     // is due, and otherwise types the turn into the session as it is (a
     // refused respawn, or a parked command that left the role pending). An
-    // attachment in flight waits for journalOnMedia's flush instead.
-    if (!sessionOccupiedForRoomDelivery(session) && !mediaGateActive(session)) queueEditHoldReleased(session);
+    // attachment in flight waits for journalOnMedia's flush instead, and a
+    // turn still running with busy cleared waits for its own end, whose
+    // queue flush respawns first.
+    if (!sessionOccupiedForRoomDelivery(session) && !session.currentTurn && !mediaGateActive(session)) queueEditHoldReleased(session);
     return;
   }
   if (!sendTextToSession(session, text, { skipJournalMirror: true })) {
@@ -11482,7 +11484,9 @@ function journalOnMedia(session, media, ctx) {
   // without starting a turn, nothing else would flush that queue.
   Promise.resolve(routed).catch(() => {}).then(() => {
     const current = sessions.get(session.roomId);
-    if (current?._coordinatorPending) queueEditHoldReleased(current);
+    // Only the last attachment to end: while another is in flight no respawn
+    // is due, and a flush would type the turn into the old session.
+    if (current?._coordinatorPending && !mediaGateActive(current)) queueEditHoldReleased(current);
   });
 }
 
