@@ -377,3 +377,48 @@ describe('a role that arrives while a menu answer is going in', () => {
     expect(respawns()).toHaveLength(1);
   });
 });
+
+// The consent and unseen nudges reach the Coordinator's session through the
+// same delivery as the role turn.
+describe('a later bridge turn for a session whose role is still pending', () => {
+  it('goes in at once after a refused respawn, when the session is free', async () => {
+    setup({ waitingForAnswer: true });
+    await assign();
+    first.waitingForAnswer = false;
+    refuseRespawn = true;
+    flush(first);
+    // That turn has ended; the role is still marked pending.
+    first.busy = false;
+    first.currentTurn = null;
+    expect(first._coordinatorPending).toBe('assigned');
+    await ctx.deliverCoordinatorTurn(first, 'a nudge');
+    expect(typed().at(-1)).toEqual(['typed', 'old', 'a nudge']);
+    expect(first.queuedMessages?.length ?? 0).toBe(0);
+  });
+
+  it('respawns first when a parked command left the role pending and the session is now free', async () => {
+    setup({ waitingForAnswer: true });
+    await assign();
+    first.waitingForAnswer = false;
+    first._deferredCommandText = '!effort high';
+    flush(first);
+    expect(typed()).toEqual([['typed', 'old', TURN]]);
+    // The turn ended and the parked command was replayed.
+    first.busy = false;
+    first.currentTurn = null;
+    first._deferredCommandText = null;
+    await ctx.deliverCoordinatorTurn(first, 'a nudge');
+    expect(log.filter(([what]) => what === 'respawn' || what === 'typed').slice(-2)).toEqual([
+      ['respawn', 'coordinator'],
+      ['typed', 'new', 'a nudge'],
+    ]);
+  });
+
+  it('waits in the queue while the session is occupied', async () => {
+    setup({ waitingForAnswer: true });
+    await assign();
+    await ctx.deliverCoordinatorTurn(first, 'a nudge');
+    expect(typed()).toEqual([]);
+    expect(first.queuedMessages).toHaveLength(2);
+  });
+});

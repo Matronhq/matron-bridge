@@ -225,6 +225,7 @@ describe('live coordinator events — occupied but not busy (fix round 2)', () =
   it('the Coordinator turn is queued whenever a role is pending, and an attachment that ends flushes it', () => {
     const fn = body('async function deliverCoordinatorTurn(', '\nfunction ');
     expect(fn).toContain('if (sessionOccupiedForRoomDelivery(session) || session._coordinatorPending) {');
+    expect(fn).toContain('if (!sessionOccupiedForRoomDelivery(session) && !mediaGateActive(session)) queueEditHoldReleased(session);');
     const media = body('function journalOnMedia(session, media, ctx) {', '\nfunction ');
     expect(media).toContain('if (current?._coordinatorPending) queueEditHoldReleased(current);');
   });

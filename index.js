@@ -11384,6 +11384,12 @@ async function deliverCoordinatorTurn(session, text) {
       fullText: text,
       bridgeOrigin: true,
     });
+    // Queued only for the pending role, on a session that is free: nothing
+    // else would flush it, so flush now. That respawns first when a respawn
+    // is due, and otherwise types the turn into the session as it is (a
+    // refused respawn, or a parked command that left the role pending). An
+    // attachment in flight waits for journalOnMedia's flush instead.
+    if (!sessionOccupiedForRoomDelivery(session) && !mediaGateActive(session)) queueEditHoldReleased(session);
     return;
   }
   if (!sendTextToSession(session, text, { skipJournalMirror: true })) {
