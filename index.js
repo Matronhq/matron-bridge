@@ -6176,7 +6176,8 @@ function handleClaudeEvent(session, event) {
           refresh.then((updated) => {
             // A real answer may have ended this stall and a later one begun.
             // That one has its own read to decide on.
-            if (!updated || !session.alive || !session._stall || session._stall.since !== since) return;
+            // So does a repeat of this stall, which keeps `since`.
+            if (!updated || !session.alive || !session._stall || session._stall.since !== since || session._stallDecision !== decision) return;
             session._stall.resets_at = stallResetsAt(usageLimitsCache.lines);
             if (session._stall.kind === 'usage_limit' && !session._stall.foreign) {
               session._autoResume = armFromStall(session._stall, session._autoResume, Date.now(), session._autoResumeRetries || 0);

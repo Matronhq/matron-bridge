@@ -278,6 +278,22 @@ describe('the switch to the default model, when the model is unavailable', () =>
     expect(h.switched()).toEqual(['sonnet']);
   });
 
+  it('leaves the bridge\'s own waiting carry-on on that model too', async () => {
+    h.stall();
+    await h.read(0, false);
+    h.session.busy = true;
+    h.stall(UNAVAILABLE);
+    await h.read(1, false);
+    h.session.busy = false;
+    expect(h.session._autoResume).toMatchObject({ kind: 'bad_model', prior: { kind: 'usage_limit', text: AUTO_RESUME_TEXT } });
+    h.context.applyModelSwitch('room', h.session, 'sonnet', {});
+    await h.sweep(MINUTE);
+    await h.sweep(2 * MINUTE);
+    await h.sweep(5 * DAY);
+    expect(h.sent).toEqual([[AUTO_RESUME_TEXT, { bridgeOrigin: true, causes: null }]]);
+    expect(h.switched()).toEqual(['sonnet']);
+  });
+
   it('without a Coordinator\'s message sends the bridge\'s own text, from nobody', async () => {
     await refused();
     await h.sweep(2 * MINUTE);
@@ -310,6 +326,18 @@ describe('the sweep, while a stall is still being decided on', () => {
     await h.read(0, false);
     await h.sweep(5 * MINUTE);
     expect(h.sent).toEqual([[MESSAGE, FROM_COORDINATOR]]);
+  });
+
+  it('lets only the later of two reads decide on a switch', async () => {
+    h.stall();
+    await h.read(0, true, meters(100));
+    expect(h.switched()).toEqual([]);
+    await h.read(1, true, meters(50));
+    expect(h.switched()).toEqual([]);
+    expect(h.session._autoResume).toMatchObject({ kind: 'usage_limit', text: MESSAGE, source: 'coordinator' });
+    h.stall();
+    await h.read(2, true, meters(100));
+    expect(h.switched()).toEqual(['opus']);
   });
 
   it('waits for the later of two reads', async () => {
