@@ -8234,7 +8234,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   session._codexUncertainSteer = false; // an explicit retry may release held input
   if (session.codex?.transport === 'app-server' && session.busy && !hasQueuedCompact(queued)) {
     if (session._codexSteerPending) { restore(); return false; }
-    const { blocks, mirrorText } = planQueueFlush(queued);
+    const { blocks: plainBlocks, mirrorText } = planQueueFlush(queued);
     const notifications = snapshot.notifications || (session.queueNotifications || []).slice(0, queued.length);
     // The steered entries join the running turn: their causes merge into it
     // (lib/turn-cause.js) before the dispatch, so an unconfirmed steer the
@@ -8251,8 +8251,8 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       if (queued.some(entry => !entry?.itemSteer)) { restore(); return; }
       for (const entry of queued) requeueRefusedItemSteer(session, entry);
     };
-    const input = session.foreignTurn ? blocks : planQueueFlush(queued, agentBlocks).blocks;
-    void session.codex.steer(input).then(sent => {
+    const blocks = session.foreignTurn ? plainBlocks : planQueueFlush(queued, agentBlocks).blocks;
+    void session.codex.steer(blocks).then(sent => {
       session._codexSteerPending = false;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         // The replacement session may still hold these entries (restart with
@@ -8264,7 +8264,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         return;
       }
       if (sent) {
-        commitDispatchedUserTurn(session, blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'), null);
+        commitDispatchedUserTurn(session, plainBlocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'), null);
         if (mirrorText) journalPublishUserItem(session, 'publishText', { body: mirrorText, from: 'user' });
         for (const entry of queued) for (const payload of pendingMediaMirror(entry)) journalMirrorUserMedia(session, payload);
         finalizeSentQueue(snapshot.convoId, snapshot.entries);
