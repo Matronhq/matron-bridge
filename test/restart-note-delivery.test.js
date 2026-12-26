@@ -447,7 +447,8 @@ describe('resume note delivery wiring', () => {
     const fn = index.slice(index.indexOf('function carryOnFromButton'), index.indexOf('function carryOnFromButton') + 900);
     expect(fn).toMatch(/heldRestartNotes\.peek\(convoId\)/);
     expect(fn).toMatch(/if \(sent\) heldRestartNotes\.sent\(note\);/);
-    expect(fn).toMatch(/restartNoteTurnText\(note\.text, /);
+    expect(fn).toMatch(/restartNoteTurnText\(note\.text, note\.ageMs, /);
+    expect(fn).not.toMatch(/Date\.now\(\)/);
     expect(fn).toMatch(/causes: mergeCauses\(\[bridgeCause\('restart_note'\), note\.causes\]\)/);
   });
 

@@ -166,6 +166,8 @@ describe('takeNoteDeliveries', () => {
     const r = takeNoteDeliveries({ store, stale, resumable, now: () => NOW });
     expect(r.deliveries).toEqual([]);
     expect(r.held.map(h => [h.convoId, h.text.length, Number.isFinite(h.writtenAt)])).toEqual([['c1', NOTE_MAX_CHARS, true]]);
+    // The age at this boot, which the turn text names however late the tap.
+    expect(r.held[0].ageMs).toBe(NOW - r.held[0].writtenAt);
   });
 
   it('the turn a held note starts says background work was stopped, not a turn', () => {

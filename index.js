@@ -11762,7 +11762,9 @@ async function carryOnFromButton(convoId, session, sendReply) {
   const note = heldRestartNotes.peek(convoId);
   if (!note) return carryOnConvo(convoId, session, sendReply);
   const sent = await carryOnConvo(convoId, session, sendReply,
-    restartNoteTurnText(note.text, Math.max(0, Date.now() - note.writtenAt), frameSafeBody, 'background'),
+    // The age at boot, not at the tap: the text says how long before the
+    // restart the note was written.
+    restartNoteTurnText(note.text, note.ageMs, frameSafeBody, 'background'),
     undefined, { causes: mergeCauses([bridgeCause('restart_note'), note.causes]) });
   if (sent) heldRestartNotes.sent(note);
   return sent;
