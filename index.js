@@ -4346,6 +4346,9 @@ function flushPendingSessionQueue(session) {
   // The front message is held for editing (lib/queue-edit-hold.js): nothing
   // goes until the edit is saved or cancelled, or the hold expires.
   if (batchSize === 0) return false;
+  // A Coordinator role still waiting for a spawn is applied first: the
+  // replacement carries this queue and flushes it (applyPendingCoordinatorRole).
+  if (applyPendingCoordinatorRole(session)) return true;
   const queued = queue.slice(0, batchSize);
   const deferred = queue.slice(batchSize);
   // Snapshot before detaching: snapshotQueuedReleaseBatch reads the batch's
@@ -11229,7 +11232,9 @@ function journalOnItem(session, item, ctx) {
 // the /model and /restart path — so the block and the no-edit tools apply
 // now, moving onto opus[1m] on the way when nobody picked a model; a busy one
 // gets the model switch through applyModelSwitch (parked until the turn
-// ends) and the role at its next spawn. Either way it is then told, as an
+// ends) and the role at its next spawn; one that is occupied but not busy
+// is respawned when it is free, before its queue is flushed
+// (applyPendingCoordinatorRole). Either way it is then told, as an
 // injected turn (queued behind a running turn, never dropped). A Coordinator
 // that is not running only has its persisted model updated; its next resume
 // reads the role from the cache.
@@ -11292,9 +11297,7 @@ async function journalOnCoordinator(convoId, { role }) {
     parkedCommand: session._deferredCommandText,
   });
   if (plan.action === 'respawn') {
-    const switchLine = role === 'assigned'
-      ? '🧭 This chat is now the Coordinator — restarting the session to apply it (history preserved).'
-      : '🧭 This chat is no longer the Coordinator — restarting the session to lift its restrictions (history preserved).';
+    const switchLine = coordinatorSwitchLine(role);
     // Tagged so a client can show it as a short notice row without matching the wording.
     if (!sendKindNotice(session, 'control', switchLine)) ctx.sendReply(switchLine);
     const next = recreateSession(roomId, plan.model ? { model: plan.model } : {}, ctx);
@@ -11319,10 +11322,12 @@ async function journalOnCoordinator(convoId, { role }) {
     // parks only on `busy`.
     //
     // Occupied but not busy (a pending question or prompt, the iv resume
-    // hold): nothing is parked. No turn end is coming to replay it, and
-    // flushQueue refuses to deliver past a parked restart, so it would strand
-    // the queued turn below. The turn is delivered by the normal queue
-    // flush; the role and the model apply at the next spawn.
+    // hold, a menu answer going in): nothing is parked. No turn end is
+    // coming to replay it, and flushQueue refuses to deliver past a parked
+    // restart, so it would strand the queued turn below. The turn waits in
+    // the normal queue, and the flush that would send it respawns the
+    // session into the role first, once it is free
+    // (applyPendingCoordinatorRole).
     //
     // Either way the model is persisted now (a reap-and-resume reads the
     // record) and held pending on the session, which recreateSession prefers
@@ -11362,6 +11367,48 @@ async function deliverCoordinatorTurn(session, text) {
   if (!sendTextToSession(session, text, { skipJournalMirror: true })) {
     console.warn(`[coordinator] could not deliver the coordinator turn to ${session.roomId}`);
   }
+}
+
+function coordinatorSwitchLine(role) {
+  return role === 'assigned'
+    ? '🧭 This chat is now the Coordinator — restarting the session to apply it (history preserved).'
+    : '🧭 This chat is no longer the Coordinator — restarting the session to lift its restrictions (history preserved).';
+}
+
+// A role change that found the session occupied but not busy could not
+// respawn it then (that would have killed the question or the answer) and
+// parked nothing, so the session still runs with the tools of its old role.
+// The Coordinator's turn waits in the queue; this runs at the head of the
+// flush that would send it (flushPendingSessionQueue). Once the session is
+// free and no turn is running, it is respawned into the role, the way an
+// idle session is in journalOnCoordinator: recreateSession carries the queue
+// to the replacement and flushes it there, so the turn is typed into a
+// session that already has the role. The replacement is a new object with no
+// role pending, so this happens once. Returns true when it respawned; the
+// caller must then send nothing to the old session.
+// Left alone: a parked command (it respawns the session itself, or re-parks
+// behind the held messages), and a role that was taken back before it
+// applied, which only clears the mark.
+function applyPendingCoordinatorRole(session) {
+  const role = session._coordinatorPending;
+  if (!role) return false;
+  if (!session.alive || sessions.get(session.roomId) !== session) return false;
+  if (sessionOccupiedForRoomDelivery(session) || session.currentTurn || mediaGateActive(session)) return false;
+  if (session._deferredCommandText) return false;
+  if ((role === 'assigned') === !!session.coordinator) {
+    session._coordinatorPending = null;
+    return false;
+  }
+  const roomId = session.roomId;
+  const ctx = journalSessionCommandCtx(session);
+  const switchLine = coordinatorSwitchLine(role);
+  if (!sendKindNotice(session, 'control', switchLine)) ctx.sendReply(switchLine);
+  // The pending model (session._coordinatorModel) is already persisted, and
+  // recreateSession prefers it over the live one.
+  const model = session._coordinatorModel || null;
+  const next = recreateSession(roomId, {}, ctx);
+  if (next && model) next.currentModel = model;
+  return !!next;
 }
 
 // A Coordinator assigned while its session is not running: move the

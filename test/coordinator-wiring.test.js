@@ -197,6 +197,21 @@ describe('live coordinator events — occupied but not busy (fix round 2)', () =
     expect(fn).not.toContain("if (!session._deferredCommandText) session._deferredCommandText = '!restart --force';");
   });
 
+  it('the queue flush applies a pending role before it detaches the batch, and sends nothing once it has respawned', () => {
+    const fn = body('function flushPendingSessionQueue(session) {', '\nfunction ');
+    const applyAt = fn.indexOf('if (applyPendingCoordinatorRole(session)) return true;');
+    expect(applyAt).toBeGreaterThan(fn.indexOf('if (batchSize === 0) return false;'));
+    expect(applyAt).toBeLessThan(fn.indexOf('session.queuedMessages = deferred.length ? deferred : null;'));
+  });
+
+  it('a pending role respawns only a free session with no turn running and nothing parked', () => {
+    const fn = body('function applyPendingCoordinatorRole(session) {', '\nfunction ');
+    expect(fn).toContain('if (sessionOccupiedForRoomDelivery(session) || session.currentTurn || mediaGateActive(session)) return false;');
+    expect(fn).toContain('if (session._deferredCommandText) return false;');
+    expect(fn).toContain('if (!session.alive || sessions.get(session.roomId) !== session) return false;');
+    expect(fn).toContain('recreateSession(roomId, {}, ctx)');
+  });
+
   it("a /model typed over the Coordinator's parked restart does not claim to replace a /restart the user never asked for", () => {
     const fn = body('function applyModelSwitch(', '\nfunction ');
     expect(fn).toContain("const parkedByCoordinator = !!session._coordinatorPending && previousParked === '!restart --force';");
