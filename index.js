@@ -97,7 +97,7 @@ import { createItemsHandlers } from './lib/items-tools.js';
 import { redactViewerLinkFields } from './lib/viewer-link-redaction.js';
 import { createReminderHandlers } from './lib/reminder-tools.js';
 import { createRestartNotes, takeNoteDeliveries, restartNoteTurnText } from './lib/restart-notes.js';
-import { createNoteDelivery } from './lib/restart-note-delivery.js';
+import { createNoteDelivery, createHeldNotes } from './lib/restart-note-delivery.js';
 import { createMissionsClient } from './lib/missions-client.js';
 import { createMissionsHandlers } from './lib/missions-tools.js';
 import { createSearchHandlers } from './lib/search-tools.js';
@@ -624,6 +624,13 @@ const silentNotices = createSilentNotices({
 });
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
+// The notes of chats whose background work a restart cut off: each stays in
+// the file until that chat's "Carry on" card is published, then waits here
+// for the tap, which sends the whole note (carryOnFromButton).
+const heldRestartNotes = createHeldNotes({
+  discard: (entries) => restartNotes.discard(entries),
+  log: (m) => { try { console.warn(m); } catch { /* logging must never throw */ } },
+});
 
 // Resume-readiness gate (iv-mode). A freshly-spawned `claude --resume` takes
 // several seconds to load the transcript — and longer if it auto-compacts —
@@ -10593,7 +10600,13 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     const answer = session.codexPrompts.answer({ text: trimmed, causes });
     if (answer && !asyncQuestion) joinHeldTurn(session, causes);
     if (answer && !asyncQuestion) recordUserAnswer(session, answer);
-    if (!answer) journalPublishNotice(journalConvoIdFor(session), 'Choose one of Codex’s offered options, or use !esc to interrupt.');
+    if (!answer) {
+      journalPublishNotice(journalConvoIdFor(session), 'Choose one of Codex’s offered options, or use !esc to interrupt.');
+      // Refused, not delivered: a caller that keeps what it sent until it
+      // has been taken (a restart note, the Carry on of a held note) must
+      // not count this as sent.
+      return false;
+    }
     return;
   }
 
@@ -10604,13 +10617,17 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       joinHeldTurn(session, causes);
     }
     // /wake reads false as "not delivered", and waits to know (untilDelivered).
-    if (interactiveAnswer === 'blocked') return false;
+    // 'refused' (a question drawn only in part got the notice, not the
+    // text) is not delivered either: a restart note or a held note's Carry
+    // on sent then must be kept.
+    if (interactiveAnswer === 'blocked' || interactiveAnswer === 'refused') return false;
     return untilDelivered ? session._pendingPromptAnswerDelivery?.outcome : undefined;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
     journalPublishNotice(journalConvoIdFor(session), INCOMPLETE_PROMPT_NOTICE);
-    return;
+    // Refused, not delivered (see the Codex branch above).
+    return false;
   }
 
   if (session.waitingForAnswer) {
@@ -10688,7 +10705,8 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           session.busy = false;
           // Esc cancels the turn: the user deliberately ended it, so there is
           // nothing to carry on. (If the Stop hook still fires, onTurnEnd
-          // keeps a marker only for work still running.) The turn's causes are cleared
+          // writes a background-work marker, and the check that follows it
+          // drops the marker when no work is left.) The turn's causes are cleared
           // here too, not left to the Stop hook — it does not run when the
           // user interrupts, and a later turn must not ask with these causes.
           inflightMarker.noteTurnEnd(journalConvoIdFor(session));
@@ -11559,7 +11577,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
       cancelTimer: cancelTimerFromButton,
       sendTimerNow: sendTimerNowFromButton,
       answerPermission: answerPermissionFromButton,
-      carryOnConvo,
+      carryOnConvo: carryOnFromButton,
       confirmSleep: confirmSleepFromButton,
       cancelSleep: cancelSleepFromButton,
       sendReply: ctx.sendReply,
@@ -11730,6 +11748,7 @@ function sleepingConvoIdFor(roomId) {
 // chat is told while it comes back (the automatic path after a self-restart
 // says why — the default "session was idle, your message will be delivered"
 // copy would be wrong there: no message is coming).
+// -> true when the text was handed to the session, false when it was not.
 async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', resumeNotice = undefined, { causes = null, keepRestartBudget = false } = {}) {
   try {
     let target = session && session.alive ? session : findSessionByClaudeSessionId(convoId);
@@ -11745,13 +11764,32 @@ async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', res
       // positionally calls carryOnConvo(convoId, session, sendReply) and
       // test/picker-dispatch.test.js pins that three-argument contract.
       journalPublishNotice(convoId, '⚠️ That conversation can no longer be found or resumed.');
-      return;
+      return false;
     }
-    await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
+    const result = await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
+    return result !== false;
   } catch (e) {
     console.warn(`[inflight] carry-on delivery failed for convo=${convoId}: ${e.message}`);
     journalPublishNotice(convoId, `⚠️ Could not carry on: ${e.message}`);
+    return false;
   }
+}
+
+// A tap on "Carry on". The card of a chat whose background work a restart cut
+// off shows only the start of the note the chat left itself; the tap sends
+// the whole note, as the turn the note would have started. Any other card
+// sends the standard text. The note is given up only once the session has
+// it: a send that fails keeps it for the next "Carry on" in that chat.
+async function carryOnFromButton(convoId, session, sendReply) {
+  const note = heldRestartNotes.peek(convoId);
+  if (!note) return carryOnConvo(convoId, session, sendReply);
+  const sent = await carryOnConvo(convoId, session, sendReply,
+    // The age at boot, not at the tap: the text says how long before the
+    // restart the note was written.
+    restartNoteTurnText(note.text, note.ageMs, frameSafeBody, 'background'),
+    undefined, { causes: mergeCauses([bridgeCause('restart_note'), note.causes]) });
+  if (sent) heldRestartNotes.sent(note);
+  return sent;
 }
 
 // --- /timer scheduled messages ---
@@ -17529,6 +17567,7 @@ function publishRestartCarryOnCards() {
     log: (m) => { try { console.log(m); } catch { /* logging must never throw */ } },
   });
   stale = noteResult.stale;
+  heldRestartNotes.hold(noteResult.held);
   const restartNoteDelivery = createNoteDelivery({
     deliver: deliverRestartNote,
     recover: (note) => publishNoteRecoveryCard(note.convoId),
@@ -17539,7 +17578,7 @@ function publishRestartCarryOnCards() {
     // were not dealt with stay on disk for the next boot.
     halted: () => shuttingDown,
   });
-  restartNoteDelivery.start(noteResult.deliveries, taken);
+  restartNoteDelivery.start(noteResult.deliveries, taken, noteResult.held);
   if (!stale.length) return;
   // The previous process's self-restart onto new code cut these turns off;
   // with the option on they carry on by themselves (lib/code-update-restart.js
@@ -17677,8 +17716,11 @@ function publishRestartCarryOnCards() {
     // The marker for this convo was already cleared by takeStale above, so a
     // false here isn't just "log it wrong" — it means this interruption's
     // card is gone for good; there is no marker left to retry from on a
-    // later boot (see the fire-once comment above this loop).
+    // later boot (see the fire-once comment above this loop). A note held
+    // for the card is not lost with it: it leaves the notes file only once
+    // the card is out, so the next boot delivers it.
     if (published) {
+      heldRestartNotes.carded(rec.convoId);
       try { console.log(`[inflight] published carry-on card for convo=${rec.convoId} (age ${Math.round(rec.ageMs / 1000)}s)`); } catch { /* logging must never throw */ }
     } else {
       try { console.warn(`[inflight] carry-on card for convo=${rec.convoId} (age ${Math.round(rec.ageMs / 1000)}s) was NOT published — its marker is already cleared, so this interruption's card is lost`); } catch { /* logging must never throw */ }
