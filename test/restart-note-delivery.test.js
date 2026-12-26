@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  createNoteDelivery, NOTE_FIRST_DELAY_MS, NOTE_RETRY_MS, NOTE_MAX_ATTEMPTS,
+  createNoteDelivery, createHeldNotes, NOTE_FIRST_DELAY_MS, NOTE_RETRY_MS, NOTE_MAX_ATTEMPTS,
 } from '../lib/restart-note-delivery.js';
 import { createRestartNotes, takeNoteDeliveries } from '../lib/restart-notes.js';
 
@@ -33,6 +33,12 @@ function clock() {
 
 const note = (convoId, extra = {}) => ({ convoId, text: `note for ${convoId}`, writtenAt: 1, ageMs: 0, interrupted: false, ...extra });
 const key = (n) => ({ convoId: n.convoId, writtenAt: n.writtenAt });
+
+function tmpStore() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'note-delivery-'));
+  const file = path.join(dir, 'notes.json');
+  return { file, store: createRestartNotes({ file, now: () => NOW }) };
+}
 
 // results: per-convo list of outcomes for deliver, in order.
 function setup(results, opts = {}) {
@@ -241,12 +247,6 @@ describe('resume note delivery at shutdown', () => {
 });
 
 describe('resume note delivery against the real note store', () => {
-  function tmpStore() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'note-delivery-'));
-    const file = path.join(dir, 'notes.json');
-    return { file, store: createRestartNotes({ file, now: () => NOW }) };
-  }
-
   // One boot: peek the notes, choose deliveries, deliver with `results`.
   async function boot(store, results, { crashBeforeRemoval = false } = {}) {
     const c = clock();
@@ -337,6 +337,85 @@ describe('resume note delivery against the real note store', () => {
   });
 });
 
+describe('a note held back for a background-work card', () => {
+  const boot = (store, stale) => {
+    const c = clock();
+    let taken = [];
+    const r = takeNoteDeliveries({
+      store: { take: () => { taken = store.peek(); return taken; } }, stale, resumable: new Set(['c1', 'c2']), now: () => NOW,
+    });
+    const held = createHeldNotes({ discard: (e) => store.discard(e) });
+    held.hold(r.held);
+    createNoteDelivery({ deliver: async () => true, discard: (e) => store.discard(e), schedule: c.schedule, cancelTimer: c.cancelTimer, now: c.now })
+      .start(r.deliveries, taken, r.held);
+    return { held, r };
+  };
+  const background = [{ convoId: 'c1', kind: 'background', bootId: 'b1', ageMs: 5 }];
+
+  it('stays on disk until its card has been published', () => {
+    const { store } = tmpStore();
+    store.put('c1', 'finish the deploy check');
+    const { held } = boot(store, background);
+    expect(store.peek().map(n => n.convoId)).toEqual(['c1']);
+    held.carded('c1');
+    expect(store.peek()).toEqual([]);
+  });
+
+  it('a card that was not published leaves the note for the next boot, which delivers it', () => {
+    const { store } = tmpStore();
+    store.put('c1', 'finish the deploy check');
+    const { held } = boot(store, background);
+    expect(held.take('c1')).toBe(null);
+    // Next boot: the marker is gone, so the note is an ordinary delivery.
+    const next = takeNoteDeliveries({ store: { take: () => store.peek() }, stale: [], resumable: new Set(['c1']), now: () => NOW });
+    expect(next.deliveries.map(d => d.text)).toEqual(['finish the deploy check']);
+  });
+
+  it('Carry on gets the whole note, once', () => {
+    const { store } = tmpStore();
+    const long = `${'a'.repeat(1990)} the end`;
+    store.put('c1', long);
+    const { held } = boot(store, background);
+    held.carded('c1');
+    const got = held.take('c1');
+    expect(got.text).toBe(long);
+    expect(Number.isFinite(got.writtenAt)).toBe(true);
+    expect(held.take('c1')).toBe(null);
+  });
+
+  it('keeps the causes stored with the note', () => {
+    const { store } = tmpStore();
+    store.put('c1', 'n', [{ kind: 'user_message', ref: 'c1:3', at: 5 }]);
+    const { held } = boot(store, background);
+    held.carded('c1');
+    expect(held.take('c1').causes.map(c => c.kind)).toEqual(['user_message']);
+  });
+
+  it('a note written for the next restart after the card survives', () => {
+    const { store } = tmpStore();
+    store.put('c1', 'old');
+    const { held } = boot(store, background);
+    store.put('c2', 'for the next restart');
+    held.carded('c1');
+    expect(store.peek().map(n => n.convoId)).toEqual(['c2']);
+  });
+
+  it('a failed removal is logged, not thrown, and Carry on still gets the note', () => {
+    const logs = [];
+    const held = createHeldNotes({ discard: () => { throw new Error('disk full'); }, log: (m) => logs.push(m) });
+    held.hold([{ convoId: 'c1', text: 'n', writtenAt: 1 }]);
+    expect(() => held.carded('c1')).not.toThrow();
+    expect(logs.join(' ')).toMatch(/disk full/);
+    expect(held.take('c1').text).toBe('n');
+  });
+
+  it('a chat with no held note has nothing to take', () => {
+    const held = createHeldNotes({});
+    held.carded('nope');
+    expect(held.take('nope')).toBe(null);
+  });
+});
+
 describe('resume note delivery wiring', () => {
   it('a delivered note keeps its causes through the retry layer and merges with the bridge cause', async () => {
     const { mergeCauses, bridgeCause } = await import('../lib/turn-cause.js');
@@ -355,6 +434,18 @@ describe('resume note delivery wiring', () => {
   });
 
   const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  it('removes a held note only once its card is published, and Carry on sends the whole note', () => {
+    expect(index).toMatch(/heldRestartNotes\.hold\(noteResult\.held\)/);
+    expect(index).toMatch(/restartNoteDelivery\.start\(noteResult\.deliveries, taken, noteResult\.held\)/);
+    const loop = index.slice(index.indexOf('const published = journalPublishCardForConvo(rec.convoId'));
+    expect(loop.slice(0, 900)).toMatch(/if \(published\) \{\s*heldRestartNotes\.carded\(rec\.convoId\);/);
+    expect(index).toMatch(/carryOnConvo: carryOnFromButton,/);
+    const fn = index.slice(index.indexOf('function carryOnFromButton'), index.indexOf('function carryOnFromButton') + 900);
+    expect(fn).toMatch(/heldRestartNotes\.take\(convoId\)/);
+    expect(fn).toMatch(/restartNoteTurnText\(note\.text, /);
+    expect(fn).toMatch(/causes: mergeCauses\(\[bridgeCause\('restart_note'\), note\.causes\]\)/);
+  });
+
   it('reads the notes with peek and removes them only through the delivery', () => {
     expect(index).toMatch(/store: \{ take: \(\) => \{ taken = restartNotes\.peek\(\)/);
     expect(index).toMatch(/discard: \(entries\) => restartNotes\.discard\(entries\)/);
