@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  armFromCoordinator, armFromStall, autoResumeDue, carryOnOf, dropResumeSlot, dueResumes,
+  armFromCoordinator, armFromStall, autoResumeDue, carryOnAfterSwitch, carryOnOf, dropResumeSlot, dueResumes,
   AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT,
 } from '../lib/auto-resume.js';
 import { stallModelFallback } from '../lib/fable-fallback.js';
@@ -27,6 +27,7 @@ function between(from, to) {
 const fn = (sig) => `${between(sig, '\n}\n')}\n}\n`;
 const code = [
   fn('async function fireAutoResume('), fn('function runAutoResumeSweep('), fn('function bringAutoResumeForward('),
+  fn('function recoverBadModel('),
   between('const FABLE_SWITCH_MAX_RETRIES', '\n// --- Coordinator session control'),
   fn('async function journalControlSession('), fn('function drainDeferredControls('),
   `function onAssistant(session, event) {\n${between('      const stall = stallFromAssistantEvent(event);', '      if (assistantCtxTokens) {\n        session._lastContextTokens')}\n}`,
@@ -48,6 +49,10 @@ const LIMIT = {
   type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', apiErrorStatus: 429,
   message: { model: '<synthetic>', content: [{ type: 'text', text: "You've reached your Fable limit. Switch to another model." }] },
 };
+const UNAVAILABLE = {
+  type: 'assistant', isApiErrorMessage: true, error: 'model_not_found', apiErrorStatus: 404,
+  message: { model: '<synthetic>', content: [{ type: 'text', text: "There's an issue with the selected model" }] },
+};
 
 function setup() {
   const session = { agent: 'claude', alive: true, roomId: 'room', currentModel: 'claude-fable-5-2', _autoResume: null };
@@ -55,7 +60,7 @@ function setup() {
   const sent = [];
   const context = vm.createContext({
     console, Date, AGENT_CODEX: 'codex', DEFAULT_WORKDIR: '/repo',
-    armFromCoordinator, armFromStall, autoResumeDue, carryOnOf, dropResumeSlot, dueResumes,
+    armFromCoordinator, armFromStall, autoResumeDue, carryOnAfterSwitch, carryOnOf, dropResumeSlot, dueResumes,
     AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT, stallModelFallback, stallResetsAt,
     stallFromAssistantEvent, contextTokensFromAssistantEvent: () => null, carryOnCause,
     authorizeControl, controlNotice, mergeParkedSlot, planSessionControl, validateControlParams,
@@ -73,13 +78,13 @@ function setup() {
     outsideWorkRefused: () => false, sessionOccupiedForRoomDelivery: () => false, flushRoomInbox() {},
     canSwitchAgent: () => ({ ok: true }), controlNoticeKind: () => null, boxLabelForControl: () => 'box',
     shouldCompactBefore: () => false, contextWindowForSession: () => null, journalSessionCommandCtx: () => ({ sendReply() {} }),
-    persistControlState() {}, journalStatus() {}, postControlNotice() {}, peerField: (t) => t, recoverBadModel() {}, debug() {},
+    persistControlState() {}, journalStatus() {}, postControlNotice() {}, peerField: (t) => t, debug() {},
   });
   vm.runInContext(code, context);
   const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
   return {
     context, session, sent,
-    stall: () => context.onAssistant(session, LIMIT),
+    stall: (event = LIMIT) => context.onAssistant(session, event),
     // Ends the usage read of stall `i`.
     read: async (i, ok, lines) => { reads[i](ok, lines); await tick(); },
     coordinator: () => context.journalControlSession(
@@ -206,6 +211,78 @@ describe('a Coordinator\'s message set while the switch waits for its retry', ()
     h.context.applyModelSwitch('room', h.session, 'sonnet', {});
     await h.sweep(MINUTE);
     expect(h.sent).toEqual([[MESSAGE, FROM_COORDINATOR]]);
+    // Past the time the retry was set for: not sent again, no other switch.
+    await h.sweep(2 * MINUTE);
+    await h.sweep(5 * DAY);
+    expect(h.sent).toHaveLength(1);
+    expect(h.switched()).toEqual(['sonnet']);
+  });
+});
+
+describe('the switch to the default model, when the model is unavailable', () => {
+  const refused = async () => {
+    h.session.busy = true;
+    h.stall(UNAVAILABLE);
+    await h.read(0, true, meters(100));
+    h.session.busy = false;
+    expect(h.session._autoResume.kind).toBe('bad_model');
+    expect(h.switched()).toEqual([]);
+  };
+  const sentWithTheSwitch = async () => {
+    await h.sweep(2 * MINUTE);
+    expect(h.switched()).toEqual(['default']);
+    await h.sweep(MINUTE);
+    expect(h.sent).toEqual([[MESSAGE, FROM_COORDINATOR]]);
+    await h.sweep(5 * DAY);
+    expect(h.sent).toHaveLength(1);
+  };
+
+  it('keeps its retry when a Coordinator\'s message is set, and sends the message', async () => {
+    await refused();
+    expect((await h.coordinator()).result).toMatchObject({ applied: 'scheduled' });
+    await sentWithTheSwitch();
+  });
+
+  it('keeps the message through a second refusal', async () => {
+    await refused();
+    await h.coordinator();
+    h.context.applyModelSwitch.mockReturnValueOnce(false);
+    await h.sweep(2 * MINUTE);
+    expect(h.sent).toEqual([]);
+    h.context.applyModelSwitch.mockClear();
+    await sentWithTheSwitch();
+  });
+
+  it.each([['at once', false], ['after a retry', true]])('sends a message that was already waiting for the reset: %s', async (_, busy) => {
+    h.stall();
+    await h.coordinator();
+    await h.read(0, false);
+    h.session.busy = busy;
+    h.stall(UNAVAILABLE);
+    await h.read(1, false);
+    h.session.busy = false;
+    await h.sweep(2 * MINUTE);
+    await h.sweep(MINUTE);
+    expect(h.switched()).toEqual(['default']);
+    expect(h.sent).toEqual([[MESSAGE, FROM_COORDINATOR]]);
+  });
+
+  it('leaves the message on the model a person picks first', async () => {
+    await refused();
+    await h.coordinator();
+    h.context.applyModelSwitch('room', h.session, 'sonnet', {});
+    await h.sweep(MINUTE);
+    await h.sweep(2 * MINUTE);
+    await h.sweep(5 * DAY);
+    expect(h.sent).toEqual([[MESSAGE, FROM_COORDINATOR]]);
+    expect(h.switched()).toEqual(['sonnet']);
+  });
+
+  it('without a Coordinator\'s message sends the bridge\'s own text, from nobody', async () => {
+    await refused();
+    await h.sweep(2 * MINUTE);
+    await h.sweep(MINUTE);
+    expect(h.sent).toEqual([[BAD_MODEL_RECOVERY_TEXT, { bridgeOrigin: true, causes: null }]]);
   });
 });
 

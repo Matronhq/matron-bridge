@@ -43,7 +43,7 @@ describe('stalled-session Fable switch (source inspection)', () => {
     expect(fn).toContain('stallModelFallback({ stall: session._stall,');
     expect(fn).toContain('applyModelSwitch(session.roomId, session, fb.model, { sendReply: ctx.sendReply, explicit: false })');
     expect(fn).toContain('const next = sessions.get(session.roomId) || session;');
-    expect(fn).toContain("next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOn };");
+    expect(fn).toContain("next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOnAfterSwitch(displaced, FABLE_SWITCH_TEXT) };");
     expect(fn).toContain("kind: 'fable_switch', retry: retry + 1,");
     expect(fn).toContain('if (retry >= FABLE_SWITCH_MAX_RETRIES) return false;');
   });
@@ -61,8 +61,6 @@ describe('stalled-session Fable switch (source inspection)', () => {
     const fn = body('function switchFableStall(session, { retry = 0, prior = undefined } = {}) {', '\n}\n');
     expect(fn).toContain('const displaced = carryOnOf(prior === undefined ? session._autoResume : prior);');
     expect(fn).toContain('...(displaced ? { prior: displaced } : {})');
-    expect(fn).toContain("const carryOn = displaced?.source === 'coordinator' && displaced.text\n");
-    expect(fn).toContain(': { text: FABLE_SWITCH_TEXT };');
     const fire = body('async function fireAutoResume(roomId, convoId, slot) {', '\n}\n');
     expect(fire).toContain('armFromStall(session._stall, slot.prior || null,');
   });

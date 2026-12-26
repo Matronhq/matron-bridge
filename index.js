@@ -334,7 +334,7 @@ import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fabl
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
 import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
-import { armFromCoordinator, armFromStall, carryOnOf, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
+import { armFromCoordinator, armFromStall, carryOnAfterSwitch, carryOnOf, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
 import {
   AGENT_CLAUDE,
@@ -12237,7 +12237,7 @@ async function fireAutoResume(roomId, convoId, slot) {
   persistControlState(session);
   // A deferred model recovery is retried as a recovery, not as a turn on
   // the still-unavailable model.
-  if (slot.kind === 'bad_model') { recoverBadModel(session); return; }
+  if (slot.kind === 'bad_model') { recoverBadModel(session, { prior: slot.prior || null }); return; }
   // Likewise a deferred Fable-stall switch: retried, and when it no longer
   // applies the session goes back to waiting for its reset.
   if (slot.kind === 'fable_switch') {
@@ -12466,7 +12466,7 @@ function startHeapGuard() {
 // otherwise inject a turn hours later into a session that had moved on).
 function bringAutoResumeForward(session) {
   if (!session?._autoResume) return;
-  // A Fable switch still waiting for its retry is off: what it displaced goes.
+  // A switch still waiting for its retry is off: what it displaced goes.
   session._autoResume = { ...(carryOnOf(session._autoResume) || session._autoResume), at: new Date().toISOString() };
   persistControlState(session);
 }
@@ -12474,8 +12474,10 @@ function bringAutoResumeForward(session) {
 // §4: the model this session was on is unavailable here. Once per stall:
 // switch to the default model (explicit:false — a later assignment may
 // change it again) and carry on; a second failure is left for a human.
-function recoverBadModel(session) {
+function recoverBadModel(session, { prior = undefined } = {}) {
   if (session.agent === AGENT_CODEX) return;
+  // As in switchFableStall: a retry passes the carry-on it already held.
+  const displaced = carryOnOf(prior === undefined ? session._autoResume : prior);
   if (session._badModelRecovered) {
     postControlNotice(session, '⚠️ The default model is not available either — this session needs a person (or the Coordinator) to pick a model with /model.');
     return;
@@ -12487,7 +12489,7 @@ function recoverBadModel(session) {
     // Refused (a resume hold, a busy turn, a TUI not ready): the one
     // recovery is NOT spent. Retry through the sweep in a minute — the
     // carry-on will hit the bad model again and land back here, free.
-    session._autoResume = { at: new Date(Date.now() + 60_000).toISOString(), kind: 'bad_model', text: BAD_MODEL_RECOVERY_TEXT };
+    session._autoResume = { at: new Date(Date.now() + 60_000).toISOString(), kind: 'bad_model', text: BAD_MODEL_RECOVERY_TEXT, ...(displaced ? { prior: displaced } : {}) };
     persistControlState(session);
     postControlNotice(session, '🛠 The model this session was on is no longer available — the switch to the default model will be retried in a minute.');
     return;
@@ -12504,7 +12506,7 @@ function recoverBadModel(session) {
   // of it (Bugbot), and a print-mode switch has just recreated the
   // process. The slot replaces any earlier one, so exactly one carry-on
   // follows, once the session is settled and free.
-  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', text: BAD_MODEL_RECOVERY_TEXT };
+  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOnAfterSwitch(displaced, BAD_MODEL_RECOVERY_TEXT) };
   persistControlState(next);
   postControlNotice(next, '🛠 The model this session was on is no longer available — switched to the default model; carrying on once the switch has settled.');
 }
@@ -12548,12 +12550,8 @@ function switchFableStall(session, { retry = 0, prior = undefined } = {}) {
   const next = sessions.get(session.roomId) || session;
   next._fableStallSwitched = true;
   // A Coordinator's carry-on for this stall is still the message to send:
-  // the switch is what lifts the limit. It stays the Coordinator's, with the
-  // journal's record of it.
-  const carryOn = displaced?.source === 'coordinator' && displaced.text
-    ? { text: displaced.text, source: displaced.source, ...(displaced.carryOnId ? { carryOnId: displaced.carryOnId } : {}) }
-    : { text: FABLE_SWITCH_TEXT };
-  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOn };
+  // the switch is what lifts the limit.
+  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOnAfterSwitch(displaced, FABLE_SWITCH_TEXT) };
   persistControlState(next);
   postControlNotice(next, `🛠 Fable weekly limit reached${when} — switched this session to Opus; carrying on once the switch has settled.`);
   return true;
