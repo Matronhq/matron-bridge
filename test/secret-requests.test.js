@@ -184,6 +184,11 @@ describe('formatSecretChatNotice', () => {
 });
 
 describe('formatSecretItemBody', () => {
+  it('names the local zone on the private expiry card', () => {
+    expect(formatSecretItemBody({ label: 'key', link: null, expiresAt: Date.UTC(2026, 11, 26, 23, 15), zone: 'Europe/Berlin' }))
+      .toContain('Expires Dec 27, 2026, 12:15 AM Berlin.');
+  });
+
   it('explains the need, links the form, and states the expiry and the file handoff', () => {
     const body = formatSecretItemBody({
       label: 'AWS access key',
