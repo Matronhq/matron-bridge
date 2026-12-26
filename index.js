@@ -7087,6 +7087,8 @@ function reportSessionSendFailure(session, message, { restoreJournalState = fals
     // dispatch failed, so no agent output is coming — clear it or the next boot
     // offers to carry on a turn that never started. A failed steer still has
     // the original turn's output coming, so it must keep that marker and state.
+    // So does a message refused before anything started: the marker may be a
+    // running turn's, or a background job's on an idle session.
     inflightMarker.noteTurnEnd(journalConvoIdFor(session));
     if (restoreJournalState) {
       journalSessionState(session, 'waiting');
@@ -7195,12 +7197,12 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // running, so the open turn record (cleared at its result) counts too.
   if (!foreign && !session.busy && !session.currentTurn && session.foreignTurn) foreignSessions.end(session);
   if (session.codex?.transport === 'app-server' && (session._codexAccountCommandPending || session._codexLoginId)) {
-    return reportSessionSendFailure(session, 'Complete Codex sign-in in your browser first. Enter the device code there, then send your message again after Matron confirms. Use /login cancel to cancel.');
+    return reportSessionSendFailure(session, 'Complete Codex sign-in in your browser first. Enter the device code there, then send your message again after Matron confirms. Use /login cancel to cancel.', { preserveRunningTurn: true });
   }
   const nativeCompact = session.codex?.transport === 'app-server' && contentBlocks.length === 1
     && contentBlocks[0]?.type === 'text' && isCompactCommand(contentBlocks[0].text);
   if (nativeCompact && contentBlocks[0].text.trim() !== '/compact') {
-    return reportSessionSendFailure(session, 'Native Codex compaction does not accept custom instructions. Use /compact by itself.');
+    return reportSessionSendFailure(session, 'Native Codex compaction does not accept custom instructions. Use /compact by itself.', { preserveRunningTurn: true });
   }
 
   const historyText = contentBlocks
@@ -7228,7 +7230,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     const message = nonTextCount > 0
       ? `Can't send ${nonTextCount} non-text attachment(s) in interactive mode yet — PTY input is text-only. Send a text message or switch the session out of iv-mode.`
       : 'Interactive mode needs a text prompt.';
-    return reportSessionSendFailure(session, message);
+    return reportSessionSendFailure(session, message, { preserveRunningTurn: true });
   }
 
   // Reject unsupported Codex inputs before changing activity state or
@@ -7239,6 +7241,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     return reportSessionSendFailure(
       session,
       'Codex programmatic mode needs a text prompt or a saved-file path.',
+      { preserveRunningTurn: true },
     );
   }
 
@@ -7246,7 +7249,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // Typing now would land in that dialog, so refuse before anything changes:
   // the turn the dialog belongs to is still running and stays as it is.
   if (session.iv && permissionDialogHidden(session)) {
-    return reportSessionSendFailure(session, permissionDialogNotice(session, 'Send your message again after that.'));
+    return reportSessionSendFailure(session, permissionDialogNotice(session, 'Send your message again after that.'), { preserveRunningTurn: true });
   }
 
   // The menu is still open while its answer is on its way, so a message typed
