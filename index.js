@@ -10588,7 +10588,13 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     const answer = session.codexPrompts.answer({ text: trimmed, causes });
     if (answer && !asyncQuestion) joinHeldTurn(session, causes);
     if (answer && !asyncQuestion) recordUserAnswer(session, answer);
-    if (!answer) journalPublishNotice(journalConvoIdFor(session), 'Choose one of Codex’s offered options, or use !esc to interrupt.');
+    if (!answer) {
+      journalPublishNotice(journalConvoIdFor(session), 'Choose one of Codex’s offered options, or use !esc to interrupt.');
+      // Refused, not delivered: a caller that keeps what it sent until it
+      // has been taken (a restart note, the Carry on of a held note) must
+      // not count this as sent.
+      return false;
+    }
     return;
   }
 
@@ -10605,7 +10611,8 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
     journalPublishNotice(journalConvoIdFor(session), INCOMPLETE_PROMPT_NOTICE);
-    return;
+    // Refused, not delivered (see the Codex branch above).
+    return false;
   }
 
   if (session.waitingForAnswer) {

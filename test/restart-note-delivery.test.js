@@ -85,6 +85,29 @@ describe('resume note delivery', () => {
     expect(t.cards).toEqual([]);
   });
 
+  it('a note the session refused (the router answered false) is retried, then delivered', async () => {
+    // What deliverRestartNote makes of the router's answer: false is a
+    // refusal (an open approval or an unfinished prompt got a notice
+    // instead), anything else was taken.
+    const router = [false, undefined];
+    const c = clock();
+    const discards = [];
+    const cards = [];
+    createNoteDelivery({
+      deliver: async () => router.shift() !== false,
+      recover: (n) => { cards.push(n.convoId); return true; },
+      discard: (e) => discards.push(e),
+      schedule: c.schedule, cancelTimer: c.cancelTimer, now: c.now,
+    }).start([note('a')], [key(note('a'))]);
+    await c.advance(NOTE_FIRST_DELAY_MS);
+    expect(router).toHaveLength(1);
+    expect(discards).toEqual([]);
+    await c.advance(NOTE_RETRY_MS);
+    expect(router).toHaveLength(0);
+    expect(discards).toHaveLength(1);
+    expect(cards).toEqual([]);
+  });
+
   it('counts a throw and a non-true result as failures, and numbers the attempts', async () => {
     const t = setup({ a: [new Error('boom'), undefined, true] });
     t.delivery.start([note('a')], []);
@@ -412,6 +435,31 @@ describe('a note held back for a background-work card', () => {
     expect(held.peek('c1').text).toBe('n');
   });
 
+  // What the Carry on tap does with the result of its send (index.js
+  // carryOnFromButton), over the real held-note registry.
+  const tap = async (held, convoId, send) => {
+    const note = held.peek(convoId);
+    if (!note) return null;
+    const sent = (await send(note)) !== false;
+    if (sent) held.sent(note);
+    return sent;
+  };
+
+  it('a send the session refused keeps the note for the next Carry on', async () => {
+    const { store } = tmpStore();
+    store.put('c1', 'finish the deploy check');
+    const { held } = boot(store, background);
+    held.carded('c1');
+    // The router answers false when it only posted a notice (an open
+    // approval or an unfinished prompt took the place of the turn).
+    expect(await tap(held, 'c1', async () => false)).toBe(false);
+    expect(held.peek('c1').text).toBe('finish the deploy check');
+    const seen = [];
+    expect(await tap(held, 'c1', async (n) => { seen.push(n.text); })).toBe(true);
+    expect(seen).toEqual(['finish the deploy check']);
+    expect(held.peek('c1')).toBe(null);
+  });
+
   it('a chat with no held note has nothing to take', () => {
     const held = createHeldNotes({});
     held.carded('nope');
@@ -450,6 +498,19 @@ describe('resume note delivery wiring', () => {
     expect(fn).toMatch(/restartNoteTurnText\(note\.text, note\.ageMs, /);
     expect(fn).not.toMatch(/Date\.now\(\)/);
     expect(fn).toMatch(/causes: mergeCauses\(\[bridgeCause\('restart_note'\), note\.causes\]\)/);
+  });
+
+  it('the text router reports a text it only answered with a notice as not delivered', () => {
+    const fn = index.slice(index.indexOf('async function journalRouteTextToSession('));
+    const codex = fn.slice(fn.indexOf('if (session.codexPrompts?.active'), fn.indexOf('const interactiveAnswer ='));
+    expect(codex).toMatch(/if \(!answer\) \{\s*journalPublishNotice\([^\n]*Choose one of Codex[^\n]*\n(\s*\/\/[^\n]*\n)*\s*return false;\s*\}\s*return;\s*\}/);
+    const incomplete = fn.slice(fn.indexOf('INCOMPLETE_PROMPT_NOTICE);'), fn.indexOf('INCOMPLETE_PROMPT_NOTICE);') + 200);
+    expect(incomplete).toMatch(/INCOMPLETE_PROMPT_NOTICE\);\n(\s*\/\/[^\n]*\n)*\s*return false;\n\s*\}/);
+    // Both callers that keep a note until it is taken read false as "not sent".
+    const carry = index.slice(index.indexOf('async function carryOnConvo('), index.indexOf('async function carryOnFromButton'));
+    expect(carry).toMatch(/return result !== false;/);
+    const deliver = index.slice(index.indexOf('async function deliverRestartNote'), index.indexOf('function publishNoteRecoveryCard'));
+    expect(deliver).toMatch(/return result !== false;/);
   });
 
   it('reads the notes with peek and removes them only through the delivery', () => {
