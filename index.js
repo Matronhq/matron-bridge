@@ -4768,13 +4768,13 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // such a hidden dialog may be up.
   iv.inputGuard = () => permissionDialogHidden(session);
   iv.permissionDialogs = session.permissionGated === true;
-  // The user was already told these went in.
+  // The sender of a message was already told that it went in.
   iv.on('enter-withheld', () => session.sendCallback?.(MESSAGE_NOT_SUBMITTED_NOTICE));
   iv.on('answer-not-taken', () => {
     iv.redraw();
     session.sendCallback?.(ANSWER_NOT_TAKEN_NOTICE);
   });
-  iv.on('answer-settled', () => flushWhenMenuCloses(session));
+  iv.on('answer-delivery-ended', () => flushWhenMenuCloses(session));
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
       clearTimeout(session._permHoldTimer);
@@ -5240,7 +5240,7 @@ function maybeResolveInteractivePrompt(session, userText) {
       response: ftResponse,
       text: replyText,
       // The reply goes in via iv.sendText (not sendToSession), so record it
-      // only after that delayed PTY send accepts the text.
+      // only after that delayed PTY send has pressed Enter.
       onDelivered: () => {
         mirrorAnswer(replyText);
         onSent?.();
@@ -12811,21 +12811,23 @@ const MENU_CLOSE_WAIT_MS = 5000;
 // What arrived while a menu's answer was going in waits for the turn to end.
 // A menu the user opened with a slash command has no such end, so look for
 // Claude's idle screen after the answer and deliver then. During a turn Claude
-// does not show that screen.
+// does not show that screen. A later answer starts the look afresh.
 function flushWhenMenuCloses(session) {
   const { iv } = session;
+  const watch = session._menuCloseWatch = {};
   const until = Date.now() + MENU_CLOSE_WAIT_MS;
   let drawn = '';
   const onData = (data) => { drawn = (drawn + data).slice(-32768); };
   iv.on('pty-data', onData);
   const look = () => {
     const closed = isIdleReadyScreen(drawn);
-    if (session.alive && !closed && Date.now() < until) {
+    const current = session.alive && session._menuCloseWatch === watch;
+    if (current && !closed && Date.now() < until) {
       setTimeout(look, MENU_CLOSE_LOOK_MS);
       return;
     }
     iv.off('pty-data', onData);
-    if (session.alive && closed) maybeFlushRoomDelivery(session);
+    if (current && closed) maybeFlushRoomDelivery(session);
   };
   setTimeout(look, MENU_CLOSE_LOOK_MS);
 }
