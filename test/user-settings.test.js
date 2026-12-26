@@ -75,11 +75,11 @@ describe('user settings cache', () => {
   it('accepts home alone from hello, GET or a push and keeps the fields independent', async () => {
     const s = createUserSettings({ baseUrl: 'https://example.com', fetchImpl: async () => res(200, { time_zone: 'UTC' }) });
     expect(s.timeZone()).toBeNull();
-    await s.onHello({ time_zone: 'Europe/Paris' });
+    await s.onHello({ time_zone: 'Europe/Berlin' });
     s.apply({ notices: false });
-    expect(s.snapshot()).toEqual({ notices: false, time_zone: 'Europe/Paris' });
+    expect(s.snapshot()).toEqual({ notices: false, time_zone: 'Europe/Berlin' });
     s.apply({ time_zone: 'bad', notices: true });
-    expect(s.timeZone()).toBe('Europe/Paris');
+    expect(s.timeZone()).toBe('Europe/Berlin');
     await s.refresh();
     expect(s.timeZone()).toBe('UTC');
     s.apply({ time_zone: null });
@@ -89,7 +89,7 @@ describe('user settings cache', () => {
   it('a newer zone wins over a pending GET while the notices field still loads', async () => {
     const s = createUserSettings({ baseUrl: 'https://example.com', fetchImpl: async () => res(200, { time_zone: 'UTC', notices: false }) });
     const pending = s.onHello(null);
-    s.apply({ time_zone: 'Europe/Paris' });
-    expect(await pending).toEqual({ notices: false, time_zone: 'Europe/Paris' });
+    s.apply({ time_zone: 'Europe/Berlin' });
+    expect(await pending).toEqual({ notices: false, time_zone: 'Europe/Berlin' });
   });
 });
