@@ -4774,6 +4774,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     iv.redraw();
     session.sendCallback?.(ANSWER_NOT_TAKEN_NOTICE);
   });
+  iv.on('answer-settled', () => flushWhenMenuCloses(session));
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
       clearTimeout(session._permHoldTimer);
@@ -12146,14 +12147,15 @@ function pendingPeerFor(roomId) {
 // setting busy — without this second check every room message during a
 // resume hold would take the idle branch and be injected individually,
 // defeating coalescing (Task 5 review, finding 9). `waitingForAnswer` and
-// `pendingInteractivePrompt` cover open prompts: the prompt-surfacing paths
+// `pendingInteractivePrompt` cover open prompts, `_pendingPromptAnswerDelivery`
+// one whose answer is still going in: the prompt-surfacing paths
 // deliberately CLEAR busy so the user's answer types into the PTY, and an
 // "idle-branch" room injection there would answer a permission or
 // AskUserQuestion prompt with `[room …] peer: …` (Task 6 review, C2).
 function sessionOccupiedForRoomDelivery(session) {
   return !!session.busy || !!session._awaitingInputReady
     || !!session.waitingForAnswer || !!session.pendingInteractivePrompt
-    || !!session.pendingUnclassifiedPrompt
+    || !!session.pendingUnclassifiedPrompt || !!session._pendingPromptAnswerDelivery
     || effortFlowHoldsInput(session) || signInDialogHoldsInput(session);
 }
 
@@ -12801,6 +12803,31 @@ function maybeFlushRoomDelivery(session) {
   // (lib/pre-reap-handoff.js); it starts a turn, so the inbox waits too.
   if (drainPreReapCompact(session)) return;
   flushRoomInbox(session);
+}
+
+const MENU_CLOSE_LOOK_MS = 500;
+const MENU_CLOSE_WAIT_MS = 5000;
+
+// What arrived while a menu's answer was going in waits for the turn to end.
+// A menu the user opened with a slash command has no such end, so look for
+// Claude's idle screen after the answer and deliver then. During a turn Claude
+// does not show that screen.
+function flushWhenMenuCloses(session) {
+  const { iv } = session;
+  const until = Date.now() + MENU_CLOSE_WAIT_MS;
+  let drawn = '';
+  const onData = (data) => { drawn = (drawn + data).slice(-32768); };
+  iv.on('pty-data', onData);
+  const look = () => {
+    const closed = isIdleReadyScreen(drawn);
+    if (session.alive && !closed && Date.now() < until) {
+      setTimeout(look, MENU_CLOSE_LOOK_MS);
+      return;
+    }
+    iv.off('pty-data', onData);
+    if (session.alive && closed) maybeFlushRoomDelivery(session);
+  };
+  setTimeout(look, MENU_CLOSE_LOOK_MS);
 }
 
 // The room-delivery half of the free gate (lib/room-delivery.js flush +

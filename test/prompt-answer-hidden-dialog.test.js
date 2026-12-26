@@ -10,6 +10,8 @@ import { parseOptionReply } from '../lib/prompt-reply.js';
 import { sendDelayedPromptAnswer, sendPromptPick } from '../lib/prompt-answer-delivery.js';
 import { joinHeldTurn } from '../lib/turn-cause.js';
 import { createWakeHandler } from '../lib/wake-route.js';
+import { createRoomDelivery } from '../lib/room-delivery.js';
+import { isIdleReadyScreen } from '../lib/prompt-detector.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
@@ -1096,6 +1098,55 @@ describe('while an answer is still going in', () => {
     expect(h.told()).toEqual([expect.stringContaining('last answer is still going in')]);
     expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
     expect([h.session.busy, h.session.currentTurn]).toEqual([true, turn]);
+  });
+
+  describe('and a room message arrives', () => {
+    const IDLE = '\x1b[2J\x1b[H❯ \r\n? for shortcuts';
+    const arrive = async () => {
+      const h = await answering();
+      Object.assign(h.context, {
+        signInDialogHoldsInput: () => false, isIdleReadyScreen, setTimeout, Date,
+        maybeFlushRoomDelivery: (s) => { if (!h.context.sessionOccupiedForRoomDelivery(s)) h.rooms.flush(s, 'room'); },
+      });
+      const looks = source.match(/^const MENU_CLOSE_\w+ = .*$/gm)?.join('\n') ?? '';
+      const wired = source.match(/^ {2}(iv\.on\('answer-settled', .*\);)$/m)?.[1] ?? '';
+      const flush = source.includes('function flushWhenMenuCloses(') ? sourceOf('flushWhenMenuCloses') : '';
+      vm.runInContext(`${looks}\n${sourceOf('sessionOccupiedForRoomDelivery')}\n${flush}\nfunction wire(session, iv) { ${wired} }`, h.context);
+      h.context.wire(h.session, h.session.iv);
+      h.injected = vi.fn(() => true);
+      h.rooms = createRoomDelivery({ isBusy: (s) => h.context.sessionOccupiedForRoomDelivery(s), injectTurn: h.injected });
+      h.rooms.deliver(h.session, 'room', { roomId: 'r1', roomTitle: 'Room', from: 'peer', body: 'hello', at: 1 });
+      expect(h.injected).not.toHaveBeenCalled();
+      expect(h.rooms.pendingCount('room')).toBe(1);
+      for (let i = 0; i < 100 && h.writes.length < 2; i++) vi.advanceTimersByTime(10);
+      expect(h.writes).toEqual([DOWN, '\r']);
+      return h;
+    };
+
+    it('delivers it once a menu that ends no turn has closed', async () => {
+      const h = await arrive();
+      vi.advanceTimersByTime(1200);
+      h.draw(IDLE, 1000);
+      expect(h.injected).toHaveBeenCalledOnce();
+      expect(h.injected.mock.calls[0][1]).toContain('hello');
+      expect(h.rooms.pendingCount('room')).toBe(0);
+    });
+
+    it('leaves it for the end of the turn while Claude works on', async () => {
+      const h = await arrive();
+      h.draw('\x1b[2J\x1b[H✻ Working… (esc to interrupt)\r\n? for shortcuts', 8000);
+      h.draw(IDLE, 8000);
+      expect(h.injected).not.toHaveBeenCalled();
+      expect(h.rooms.pendingCount('room')).toBe(1);
+      expect(h.session.iv.listenerCount('pty-data')).toBe(0);
+    });
+
+    it('does not deliver it into the next question', async () => {
+      const h = await arrive();
+      h.draw(`\x1b[2J\x1b[H${rawOf('yes-no')}`, 8000);
+      expect(h.session.pendingInteractivePrompt).toBeTruthy();
+      expect(h.injected).not.toHaveBeenCalled();
+    });
   });
 
   it('holds what comes after !esc until the menu is seen to close', async () => {
