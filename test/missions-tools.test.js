@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { createMissionsClient } from '../lib/missions-client.js';
 import { createMissionsHandlers } from '../lib/missions-tools.js';
 
 function fixture(clientOverrides = {}, handlerOptions = {}) {
@@ -25,6 +26,16 @@ function fixture(clientOverrides = {}, handlerOptions = {}) {
 }
 
 describe('missions handlers', () => {
+  it.each(['', '{"mission":', '{"mission":{"id":"ms_65","num":65}}', '{"mission":{"id":" ","num":64}}'])(
+    'does not cache an invalid managed HTTP 200 response %j', async (body) => {
+      const client = createMissionsClient({ baseUrl: 'http://fixture', fetchImpl: async () => new Response(body) });
+      const { h, session } = fixture(client);
+      const result = await h.join({ roomId: session.roomId, num: 64 }, { spawnId: 'sp1' });
+      expect(session.missionId).toBeUndefined();
+      expect(result.status).toBe(502);
+    },
+  );
+
   it('start: validates title/body, fills convo_id, passes idem key, caches the mission on the session', async () => {
     const { h, client, session } = fixture();
     const emptyTitle = await h.start({ roomId: '!r:s', title: '' });

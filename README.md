@@ -714,6 +714,29 @@ The journal also exposes an HTTP **search API** (`GET /search?q=` on the https b
 
 The `item_*` MCP tools and the `/items` HTTP routes they wrap (the task & decision tracker, described for sessions in `BRIDGE_CLAUDE.md` / `BRIDGE_CODEX.md`) need a matron-journal with the items routes. Against an older journal, the tools answer `journal unreachable` or the routes answer `HTTP 404`.
 
+### Coordinating a project with dependencies
+
+The Coordinator calls `project_intake` once from the user's request. For example, a project can contain a library change, independent documentation, and an integration that depends on the library merge.
+
+```json
+{
+  "project": { "title": "Release the library integration" },
+  "outcomes": [
+    { "key": "library", "title": "Update the library", "checks": [{ "key": "examples", "title": "Run the library examples" }] },
+    { "key": "docs", "title": "Update the documentation" },
+    { "key": "integration", "title": "Integrate the library", "depends_on": [{ "outcome": "library", "gate": "pr_merged" }] }
+  ]
+}
+```
+
+Use the numbers from intake in `project_get` and `agent_session_start`. For each ready mission, pass the displayed `dispatch_attempt`. If a reply is lost, read the project and reuse the same attempt if needed. Project detail identifies the assigned worker after launch. The target Bridge must support `managed_start` so it can reserve the worker before its first turn.
+
+The existing Coordinator setting can approve work on the user's own boxes within the shared hourly limit. Automatic continuation requires one verified user request that created the project and its entire plan. It applies only to the same request or a pending Projects wake within 48 hours of that request. A wake never resets the clock. Changed plans, uncertain or mixed sources and launches requiring user approval go through the ordinary approval card.
+
+The docs mission can start while the library PR waits. The Coordinator uses `project_continuation` with `op: "bind_pr"` to request approval for the exact library PR, head and base. The assigned merge owner verifies the merge on GitHub and reports it with `op: "record_merge"`. The Journal then makes the integration ready to request launch. Merge approval is always separate. For a prerequisite based on a tracker task, use `gate: "task_done"` and the upstream check's key.
+
+After a continuation wake, the Coordinator reads `project_continuation_pending` and each listed project. It acknowledges the observed generation with `op: "ack"` once it has reconciled the project. Set `capacity_wait: true` if ready work has no suitable box.
+
 ### System notice tags
 
 Bridge notices can include `payload.notice` with a `kind`, an `icon`, and a one-line `summary`. Clients can use the optional fields below to render notice state directly.

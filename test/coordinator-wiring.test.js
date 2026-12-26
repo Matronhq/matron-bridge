@@ -243,8 +243,9 @@ describe('agent_session_start mission (source inspection)', () => {
   const tool = askUser.slice(askUser.indexOf("'agent_session_start',"), askUser.indexOf("'restart_session',"));
   it('exposes an optional positive-integer mission and forwards it', () => {
     expect(tool).toMatch(/mission: z\.number\(\)\.int\(\)\.min\(1\)\.optional\(\)/);
-    expect(tool).toContain('async ({ device_id, workdir, task, topic, agent, model, effort, link, mission }) => {');
+    expect(tool).toContain('async ({ device_id, workdir, task, topic, agent, model, effort, link, mission, dispatch_attempt }) => {');
     expect(tool).toContain('...(mission ? { mission } : {})');
+    expect(tool).toContain('...(dispatch_attempt === undefined ? {} : { dispatch_attempt })');
   });
   it('the ack says the new session joins the mission', () => {
     expect(tool).toContain('` The new session joins mission #${mission} from its first turn.`');
@@ -252,9 +253,10 @@ describe('agent_session_start mission (source inspection)', () => {
 });
 
 describe('spawn mission join (source inspection)', () => {
-  it('index wires the RPC start join to the existing missions join handler', () => {
+  it('index forwards managed spawn options through the RPC mission join', () => {
     const cfg = body('const journalRpcHandler = createRpcRequestHandler({', '\n});');
-    expect(cfg).toContain('joinMission: (session, num) => missionsHandlers.join({ roomId: session.roomId, num }),');
+    expect(cfg).toContain('joinMission: (session, num, options) => missionsHandlers.join({ roomId: session.roomId, num }, options),');
+    expect(cfg).toContain('isShuttingDown: () => shuttingDown,');
   });
 });
 

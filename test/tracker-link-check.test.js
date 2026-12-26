@@ -344,10 +344,15 @@ describe('LINK_CHECK_FIELDS', () => {
       'agent-chat-send', 'agent-chat-start', 'briefing/publish',
       'items/close', 'items/comment', 'items/create', 'items/handover', 'items/reopen',
       'missions/close', 'missions/create', 'missions/post', 'missions/start', 'missions/status', 'missions/update',
+      'projects/intake',
       'sharing/shared_item_close', 'sharing/shared_item_comment', 'sharing/shared_item_create', 'sharing/shared_item_reopen',
       'sharing/shared_post', 'sharing/shared_status',
     ].sort());
     expect(LINK_CHECK_FIELDS['items/create']({ title: 'a', body: 'b', x: 'c' })).toEqual(['a', 'b']);
     expect(LINK_CHECK_FIELDS['agent-chat-send']({ message: 'm' })).toEqual(['m']);
+    expect(LINK_CHECK_FIELDS['projects/intake']({
+      project: { title: 'goal', body: 'purpose' },
+      outcomes: [{ title: 'outcome', body: 'brief', checks: [{ title: 'check', body: 'instructions' }] }],
+    })).toEqual(['goal', 'purpose', 'outcome', 'brief', 'check', 'instructions']);
   });
 });

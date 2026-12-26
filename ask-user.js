@@ -13,7 +13,8 @@ import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHan
 import { formatStartAck, formatCreateAck, formatMilestoneAck, formatMissionDetail, missionLine, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck } from './lib/missions-format.js';
 import { formatSearchAll } from './lib/search-format.js';
 import { missionIdemKey, itemIdemKey } from './lib/missions-idem.js';
-import { projectLine, formatProjectList, formatProjectDetail, formatProjectCreateAck, formatProjectStatusAck, formatProjectMergeAck, formatProjectBlocked, formatProjectJournalError } from './lib/projects-format.js';
+import { projectLine, formatProjectList, formatProjectDetail, formatProjectCreateAck, formatProjectStatusAck, formatProjectMergeAck, formatProjectBlocked, formatProjectJournalError, formatProjectIntakeAck, formatProjectContinuationPending, formatProjectContinuationAck } from './lib/projects-format.js';
+import { projectContinuationArgs, projectIntakeArgs } from './lib/project-continuation-schema.js';
 import { formatMemoryList, formatMemoryDetail, formatSaveAck, formatDeleteAck, formatRecall } from './lib/memory-format.js';
 import { formatReminderLine, REMINDER_ID_STRING } from './lib/reminder-tools.js';
 import { rosterLine } from './lib/roster-format.js';
@@ -595,21 +596,29 @@ server.tool(
     effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Claude: low…max; Codex: minimal…xhigh. Omit for the box\'s default unless the user asked, or the task plainly needs more or less thinking.'),
     link: z.boolean().optional().describe('true = a chat room with the new session, which reports its outcome there. Only when you need its results back here.'),
     mission: z.number().int().min(1).optional().describe('Mission the new session joins before its first turn, e.g. one from mission_create'),
+    dispatch_attempt: z.number().int().min(1).optional().describe('For a ready managed mission, use its dispatch_attempt from project_get. Repeat the same attempt if checking a lost reply.'),
   },
-  async ({ device_id, workdir, task, topic, agent, model, effort, link, mission }) => {
+  async ({ device_id, workdir, task, topic, agent, model, effort, link, mission, dispatch_attempt }) => {
     try {
       const postRes = await bridgeFetch(`${BRIDGE_API}/agent-session-start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomId: ROOM_ID, device_id, workdir, task, ...(topic ? { topic } : {}), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(link === true ? { link: true } : {}), ...(mission ? { mission } : {}) }),
+        body: JSON.stringify({ roomId: ROOM_ID, device_id, workdir, task, ...(topic ? { topic } : {}), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(link === true ? { link: true } : {}), ...(mission ? { mission } : {}), ...(dispatch_attempt === undefined ? {} : { dispatch_attempt }) }),
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
         return { content: [{ type: 'text', text: `agent_session_start failed: ${data.error || `HTTP ${postRes.status}`}` }] };
       }
       const waking = data.target_waking === true
-        ? ' The target box is asleep and is being woken: the session starts once the user approves and the box is up, which takes a few minutes for a cold start — a slow outcome is not a failure.'
+        ? (dispatch_attempt === undefined
+          ? ' The target box is asleep and is being woken: the session starts once the user approves and the box is up, which takes a few minutes for a cold start — a slow outcome is not a failure.'
+          : ' The target box is waking. A cold start can take a few minutes.')
         : '';
+      if (dispatch_attempt !== undefined) {
+        const state = data.spawn_state ?? 'unknown';
+        const receipt = data.replayed ? 'Existing' : 'Recorded';
+        return { content: [{ type: 'text', text: `${receipt} spawn request ${data.spawn_id} for mission #${mission}, attempt ${dispatch_attempt}. Journal state ${state}.${waking} Read the project to reconcile the outcome.` }] };
+      }
       const joins = mission ? ` The new session joins mission #${mission} from its first turn.` : '';
       return { content: [{ type: 'text', text: `Spawn request ${data.spawn_id} sent — awaiting the user's approval.${joins}${waking} Continue your own work; the outcome will arrive as a later turn.` }] };
     } catch (err) {
@@ -1798,9 +1807,30 @@ server.tool(
 
 server.tool(
   'project_get',
-  "Read a project: its missions with their status, items awaiting the user across them, the latest milestones and sessions per box. Default: the project of this conversation's current mission.",
+  "Read a project's missions, items awaiting the user, latest milestones and sessions per box. For managed work, also shows which missions are ready, their prerequisites, and the current continuation generation. Default: this conversation's current project.",
   { num: z.number().int().min(1).optional().describe("A project number; omit for the project of this conversation's current mission") },
   async (args) => callProjects('get', args, formatProjectDetail),
+);
+
+server.tool(
+  'project_intake',
+  'File all known outcomes of one user request in one project before assigning work. The Coordinator only. Replay with the same source and plan returns the original project, missions and checks. Refer to a required check by outcome and check key, or require the merge of the other outcome’s pull request.',
+  projectIntakeArgs,
+  async (args) => callProjects('intake', args, formatProjectIntakeAck),
+);
+
+server.tool(
+  'project_continuation_pending',
+  'List projects with changes awaiting reconciliation. The Coordinator only. Read each with project_get before acting.',
+  {},
+  async (args) => callProjects('continuation_pending', args, formatProjectContinuationPending),
+);
+
+server.tool(
+  'project_continuation',
+  'Use bind_pr for scoped merge approval. An assigned merge owner uses record_merge after verifying the exact merge on GitHub. The Coordinator uses ack after reconciling the observed generation, or sets capacity_wait when ready work has no suitable box.',
+  projectContinuationArgs,
+  async (args) => callProjects('continuation', args, (d) => formatProjectContinuationAck(d, args.op)),
 );
 
 server.tool(

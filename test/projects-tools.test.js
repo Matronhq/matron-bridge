@@ -28,6 +28,51 @@ function fixture(clientOverrides = {}, opts = {}) {
 }
 
 describe('projects handlers', () => {
+  it('keeps intake tied to the active Coordinator conversation and disambiguates batched input', async () => {
+    const { h, client, session } = fixture({ intake: vi.fn(async () => ({ status: 201, data: {} })) });
+    const intake = { roomId: '!r:s', convo_id: 'other', project: { title: 'Release' }, outcomes: [{ key: 'a', title: 'Ship' }] };
+    expect((await h.intake(intake)).status).toBe(403);
+    expect(client.intake).not.toHaveBeenCalled();
+    session.coordinator = true;
+    session.currentTurn = { causes: [{ kind: 'alert' }, { kind: 'user_message', ref: 'other:3' }] };
+    expect((await h.intake(intake)).status).toBe(400);
+    session.currentTurn.causes.push({ kind: 'user_message', ref: 'c1:12' }, { kind: 'user_message', ref: 'c1:13' });
+    expect((await h.intake(intake)).status).toBe(400);
+    session.currentTurn.causes.pop();
+    expect((await h.intake(intake)).status).toBe(201);
+    expect(client.intake).toHaveBeenLastCalledWith({
+      convo_id: 'c1', source_seq: 12, causes: session.currentTurn.causes, project: intake.project, outcomes: intake.outcomes,
+    });
+    const forged = { ...intake, source_seq: 7, causes: [{ kind: 'user_message', ref: 'c1:7' }] };
+    expect((await h.intake(forged)).status).toBe(201);
+    expect(client.intake).toHaveBeenLastCalledWith(expect.objectContaining({ source_seq: 7, causes: session.currentTurn.causes }));
+    session.lastTurnCauses = forged.causes;
+    session.currentTurn = null;
+    expect((await h.intake(forged)).status).toBe(201);
+    expect(client.intake.mock.lastCall[0]).not.toHaveProperty('causes');
+  });
+
+  it('gates scheduling to the Coordinator and uses the worker’s own identity for merge evidence', async () => {
+    const { h, client, session } = fixture({
+      continuationPending: vi.fn(async () => ({ status: 200, data: { projects: [] } })),
+      continuation: vi.fn(async () => ({ status: 403, data: { error: 'forbidden' } })),
+    });
+    const action = { roomId: '!r:s', convo_id: 'other', num: 70 };
+    expect((await h.continuation_pending(action)).status).toBe(403);
+    expect((await h.continuation({ ...action, op: 'ack', generation: 5 })).status).toBe(403);
+    expect(client.continuation).not.toHaveBeenCalled();
+    const report = { op: 'record_merge', mission: 61, pr: 'https://github.com/alice/demo/pull/1', base: 'main', head: 'a'.repeat(40),
+      state: 'MERGED', merged_at: '2026-01-01T12:00:00Z', merge_commit: 'b'.repeat(40) };
+    expect((await h.continuation({ ...action, ...report, state: 'CLOSED' })).status).toBe(400);
+    expect((await h.continuation({ ...action, ...report })).status).toBe(403);
+    expect(client.continuation).toHaveBeenLastCalledWith(70, { ...report, convo_id: 'c1' });
+    session.coordinator = true;
+    expect((await h.continuation_pending(action)).status).toBe(200);
+    expect(client.continuationPending).toHaveBeenLastCalledWith('c1');
+    await h.continuation({ ...action, op: 'ack', generation: 5, capacity_wait: true });
+    expect(client.continuation).toHaveBeenLastCalledWith(70, { convo_id: 'c1', op: 'ack', generation: 5, capacity_wait: true });
+  });
+
   it('session guards: 400 no roomId, 404 unknown session, 409 no convo yet', async () => {
     const { h, session } = fixture();
     expect((await h.list({})).status).toBe(400);

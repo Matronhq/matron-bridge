@@ -77,7 +77,8 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     tmpDir = mkdtempSync(path.join(tmpdir(), 'matron-journal-it-'));
     dbPath = path.join(tmpDir, 'matron.db');
 
-    execFileSync('node', ['bin/matron-admin.js', 'user', 'add', 'itest', '--password', 'itest-pw-12345'], {
+    execFileSync('node', ['bin/matron-admin.js', 'user', 'add', 'itest', '--password-stdin'], {
+      input: 'itest-pw-12345\n',
       cwd: MATRON_DIR,
       env: { ...process.env, MATRON_DB: dbPath },
     });
@@ -283,6 +284,7 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     // FK-style check in journal.js append()) — exactly like a real bridge
     // session existing before Matron replies into it.
     pub1.upsertConvo(convoId, { title: 'Return-path integration convo', sessionState: 'running' });
+    await waitFor(() => delivered1.some(f => f.convo_id === convoId));
 
     const client = await connectClient();
     client.send({ op: 'send', convo_id: convoId, type: 'text', payload: { body: 'hello from matron' } });
@@ -370,16 +372,18 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     pub.upsertConvo(convoId, { title: 'Activity ephemeral probe', sessionState: 'running' });
     await waitFor(() => viewerFrames.some(f => f.kind === 'journal' && f.convo_id === convoId));
 
+    // Viewing a new conversation first delivers the Journal's idle catch-up.
+    const activities = () => viewerFrames.filter(f => f.kind === 'ephemeral' && f.convo_id === convoId && f.activity);
+    await waitFor(() => activities().length > 0);
+    expect(activities()[0].activity.state).toBe('idle');
+
     pub.publishActivity(convoId, 'tool', 'rake test:run');
-
-    await waitFor(() => viewerFrames.some(f => f.kind === 'ephemeral' && f.convo_id === convoId));
+    await waitFor(() => activities().length > 1);
     await delay(300); // full hub coalesce window (200ms) + margin, so an absence assertion is meaningful
-
-    const viewerEphemerals = viewerFrames.filter(f => f.kind === 'ephemeral' && f.convo_id === convoId);
-    expect(viewerEphemerals.length).toBe(1);
-    expect(viewerEphemerals[0]).toMatchObject({
-      kind: 'ephemeral', convo_id: convoId, activity: { state: 'tool', detail: 'rake test:run' },
-    });
+    expect(activities().map(f => f.activity)).toMatchObject([
+      { state: 'idle' },
+      { state: 'tool', detail: 'rake test:run' },
+    ]);
 
     const bystanderEphemerals = bystanderFrames.filter(f => f.kind === 'ephemeral' && f.convo_id === convoId);
     expect(bystanderEphemerals.length).toBe(0);

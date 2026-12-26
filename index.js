@@ -270,7 +270,7 @@ import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
-import { createRpcRequestHandler } from './lib/journal-rpc.js';
+import { createRpcRequestHandler, MANAGED_START_FEATURE } from './lib/journal-rpc.js';
 import { loadBridgePlugins } from './lib/bridge-plugins.js';
 import { createLocalMemories } from './lib/local-memories.js';
 import { buildActivity, buildLimits, buildDisk } from './lib/spawn-capacity.js';
@@ -1790,7 +1790,7 @@ const journalPublisher = createJournalPublisher({
   // approval_kinds: said only by a box whose keys file pins at least one
   // browser passkey. The journal then hands this box a passkey's signed tap
   // to check (lib/approval-gate.js); to every other box it never does.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE], ...approvalKindsReport(approvalGate) }),
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, MANAGED_START_FEATURE], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   // The display mode in them can pick the silent notice kinds (noticeSilent).
@@ -2233,7 +2233,7 @@ const subagentRunningStore = createSubagentRunningStore({ log: console });
 // origin-room replies — an RPC start has no origin chat room. Returns the
 // session; the RPC handler answers with its claudeSessionId (the journal
 // convo id — NOT the room key, which is bridge-internal).
-function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = null, effort = null }) {
+function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = null, effort = null, requireWorkdir = false }) {
   const sessionRoomId = newSessionConvoId();
   const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
   const sessionSendButtons = (prompt, buttons, mode, payload) =>
@@ -2244,6 +2244,7 @@ function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = n
   // carries session.agent, so nothing extra to persist for it here.
   const session = createSession(sessionRoomId, workdir, undefined, {
     mcpExtras,
+    ...(requireWorkdir ? { requireWorkdir } : {}),
     ...(model ? { model } : {}),
     ...(agent ? { agent } : {}),
     // A Claude-only level the RPC handler validated: the spawn's --effort,
@@ -2357,10 +2358,11 @@ const journalRpcHandler = createRpcRequestHandler({
   approvals: approvalPaths,
   boxLock,
   accountLocked: () => accountLock.isLocked(),
+  isShuttingDown: () => shuttingDown,
   // Spawn onto a mission: join the new conversation before its opening turn
   // (lib/journal-rpc.js start). Late-bound — missionsHandlers is constructed
   // further down; this only runs once the socket is live.
-  joinMission: (session, num) => missionsHandlers.join({ roomId: session.roomId, num }),
+  joinMission: (session, num, options) => missionsHandlers.join({ roomId: session.roomId, num }, options),
   // Fable-limit fallback (lib/fable-fallback.js): a no-model start on a box
   // whose Fable weekly meter is spent runs on Opus instead of stalling on
   // its first turn. Late-bound like joinMission (usageLimitsCache is
@@ -3385,15 +3387,15 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
 }
 
 function createSession(roomId, workdir, resumeSessionId, options = {}) {
-  // A removed bridge-made worktree is refused by the callers that resume or
-  // replace a session, BEFORE they destroy anything; createSession itself
-  // never throws for it.
+  // Callers that resume or replace a session refuse a removed worktree
+  // before they destroy anything.
   // A persisted workdir can stop existing between spawns (repo renamed,
   // worktree pruned). Node reports a missing spawn cwd as `spawn claude
   // ENOENT`, so degrade to a fallback dir here — before any agent branch —
   // instead of letting every spawn path discover it the hard way.
   const guarded = resolveSpawnCwd(expandHome(workdir || DEFAULT_WORKDIR), [DEFAULT_WORKDIR, os.homedir()]);
   if (guarded.fellBack) {
+    if (options.requireWorkdir) throw Object.assign(new Error('the requested workdir is unavailable'), { code: 'bad_workdir' });
     console.warn(`[spawn-guard] workdir ${guarded.missing} no longer exists for ${roomId}; using ${guarded.cwd}`);
     Promise.resolve(sendToRoom(roomId, `Workdir ${guarded.missing} no longer exists — using ${guarded.cwd} instead. Use !workdir to move the session.`)).catch(() => {});
   }
@@ -12761,6 +12763,9 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
       postControlNotice(session, controlNotice(params, { error: plan.detail || plan.code, agent: session.agent }), controlNoticeKind(params.action), { failed: true });
       return { ok: false, error: { code: plan.code, ...(plan.detail ? { detail: plan.detail } : {}) } };
     case 'park':
+      if (plan.slot.kind === 'project_continuation' && session._deferredControls?.project_continuation) {
+        return { ok: true, result: { applied: 'deferred', box } };
+      }
       // The id is what the drain settles by: a print-mode recreate rebuilds
       // the session (and its restored slots) from persisted JSON, so object
       // identity cannot tell "the slot I applied" from "a newer one".
@@ -14883,7 +14888,7 @@ const searchHandlers = createSearchHandlers({
   client: missionsClient,
 });
 
-// The seven project_* tool routes (lib/projects-tools.js), mounted below.
+// The project_* tool routes (lib/projects-tools.js), mounted below.
 // project_get with no num reads this conversation's current mission through
 // the missions resolver (one cache). project_close / project_merge are the
 // Coordinator's: the same test as the consent tools — the spawn-time flag,
@@ -15899,11 +15904,11 @@ const apiServer = createServer(async (req, res) => {
         return;
       }
 
-      // The seven project_* tool routes; same one-matcher allowlist shape.
-      const projectsRoute = url.pathname.match(/^\/projects\/(list|get|create|update|status|close|merge)$/);
+      // The project_* tool routes; same one-matcher allowlist shape.
+      const projectsRoute = url.pathname.match(/^\/projects\/(list|get|create|update|status|close|merge|intake|continuation_pending|continuation)$/);
       if (projectsRoute) {
         const name = projectsRoute[1];
-        await respondAgentChatRoute(res, data, projectsHandlers[name],
+        await respondAgentChatRoute(res, data, linkChecked(`projects/${name}`, projectsHandlers[name]),
           (status, b) => debug(`projects/${name} ${status} ${b.error || (b.project ? `#${b.project.num ?? '?'}` : b.projects ? `${b.projects.length} projects` : 'ok')}`));
         return;
       }

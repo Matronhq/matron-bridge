@@ -49,4 +49,21 @@ describe('createProjectsClient', () => {
     const none = createProjectsClient({ baseUrl: '', token: 't', fetchImpl });
     expect(await none.get(1)).toEqual({ status: 0, data: { error: 'journal unreachable' } });
   });
+
+  it('routes intake and continuation with the same Journal authentication', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ status: 200, body: {} }));
+    const c = createProjectsClient({ baseUrl: 'https://j', token: 't', fetchImpl });
+    const intake = { convo_id: 'c1', source_seq: 2, project: { title: 'Release' }, outcomes: [] };
+    const ack = { convo_id: 'c1', op: 'ack', generation: 1, capacity_wait: true };
+    await c.intake(intake);
+    await c.continuationPending('c1');
+    await c.continuation(70, ack);
+    expect(calls.map((x) => [x.init.method, x.url, x.init.headers.Authorization])).toEqual([
+      ['POST', 'https://j/projects/intakes', 'Bearer t'],
+      ['GET', 'https://j/projects/continuation?convo_id=c1', 'Bearer t'],
+      ['POST', 'https://j/projects/70/continuation', 'Bearer t'],
+    ]);
+    expect(JSON.parse(calls[0].init.body)).toEqual(intake);
+    expect(JSON.parse(calls[2].init.body)).toEqual(ack);
+  });
 });
