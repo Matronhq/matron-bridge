@@ -5,9 +5,9 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InteractiveSession } from '../lib/interactive-session.js';
-import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
+import { cancelInteractivePrompt, promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
 import { parseOptionReply } from '../lib/prompt-reply.js';
-import { sendDelayedPromptAnswer } from '../lib/prompt-answer-delivery.js';
+import { sendDelayedPromptAnswer, sendPromptPick } from '../lib/prompt-answer-delivery.js';
 import { joinHeldTurn } from '../lib/turn-cause.js';
 import { createWakeHandler } from '../lib/wake-route.js';
 
@@ -17,7 +17,7 @@ function sourceOf(name) {
   if (start === -1) throw new Error(`function ${name} not found in index.js`);
   return source.slice(start, source.indexOf('\n}\n', start) + 2);
 }
-const notices = source.match(/^const (PERMISSION_(CARD_WAITING|ANSWER_PENDING|JUST_ASKED)|PROMPT_(OFF_SCREEN|SCREEN_CHANGING)|ANSWER_NOT_TAKEN|MESSAGE_NOT_SUBMITTED)_NOTICE = .*$/gm).join('\n');
+const notices = source.match(/^const (PERMISSION_(CARD_WAITING|ANSWER_PENDING|JUST_ASKED)|PROMPT_(OFF_SCREEN|SCREEN_CHANGING)|ANSWER_(NOT_TAKEN|GOING_IN)|MESSAGE_NOT_SUBMITTED)_NOTICE = .*$/gm).join('\n');
 
 const numbered = {
   id: 'older', kind: 'numbered', question: 'Which one?', questionComplete: true,
@@ -38,17 +38,22 @@ const MENUS = [
 ];
 const rawOf = (kind) => MENUS.find(([k]) => k === kind)[1];
 
+// The text field a free-text option opens once Enter takes it.
+const FIELD = '\x1b[2J\x1b[H❯ ';
+
 // A terminal whose Claude reacts to keys the way the real one does: Down moves
 // the cursor and redraws the two rows it touches, 'y' is echoed, a digit closes
-// the menu. Only what changed is drawn.
+// the menu. Only what changed is drawn, except after a new terminal size: then
+// Claude draws `screen`, its whole screen, if the test gives it one.
 function makeTerminal(raw = null) {
   const writes = [];
   const tail = new EventEmitter();
   tail.stop = () => Promise.resolve();
   let feed;
-  const claude = { row: 0, reacts: true };
+  const claude = { row: 0, reacts: true, screen: null };
   const pty = {
-    cols: 120, rows: 40, resize: vi.fn(),
+    cols: 120, rows: 40,
+    resize: vi.fn((cols) => { if (claude.screen && cols === 120) setTimeout(() => feed(claude.screen), 10); }),
     onData(cb) { feed = cb; }, onExit() {},
     write(d) {
       writes.push(d);
@@ -76,7 +81,7 @@ function setup(prompt) {
   const session = { alive: true, roomId: 'room', iv, pendingInteractivePrompt: prompt, sendCallback: vi.fn() };
   const explicit = {
     console: { log() {}, warn() {} },
-    promptButtons, promptResponseForButton, resolveInteractivePromptChoice, parseOptionReply, INCOMPLETE_PROMPT_NOTICE,
+    promptButtons, promptResponseForButton, resolveInteractivePromptChoice, parseOptionReply, INCOMPLETE_PROMPT_NOTICE, sendPromptPick,
     permissionDialogHidden: () => dialog.hidden,
     permissionRegistry: { pendingFor: () => dialog.unanswered, waitingFor: () => dialog.unanswered },
     dispatchJournalBridgeCommand: async () => false,
@@ -446,6 +451,24 @@ describe('answers that need more than one digit, or no Enter', () => {
     expect(elsewhere.writes).toEqual(['2']);
   });
 
+  it('logs it when the menu keeps drawing until it stops looking, and only then', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      for (const [drawn, busy, lines] of [[MOVED, '\x1b[?25l', 1], ['\x1b[2K\x1b[1A● Answered', '\r✻ Working…', 0]]) {
+        log.mockClear();
+        const h = moving();
+        h.answer();
+        h.draw(drawn, 100);
+        for (let i = 0; i < 120; i++) h.draw(busy, 100);
+        expect(h.writes).toEqual(['2']);
+        expect(h.notTaken).not.toHaveBeenCalled();
+        expect(log.mock.calls.map((c) => c[0])).toEqual(Array(lines).fill(expect.stringContaining('no Enter sent, the menu kept drawing')));
+      }
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('answers with Enter alone the second time, when the cursor is on the option already', () => {
     const h = moving();
     h.iv.inputGuard = () => h.guard === true;
@@ -474,6 +497,15 @@ describe('answers that need more than one digit, or no Enter', () => {
     vi.advanceTimersByTime(1000);
     expect(writes).toEqual([DOWN, '\r']);
     expect(iv.sendText('and then run the tests')).toBe(true);
+  });
+
+  it('takes one answer at a time', () => {
+    const { iv, writes } = makeTerminal(rawOf('arrow menu'));
+    // Nothing is drawn for these keys, so the menu still looks unanswered.
+    expect(iv.respondToPrompt({ kind: 'arrow-menu', key: '0' })).toBe(true);
+    expect(iv.respondToPrompt({ kind: 'arrow-menu', key: '1' })).toBe(false);
+    vi.advanceTimersByTime(3000);
+    expect(writes).toEqual(['\r']);
   });
 
   it('does not say so for a free-text option, which the digit only has to reach', () => {
@@ -512,6 +544,12 @@ describe('answers that need more than one digit, or no Enter', () => {
       claude.reacts = false;
       iv.respondToPrompt({ kind, key: kind === 'numbered' ? String(option + 1) : String(option) });
       draw(drawn, 1000);
+      // After an Enter, only once Claude has drawn everything again.
+      if (iv.chosenOptionFocused() !== (option === picked)) {
+        claude.screen = FIELD;
+        iv.redraw();
+        vi.advanceTimersByTime(1000);
+      }
       expect(iv.chosenOptionFocused()).toBe(option === picked);
       if (kind === 'arrow-menu') expect(writes).toEqual(option === picked ? [DOWN, '\r'] : []);
     }
@@ -629,6 +667,7 @@ describe('answers that need more than one digit, or no Enter', () => {
   it('types free text only once the option has had its Enter', () => {
     for (const drawn of [null, NEXT_QUESTION]) {
       const h = makeTerminal('Which one?\r\n❯ First\r\n  Type something else\r\n');
+      h.claude.screen = FIELD;
       const [onDelivered, onError] = [vi.fn(), vi.fn()];
       sendDelayedPromptAnswer({ iv: h.iv }, { response: { kind: 'arrow-menu', key: '1' }, text: 'use both', onDelivered, onError });
       vi.advanceTimersByTime(20);
@@ -646,11 +685,12 @@ describe('answers that need more than one digit, or no Enter', () => {
     lettered: ['Which one?\r\n❯ a) First\r\n  b) Type something else\r\n', 'b'],
   };
   // A free-text answer on its way to a menu Claude shows, and what came of it.
-  function freeText(kind, { reacts = true } = {}) {
+  function freeText(kind, { reacts = true, screen = FIELD } = {}) {
     const [raw, key] = FREE_TEXT[kind];
     const h = makeTerminal(raw);
     expect(h.iv.detector.shown.kind).toBe(kind);
     h.claude.reacts = reacts;
+    h.claude.screen = screen;
     const [notTaken, onDelivered, onError] = [vi.fn(), vi.fn(), vi.fn()];
     h.iv.on('answer-not-taken', notTaken);
     const session = { iv: h.iv };
@@ -658,13 +698,15 @@ describe('answers that need more than one digit, or no Enter', () => {
     return { ...h, session, calls: () => [notTaken, onDelivered, onError].map((f) => f.mock.calls.length) };
   }
 
-  it.each(['numbered', 'arrow-menu'])('tells the user once when a %s menu never reaches the free-text option', (kind) => {
+  it.each(['numbered', 'arrow-menu'])('tells the user once when a %s menu never reaches the free-text option', async (kind) => {
     const h = freeText(kind, { reacts: false });
+    const { outcome } = h.session._pendingPromptAnswerDelivery;
     vi.advanceTimersByTime(15000);
     expect(h.writes).toHaveLength(1);
     expect(h.calls()).toEqual([1, 0, 0]);
     // Left set, it would refuse to switch agents (lib/agent-handoff.js).
     expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+    expect(await outcome).toBe(false);
   });
 
   it('types free text when a lettered option is highlighted, and only then', () => {
@@ -678,14 +720,64 @@ describe('answers that need more than one digit, or no Enter', () => {
   });
 
   it('types free text into the field that Enter opened, but not into another question', () => {
-    for (const next of ['\x1b[2J\x1b[H❯ ', '\x1b[2J\x1b[HWhich runner?\r\n❯ Vitest\r\n  Jest\r\n']) {
-      const h = freeText('arrow-menu');
+    for (const next of [FIELD, '\x1b[2J\x1b[HWhich runner?\r\n❯ Vitest\r\n  Jest\r\n']) {
+      const h = freeText('arrow-menu', { screen: next });
       while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
       h.draw(next, 5000);
       const opened = next.endsWith('❯ ');
       expect(h.writes).toEqual(opened ? [DOWN, '\r', expect.stringContaining('use both'), '\r'] : [DOWN, '\r']);
       expect(h.calls()).toEqual(opened ? [0, 1, 0] : [0, 0, 1]);
     }
+  });
+
+  // Only what differs from the menu before is drawn, so the detector cannot
+  // read it. Drawn in full, it can.
+  it.each([
+    ['a question it can read', '\x1b[2J\x1b[HWhich runner?\r\n❯ Vitest\r\n  Jest\r\n'],
+    ['a menu it cannot read', `\x1b[2J\x1b[HWhich runner?\r\n❯ 1. Vitest\r\n  2. ${'Jest, with a very long description '.repeat(4)}\r\n  3. Other\r\n`],
+    ['nothing at all', null],
+  ])('types no free text into a question drawn only in part after that Enter: drawn again, it is %s', (_, screen) => {
+    const h = freeText('arrow-menu', { screen });
+    const asked = vi.fn();
+    h.iv.on('prompt', asked);
+    while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
+    h.draw(NEXT_QUESTION, 8000);
+    expect(h.writes).toEqual([DOWN, '\r']);
+    expect(h.calls()).toEqual([0, 0, 1]);
+    // A question that was read is shown once, not once more for the refusal.
+    expect(asked).toHaveBeenCalledTimes(screen?.includes('  Jest') ? 1 : 0);
+  });
+
+  it('types free text into the same menu drawn again, if the cursor stayed on the option', () => {
+    for (const kind of ['lettered', 'arrow-menu']) {
+      for (const stayed of [true, false]) {
+        const menu = FREE_TEXT[kind][0];
+        const again = `\x1b[2J\x1b[H${stayed ? menu.replace('❯', ' ').replace(/ {2}(?=(b\) )?Type)/, '❯ ') : menu}`;
+        const h = freeText(kind, { screen: again, reacts: kind === 'arrow-menu' });
+        const asked = vi.fn();
+        h.iv.on('prompt', asked);
+        if (kind === 'lettered') h.draw('\r\x1b[2C❯\x1b[4Gb) Type something else', 10);
+        for (let i = 0; i < 300 && !h.writes.includes('\r'); i++) vi.advanceTimersByTime(10);
+        h.draw(again, 8000);
+        expect(h.writes.slice(2)).toEqual(stayed ? [expect.stringContaining('use both'), '\r'] : []);
+        expect(h.calls()).toEqual(stayed ? [0, 1, 0] : [0, 0, 1]);
+        // Taken as the field, it is not asked in the chat again.
+        expect(asked.mock.calls.length > 0).toBe(!stayed);
+        if (kind !== 'lettered') continue;
+        // The next time it is a question like any other.
+        h.iv.redraw();
+        vi.advanceTimersByTime(1000);
+        expect(asked).toHaveBeenCalled();
+      }
+    }
+  });
+
+  it('types no free text into another question with its cursor on an option of the same name', () => {
+    const h = freeText('lettered', { reacts: false });
+    h.draw('\r\x1b[2C❯\x1b[4Gb) Type something else', 500);
+    h.draw('\x1b[2J\x1b[HWhich runner?\r\n  a) Vitest\r\n❯ b) Type something else\r\n', 5000);
+    expect(h.writes).toEqual(['b', '\r']);
+    expect(h.calls()).toEqual([0, 0, 1]);
   });
 
   it('gives Claude a moment after that Enter, and waits while it still draws', () => {
@@ -700,7 +792,7 @@ describe('answers that need more than one digit, or no Enter', () => {
   });
 
   it('has the question drawn again when the text could not go in', () => {
-    const h = freeText('arrow-menu');
+    const h = freeText('arrow-menu', { screen: null });
     while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
     for (let i = 0; i < 30 && !h.pty.resize.mock.calls.length; i++) h.draw('\r✻ Working…', 100);
     vi.advanceTimersByTime(50);
@@ -920,6 +1012,7 @@ describe('a second answer after the Enter of the first was held back', () => {
     await h.context.journalRouteTextToSession(h.session, 'use both');
     h.holdBack();
     expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+    h.claude.screen = FIELD;
     await h.context.journalRouteTextToSession(h.session, 'use both');
     vi.advanceTimersByTime(4000);
     expect(h.writes).toEqual([...taken, expect.stringContaining('use both'), '\r']);
@@ -930,14 +1023,96 @@ describe('a second answer after the Enter of the first was held back', () => {
     const h = start();
     const wake = createWakeHandler({
       convoId: 'convo', text: '2', findSession: () => h.session, resumeConvo: () => null, publishNotice() {},
-      routeText: (session, text) => h.context.journalRouteTextToSession(session, text, { bridgeOrigin: true }),
+      routeText: (session, text) => h.context.journalRouteTextToSession(session, text, { bridgeOrigin: true, untilDelivered: true }),
       isPending: (session) => !!(session.busy || session.queuedMessages?.length || session._resumeOutbox?.length),
     });
-    expect((await wake()).body).toEqual({ ok: true, resumed: false });
+    // The first one's Enter was held back, so it was not delivered.
+    let result = wake();
+    await vi.advanceTimersByTimeAsync(0);
     h.holdBack();
-    expect((await wake()).body).toEqual({ ok: true, resumed: false });
-    vi.advanceTimersByTime(3000);
+    expect((await result).status).toBe(503);
+    result = wake();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await result).body).toEqual({ ok: true, resumed: false });
     expect(h.writes).toEqual(taken);
+  });
+
+  it.each([['typed', 'yes, and once more'], ['tapped', null]])('records and confirms only the one that went in (%s)', async (_, note) => {
+    const h = start();
+    const answer = () => (note ? h.context.journalRouteTextToSession(h.session, '2')
+      : h.context.journalOnPromptReply(h.session, { choice: promptButtons(h.session.pendingInteractivePrompt).buttons[1].value }, { seq: 1, convoId: 'convo' }));
+    await answer();
+    expect(h.session._pendingPromptAnswerDelivery).toBeTruthy();
+    h.holdBack();
+    expect(h.context.recordUserAnswer).not.toHaveBeenCalled();
+    expect(h.told().filter((t) => t.startsWith('→ Sent'))).toEqual([]);
+    await answer();
+    vi.advanceTimersByTime(3000);
+    expect(h.context.recordUserAnswer).toHaveBeenCalledOnce();
+    expect(h.told().filter((t) => t.startsWith('→ Sent'))).toHaveLength(note ? 1 : 0);
+    expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+  });
+});
+
+// Until its Enter is in, an answered menu is still open.
+describe('while an answer is still going in', () => {
+  const answering = async () => {
+    const h = setup(null);
+    h.dialog.hidden = false;
+    h.dialog.unanswered = 0;
+    h.session.iv.detector.on('prompt', (p) => { h.session.pendingInteractivePrompt = p; });
+    h.draw(rawOf('arrow menu'));
+    await h.context.journalRouteTextToSession(h.session, '2');
+    vi.advanceTimersByTime(20);
+    expect(h.writes).toEqual([DOWN]);
+    return h;
+  };
+  const rescue = async (h, key) => {
+    h.context.journalSessionCommandCtx = () => ({ sendReply: h.session.sendCallback });
+    h.context.cancelInteractivePrompt = cancelInteractivePrompt;
+    h.context.dispatchJournalRescueKeystroke = async (_text, _iv, { sendRescueKeystroke }) => { await sendRescueKeystroke(key); return true; };
+    await h.context.journalRouteTextToSession(h.session, `!${key}`);
+    h.context.dispatchJournalRescueKeystroke = async () => false;
+  };
+
+  it('says so to !enter, and leaves the permission card out of it', async () => {
+    const h = await answering();
+    await rescue(h, 'enter');
+    expect(h.told()).toEqual([expect.stringContaining('last answer is still going in')]);
+    vi.advanceTimersByTime(3000);
+    expect(h.writes).toEqual([DOWN, '\r']);
+    await rescue(h, 'enter');
+    expect(h.told().at(-1)).toContain('Sent Enter');
+  });
+
+  it('says so to a message, which starts and ends no turn', async () => {
+    const h = await answering();
+    const send = vm.runInContext(`${sourceOf('sendToSession')}\n${sourceOf('reportSessionSendFailure')}\nsendToSession`, Object.assign(h.context, {
+      accountLock: { isLocked: () => false }, notePreReapTurnStart() {}, inflightMarker: { noteTurnEnd: vi.fn() }, AGENT_CODEX: 'codex',
+    }));
+    const turn = h.session.currentTurn = { causes: [] };
+    h.session.busy = true;
+    expect(send(h.session, [{ type: 'text', text: 'and then run the tests' }])).toBe(false);
+    expect(h.told()).toEqual([expect.stringContaining('last answer is still going in')]);
+    expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+    expect([h.session.busy, h.session.currentTurn]).toEqual([true, turn]);
+  });
+
+  it('holds what comes after !esc until the menu is seen to close', async () => {
+    const h = await answering();
+    await rescue(h, 'esc');
+    expect(h.writes).toEqual([DOWN, '\x1b']);
+    expect(h.told().at(-1)).toContain('Replies stay blocked');
+    // Claude leaves the menu up and draws it again.
+    h.draw(`\x1b[2J\x1b[H${rawOf('arrow menu')}`, 5000);
+    await h.context.journalRouteTextToSession(h.session, 'and then run the tests');
+    expect(h.context.sendTextToSession).not.toHaveBeenCalled();
+    expect(h.told().at(-1)).toBe(INCOMPLETE_PROMPT_NOTICE);
+    h.draw('\x1b[2J\x1b[HReady\r\n? for shortcuts');
+    await h.context.journalRouteTextToSession(h.session, 'and then run the tests');
+    expect(h.context.sendTextToSession).toHaveBeenCalledOnce();
+    expect(h.context.recordUserAnswer).not.toHaveBeenCalled();
+    expect(h.session._pendingPromptAnswerDelivery).toBeNull();
   });
 });
 
