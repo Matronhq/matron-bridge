@@ -11362,6 +11362,8 @@ async function journalOnCoordinator(convoId, { role }) {
       persistSession(roomId, session.claudeSessionId, session.workdir, session.originRoomId, { model: plan.model, modelExplicit: false });
     }
     session._coordinatorPending = role;
+    // A new role gets its own respawn attempt, whatever was refused before.
+    session._coordinatorRespawnRefused = false;
     if (session.busy && !session._deferredCommandText) session._deferredCommandText = '!restart --force';
   }
   const target = sessions.get(roomId) || session;
@@ -11491,7 +11493,9 @@ function journalOnMedia(session, media, ctx) {
 function flushAfterMediaIdle(session) {
   setImmediate(() => {
     const current = sessions.get(session?.roomId);
-    if (current?._coordinatorPending && !mediaGateActive(current)) queueEditHoldReleased(current);
+    // A turn still running with busy cleared: its own end flushes the queue,
+    // and that flush respawns first.
+    if (current?._coordinatorPending && !current.currentTurn && !mediaGateActive(current)) queueEditHoldReleased(current);
   });
 }
 

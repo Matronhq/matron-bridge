@@ -483,6 +483,21 @@ describe('attachments that end without starting a turn', () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(outcome()).toEqual(RESPAWNED);
   });
+  it('a turn still running with busy cleared: the attachment ending flushes nothing, the turn end respawns', async () => {
+    setup();
+    const { route, fetches } = router();
+    const routed = route(first, frame('a.png'), {});
+    await assign();
+    first.currentTurn = {};
+    fetches[0]();
+    await routed;
+    await nextTick();
+    expect(outcome()).toEqual([]);
+    expect(first.queuedMessages).toHaveLength(1);
+    first.currentTurn = null;
+    expect(flush(first)).toBe(true);
+    expect(outcome()).toEqual(RESPAWNED);
+  });
 });
 
 describe('a bridge turn for a pending role while a turn runs with busy cleared', () => {
@@ -508,5 +523,28 @@ describe('a bridge turn for a pending role while a turn runs with busy cleared',
       ['respawn', 'coordinator'],
       ['typed', 'new', 'a nudge'],
     ]);
+  });
+});
+
+describe('a new role after a refused respawn', () => {
+  it('gets its own respawn attempt', async () => {
+    setup({ waitingForAnswer: true });
+    await assign();
+    first.waitingForAnswer = false;
+    refuseRespawn = true;
+    flush(first);
+    expect(first._coordinatorRespawnRefused).toBe(true);
+    // The turn ends; the role is taken away and given back under a new question.
+    first.busy = false;
+    first.currentTurn = null;
+    first.waitingForAnswer = true;
+    await ctx.journalOnCoordinator(CONVO, { role: 'released' });
+    await assign();
+    expect(first._coordinatorRespawnRefused).toBe(false);
+    refuseRespawn = false;
+    first.waitingForAnswer = false;
+    expect(flush(first)).toBe(true);
+    expect(respawns()).toEqual([['respawn', 'coordinator']]);
+    expect(typed().at(-1)).toEqual(['typed', 'new', TURN]);
   });
 });

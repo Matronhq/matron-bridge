@@ -227,7 +227,7 @@ describe('live coordinator events — occupied but not busy (fix round 2)', () =
     expect(fn).toContain('if (sessionOccupiedForRoomDelivery(session) || session._coordinatorPending) {');
     expect(fn).toContain('if (!sessionOccupiedForRoomDelivery(session) && !session.currentTurn && !mediaGateActive(session)) queueEditHoldReleased(session);');
     const idle = body('function flushAfterMediaIdle(session) {', '\nfunction ');
-    expect(idle).toContain('if (current?._coordinatorPending && !mediaGateActive(current)) queueEditHoldReleased(current);');
+    expect(idle).toContain('if (current?._coordinatorPending && !current.currentTurn && !mediaGateActive(current)) queueEditHoldReleased(current);');
     expect(body('const journalMediaRouter = createJournalMediaRouter({', '\n});')).toContain('onIdle: flushAfterMediaIdle,');
   });
 
