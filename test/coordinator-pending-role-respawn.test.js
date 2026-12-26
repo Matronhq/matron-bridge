@@ -26,6 +26,7 @@ const code = [
   fn('function flushPendingSessionQueue('), fn('function sessionOccupiedForRoomDelivery('),
   fn('function flushQueue('), fn('function restoreQueuedBatch('), fn('function queueEditHoldReleased('),
   fn('function journalOnMedia('),
+  between('const MENU_CLOSE_LOOK_MS', '\n// What arrived while'), fn('function flushWhenMenuCloses('),
   optional('function applyPendingCoordinatorRole('), optional('function coordinatorSwitchLine('),
   optional('function coordinatorRoleRespawnDue('),
 ].join('\n');
@@ -39,6 +40,8 @@ let log;
 let first;
 let mediaInFlight;
 let refuseRespawn;
+let timers;
+let screenIdle;
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 
 function makeSession(extra = {}) {
@@ -53,6 +56,8 @@ function setup(sessionExtra) {
   log = [];
   mediaInFlight = false;
   refuseRespawn = false;
+  timers = [];
+  screenIdle = false;
   first = makeSession(sessionExtra);
   const sessions = new Map([[ROOM, first]]);
   let role = { convoId: null };
@@ -74,6 +79,8 @@ function setup(sessionExtra) {
     applyModelSwitch: () => {},
     mediaGateActive: () => mediaInFlight,
     setImmediate,
+    setTimeout: (run) => { timers.push(run); },
+    isIdleReadyScreen: () => screenIdle,
     Promise,
     maybeFlushRoomDelivery: () => {},
     rearmPreReapHandoff: () => {},
@@ -338,5 +345,35 @@ describe('a respawn the bridge refuses', () => {
     await nextTick();
     expect(typed()).toEqual([['typed', 'old', TURN]]);
     expect(first.alive).toBe(true);
+  });
+});
+
+// A menu the user opened with a slash command ends no turn. The watch on its
+// closing is the only seam that can flush the queue.
+describe('a role that arrives while a menu answer is going in', () => {
+  const runTimers = () => { for (const run of timers.splice(0)) run(); };
+
+  it('respawns once the menu has closed, not before, and types the turn into the new session', async () => {
+    const listeners = new Set();
+    const iv = { on: (_name, f) => listeners.add(f), off: (_name, f) => listeners.delete(f) };
+    setup({ iv, _pendingPromptAnswerDelivery: { id: 'a1' } });
+    await assign();
+    expect(first._coordinatorPending).toBe('assigned');
+    // The answer is in; the menu is still on screen.
+    first._pendingPromptAnswerDelivery = null;
+    ctx.flushWhenMenuCloses(first);
+    runTimers();
+    expect(respawns()).toEqual([]);
+    expect(typed()).toEqual([]);
+    // Claude draws its idle screen: the menu has closed.
+    screenIdle = true;
+    runTimers();
+    expect(log.filter(([what]) => what === 'respawn' || what === 'typed')).toEqual([
+      ['respawn', 'coordinator'],
+      ['typed', 'new', TURN],
+    ]);
+    expect(listeners.size).toBe(0);
+    runTimers();
+    expect(respawns()).toHaveLength(1);
   });
 });
