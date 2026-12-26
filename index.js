@@ -334,7 +334,7 @@ import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fabl
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
 import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
-import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
+import { armFromCoordinator, armFromStall, carryOnOf, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
 import {
   AGENT_CLAUDE,
@@ -6165,6 +6165,10 @@ function handleClaudeEvent(session, event) {
         const since = session._stall?.since;
         const refresh = refreshUsageLimitsAfterStall(session.workdir || DEFAULT_WORKDIR);
         if (refresh) {
+          // Until it is decided the slot's time may be the old one, so the
+          // sweep leaves the slot alone. Of two reads, the later one decides.
+          const decision = {};
+          session._stallDecision = decision;
           refresh.then((updated) => {
             // A real answer may have ended this stall and a later one begun.
             // That one has its own read to decide on.
@@ -6179,6 +6183,8 @@ function handleClaudeEvent(session, event) {
             // Decided on these fresh meters, after the carry-on is armed: a
             // switch brings it forward, no switch leaves it for the reset.
             if (session._stall.kind === 'usage_limit') switchFableStall(session);
+          }).finally(() => {
+            if (session._stallDecision === decision) session._stallDecision = null;
           });
         }
       } else if (assistantCtxTokens) {
@@ -12250,6 +12256,7 @@ function runAutoResumeSweep(now = Date.now()) {
   for (const [roomId, session] of sessions) {
     if (!session.alive || !session._autoResume) continue;
     seen.add(roomId);
+    if (session._stallDecision) continue;
     if (autoResumeDue(session._autoResume, now)) void fireAutoResume(roomId, journalConvoIdFor(session), session._autoResume);
   }
   let records;
@@ -12438,7 +12445,8 @@ function startHeapGuard() {
 // otherwise inject a turn hours later into a session that had moved on).
 function bringAutoResumeForward(session) {
   if (!session?._autoResume) return;
-  session._autoResume = { ...session._autoResume, at: new Date().toISOString() };
+  // A Fable switch still waiting for its retry is off: what it displaced goes.
+  session._autoResume = { ...(carryOnOf(session._autoResume) || session._autoResume), at: new Date().toISOString() };
   persistControlState(session);
 }
 
@@ -12498,7 +12506,7 @@ function switchFableStall(session, { retry = 0, prior = undefined } = {}) {
   if (session._fableStallSwitched) return false;
   // The slot this switch displaces: the reset carry-on, possibly carrying a
   // Coordinator's message. A retry passes the one it already held.
-  const displaced = prior === undefined ? session._autoResume : prior;
+  const displaced = carryOnOf(prior === undefined ? session._autoResume : prior);
   const fb = stallModelFallback({ stall: session._stall, model: session._modelAlias || session.currentModel, lines: usageLimitsCache.lines });
   if (!fb) return false;
   const when = fb.resetsAt ? ` (Fable resets ${new Date(fb.resetsAt).toUTCString().replace(/:\d\d GMT$/, ' UTC')})` : '';
@@ -12519,9 +12527,12 @@ function switchFableStall(session, { retry = 0, prior = undefined } = {}) {
   const next = sessions.get(session.roomId) || session;
   next._fableStallSwitched = true;
   // A Coordinator's carry-on for this stall is still the message to send:
-  // the switch is what lifts the limit.
-  const text = displaced?.source === 'coordinator' && displaced.text ? displaced.text : FABLE_SWITCH_TEXT;
-  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', text };
+  // the switch is what lifts the limit. It stays the Coordinator's, with the
+  // journal's record of it.
+  const carryOn = displaced?.source === 'coordinator' && displaced.text
+    ? { text: displaced.text, source: displaced.source, ...(displaced.carryOnId ? { carryOnId: displaced.carryOnId } : {}) }
+    : { text: FABLE_SWITCH_TEXT };
+  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOn };
   persistControlState(next);
   postControlNotice(next, `🛠 Fable weekly limit reached${when} — switched this session to Opus; carrying on once the switch has settled.`);
   return true;
@@ -12599,7 +12610,7 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
       postControlNotice(session, controlNotice(params, { phase: 'deferred', agent: session.agent }), controlNoticeKind(params.action));
       return { ok: true, result: { applied: 'deferred', box } };
     case 'schedule':
-      session._autoResume = { at: plan.at, text: plan.text, kind: 'usage_limit', source: 'coordinator', ...(plan.carryOnId ? { carryOnId: plan.carryOnId } : {}) };
+      session._autoResume = armFromCoordinator(plan, session._autoResume);
       persistControlState(session);
       postControlNotice(session, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, agent: session.agent }), controlNoticeKind(params.action));
       return { ok: true, result: { applied: 'scheduled', at: plan.at, box } };
@@ -12762,7 +12773,7 @@ function drainDeferredControls(session) {
           settle(current, kind);
           postControlNotice(current, controlNotice(params, { error: plan.detail || plan.code, agent: current.agent }), controlNoticeKind(params.action), { failed: true });
         } else if (plan.kind === 'schedule') {
-          current._autoResume = { at: plan.at, text: plan.text, kind: 'usage_limit', source: 'coordinator', ...(plan.carryOnId ? { carryOnId: plan.carryOnId } : {}) };
+          current._autoResume = armFromCoordinator(plan, current._autoResume);
           settle(current, kind);
           postControlNotice(current, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, agent: current.agent }), controlNoticeKind(params.action));
         }

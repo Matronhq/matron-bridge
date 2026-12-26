@@ -30,8 +30,8 @@ describe('session control wiring (source inspection)', () => {
     expect(fn).toContain("code: known ? 'gone' : 'not_found'");
     expect(fn).toContain('planSessionControl({ params, session, canSwitch: canSwitchAgent })');
     expect(fn).toContain("session._deferredControls = { ...(session._deferredControls || {}), [plan.slot.kind]: { ...mergeParkedSlot(session._deferredControls?.[plan.slot.kind], plan.slot), id: randomUUID() } };");
-    // The scheduled slot keeps the journal's record of the carry-on for the turn it fires.
-    expect(fn).toContain("session._autoResume = { at: plan.at, text: plan.text, kind: 'usage_limit', source: 'coordinator', ...(plan.carryOnId ? { carryOnId: plan.carryOnId } : {}) };");
+    // The slot itself: test/coordinator-carry-on-slot.test.js.
+    expect(fn).toContain('session._autoResume = armFromCoordinator(plan, session._autoResume);');
   });
   it('authorizes a journal-originated alert against the current Coordinator before resolving the target', () => {
     const fn = body('async function journalControlSession(rawParams, { fromDeviceId } = {}) {', '\nasync function applyControlSteps(');
@@ -149,7 +149,7 @@ describe('automatic carry-on wiring (source inspection)', () => {
     const ams = body('function applyModelSwitch(', '\nfunction ');
     expect(ams.match(/bringAutoResumeForward\(session\);/g)).toHaveLength(2);
     const fn = body('function bringAutoResumeForward(session) {', '\n}');
-    expect(fn).toContain('session._autoResume = { ...session._autoResume, at: new Date().toISOString() };');
+    expect(fn).toContain('session._autoResume = { ...(carryOnOf(session._autoResume) || session._autoResume), at: new Date().toISOString() };');
     const rec = body('function recoverBadModel(session) {', '\n// --- Coordinator session control');
     // State lands on the REPLACEMENT session after a print-mode recreate.
     expect(rec).toContain('const next = sessions.get(session.roomId) || session;\n  next._badModelRecovered = true;');
