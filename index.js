@@ -2881,6 +2881,24 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   return usageLimitsCache.inflight;
 }
 
+// The read a usage-limit stall decides on. A read already running began before
+// the stall and may still show the meter just under its limit, and nothing
+// decides again until the reset, so it is followed by one more. If that one
+// fails, the earlier reading stands.
+function refreshUsageLimitsAfterStall(cwd) {
+  const earlier = usageLimitsCache.inflight;
+  const refresh = refreshUsageLimits(cwd, { force: true });
+  if (!earlier || !refresh) return refresh;
+  return earlier.then(async (updated) => {
+    // A read started now could outlive the bridge.
+    if (shuttingDown) return updated;
+    if (await refreshUsageLimits(cwd, { force: true })) return true;
+    // Unless the login changed meanwhile: it was another account's reading.
+    syncClaudeIdentity();
+    return updated && !!usageLimitsCache.lines;
+  });
+}
+
 // The heartbeat's Claude read (see claudeLimitsHeartbeatDue): only while a
 // session is live and stream readings are stale, or just before a weekly reset
 // on a box used in the last hour. A re-login clears the cache's
@@ -6143,10 +6161,14 @@ function handleClaudeEvent(session, event) {
         }
         // The cached meters predate the stall by definition — fetch fresh
         // ones past the cache TTL and republish once the reset time is known.
-        const refresh = refreshUsageLimits(session.workdir || DEFAULT_WORKDIR, { force: true });
+        // Already gone when a switch off an unavailable model lifted it above.
+        const since = session._stall?.since;
+        const refresh = refreshUsageLimitsAfterStall(session.workdir || DEFAULT_WORKDIR);
         if (refresh) {
           refresh.then((updated) => {
-            if (!updated || !session.alive || !session._stall) return;
+            // A real answer may have ended this stall and a later one begun.
+            // That one has its own read to decide on.
+            if (!updated || !session.alive || !session._stall || session._stall.since !== since) return;
             session._stall.resets_at = stallResetsAt(usageLimitsCache.lines);
             if (session._stall.kind === 'usage_limit' && !session._stall.foreign) {
               session._autoResume = armFromStall(session._stall, session._autoResume, Date.now(), session._autoResumeRetries || 0);
