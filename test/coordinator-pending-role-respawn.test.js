@@ -24,7 +24,10 @@ const optional = (sig) => (source.includes(sig) ? fn(sig) : '');
 const code = [
   fn('async function journalOnCoordinator('), fn('async function deliverCoordinatorTurn('),
   fn('function flushPendingSessionQueue('), fn('function sessionOccupiedForRoomDelivery('),
+  fn('function flushQueue('), fn('function restoreQueuedBatch('), fn('function queueEditHoldReleased('),
+  fn('function journalOnMedia('),
   optional('function applyPendingCoordinatorRole('), optional('function coordinatorSwitchLine('),
+  optional('function coordinatorRoleRespawnDue('),
 ].join('\n');
 
 const CONVO = 'convo-a';
@@ -34,6 +37,9 @@ const TURN = 'You are now the Coordinator.';
 let ctx;
 let log;
 let first;
+let mediaInFlight;
+let refuseRespawn;
+const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 
 function makeSession(extra = {}) {
   return {
@@ -45,6 +51,8 @@ function makeSession(extra = {}) {
 
 function setup(sessionExtra) {
   log = [];
+  mediaInFlight = false;
+  refuseRespawn = false;
   first = makeSession(sessionExtra);
   const sessions = new Map([[ROOM, first]]);
   let role = { convoId: null };
@@ -64,7 +72,17 @@ function setup(sessionExtra) {
     getPersistedSession: () => ({ model: 'opus[1m]', modelExplicit: true }),
     persistSession: () => {},
     applyModelSwitch: () => {},
-    mediaGateActive: () => false,
+    mediaGateActive: () => mediaInFlight,
+    setImmediate,
+    Promise,
+    maybeFlushRoomDelivery: () => {},
+    rearmPreReapHandoff: () => {},
+    journalMediaRouter: async () => { mediaInFlight = false; },
+    journalConvoIdFor: (session) => session.claudeSessionId,
+    journalPublishNotice: () => {},
+    finalizeSentQueue: () => {},
+    AGENT_CODEX: 'codex',
+    hasQueuedCompact: () => false,
     effortFlowHoldsInput: () => false,
     signInDialogHoldsInput: () => false,
     sendKindNotice: (session, kind, text) => { log.push(['notice', text]); return true; },
@@ -72,7 +90,7 @@ function setup(sessionExtra) {
     // reads the role from the cache, with the queue carried across.
     recreateSession: (roomId) => {
       const old = sessions.get(roomId);
-      if (!old) return null;
+      if (!old || refuseRespawn) return null;
       old.alive = false;
       const next = makeSession({
         coordinator: role.convoId === old.claudeSessionId,
@@ -100,7 +118,7 @@ function setup(sessionExtra) {
     formatQueueSummary: () => '',
     noticeOptions: () => ({}),
     // Typing the batch starts a turn.
-    flushQueue: (session, queued) => {
+    dispatchMergedFlush: (session, queued) => {
       for (const blocks of queued) log.push(['typed', session === first ? 'old' : 'new', blocks[0].text]);
       session.busy = true;
       session.currentTurn = {};
@@ -230,5 +248,95 @@ describe('when the pending role should not respawn', () => {
     expect(flush(first)).toBe(true);
     expect(respawns()).toEqual([]);
     expect(typed()).toEqual([['typed', 'old', 'hello']]);
+  });
+});
+
+// A Send now on a queued card, and the "send now" word, detach the batch and
+// hand it straight to flushQueue.
+describe('a queued turn sent with Send now', () => {
+  const sendNow = (session) => {
+    const queued = session.queuedMessages;
+    session.queuedMessages = null;
+    return ctx.flushQueue(session, queued, { convoId: CONVO, entries: [] });
+  };
+
+  it('is not typed into the session that still has the old role: the batch goes back and the respawn comes first', async () => {
+    const { sessions } = setup({ waitingForAnswer: true });
+    await assign();
+    first.waitingForAnswer = false;
+    expect(sendNow(first)).toBe('deferred');
+    expect(typed()).toEqual([]);
+    expect(first.queuedMessages).toHaveLength(1);
+    await nextTick();
+    expect(log.filter(([what]) => what === 'respawn' || what === 'typed')).toEqual([
+      ['respawn', 'coordinator'],
+      ['typed', 'new', TURN],
+    ]);
+    expect(sessions.get(ROOM).coordinator).toBe(true);
+  });
+
+  it('goes out as before while the question still waits, with no respawn under it', async () => {
+    setup({ waitingForAnswer: true });
+    await assign();
+    expect(sendNow(first)).toBe(true);
+    await nextTick();
+    expect(respawns()).toEqual([]);
+  });
+
+  it('goes out as before when no role is pending', async () => {
+    setup();
+    first.queuedMessages = [[{ type: 'text', text: 'hello' }]];
+    expect(sendNow(first)).toBe(true);
+    await nextTick();
+    expect(log).toEqual([['typed', 'old', 'hello']]);
+  });
+});
+
+describe('a role that arrives while only an attachment is in flight', () => {
+  it('queues the turn instead of typing it into the old session', async () => {
+    setup();
+    mediaInFlight = true;
+    await assign();
+    expect(first._coordinatorPending).toBe('assigned');
+    expect(typed()).toEqual([]);
+    expect(respawns()).toEqual([]);
+    expect(first.queuedMessages).toHaveLength(1);
+  });
+
+  it('respawns once the attachment has been dealt with, then types the turn into the new session', async () => {
+    setup();
+    mediaInFlight = true;
+    await assign();
+    // Another attachment arrives and ends without starting a turn.
+    ctx.journalOnMedia(first, {}, {});
+    await nextTick();
+    expect(log.filter(([what]) => what === 'respawn' || what === 'typed')).toEqual([
+      ['respawn', 'coordinator'],
+      ['typed', 'new', TURN],
+    ]);
+  });
+
+  it('respawns at the end of the turn the attachment starts', async () => {
+    setup();
+    mediaInFlight = true;
+    await assign();
+    mediaInFlight = false;
+    // The turn has run and ended; its end flushes the queue.
+    expect(flush(first)).toBe(true);
+    expect(respawns()).toHaveLength(1);
+    expect(typed().at(-1)).toEqual(['typed', 'new', TURN]);
+  });
+});
+
+describe('a respawn the bridge refuses', () => {
+  it('is asked for once: the turn then goes to the session as it is', async () => {
+    setup({ waitingForAnswer: true });
+    await assign();
+    first.waitingForAnswer = false;
+    refuseRespawn = true;
+    expect(flush(first)).toBe(true);
+    await nextTick();
+    expect(typed()).toEqual([['typed', 'old', TURN]]);
+    expect(first.alive).toBe(true);
   });
 });

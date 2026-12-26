@@ -205,11 +205,28 @@ describe('live coordinator events — occupied but not busy (fix round 2)', () =
   });
 
   it('a pending role respawns only a free session with no turn running and nothing parked', () => {
+    const due = body('function coordinatorRoleRespawnDue(session) {', '\nfunction ');
+    expect(due).toContain('if (sessionOccupiedForRoomDelivery(session) || session.currentTurn || mediaGateActive(session)) return false;');
+    expect(due).toContain('if (session._deferredCommandText) return false;');
+    expect(due).toContain('if (!session.alive || sessions.get(session.roomId) !== session) return false;');
     const fn = body('function applyPendingCoordinatorRole(session) {', '\nfunction ');
-    expect(fn).toContain('if (sessionOccupiedForRoomDelivery(session) || session.currentTurn || mediaGateActive(session)) return false;');
-    expect(fn).toContain('if (session._deferredCommandText) return false;');
-    expect(fn).toContain('if (!session.alive || sessions.get(session.roomId) !== session) return false;');
+    expect(fn).toContain('if (!coordinatorRoleRespawnDue(session)) return false;');
     expect(fn).toContain('recreateSession(roomId, {}, ctx)');
+  });
+
+  it('a send that skips the turn-end flush defers to it while a role is due, before anything is typed', () => {
+    const fn = body('function flushQueue(session, queued, releaseSnapshot = null) {', '\nfunction ');
+    const dueAt = fn.indexOf('if (session._coordinatorPending && coordinatorRoleRespawnDue(session)) {');
+    expect(dueAt).toBeGreaterThan(-1);
+    expect(dueAt).toBeLessThan(fn.indexOf('session.codex.steer(blocks)'));
+    expect(dueAt).toBeLessThan(fn.indexOf('dispatchMergedFlush(session, queued)'));
+  });
+
+  it('the Coordinator turn is queued whenever a role is pending, and an attachment that ends flushes it', () => {
+    const fn = body('async function deliverCoordinatorTurn(', '\nfunction ');
+    expect(fn).toContain('if (sessionOccupiedForRoomDelivery(session) || session._coordinatorPending) {');
+    const media = body('function journalOnMedia(session, media, ctx) {', '\nfunction ');
+    expect(media).toContain('if (current?._coordinatorPending) queueEditHoldReleased(current);');
   });
 
   it("a /model typed over the Coordinator's parked restart does not claim to replace a /restart the user never asked for", () => {

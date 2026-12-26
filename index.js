@@ -8171,6 +8171,18 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       session.queueNotifications = [...snapshot.notifications.filter(n => !current.includes(n)), ...current];
     }
   };
+  // A Coordinator role is waiting for this free session to respawn (see
+  // applyPendingCoordinatorRole), and this send did not come through
+  // flushPendingSessionQueue: a Send now on a queued card, the "send now"
+  // word. Nothing may be typed into the session that still has the old role.
+  // The batch goes back, the caller puts its cards back as for any deferred
+  // send, and the whole queue then goes through the usual flush, which
+  // respawns first.
+  if (session._coordinatorPending && coordinatorRoleRespawnDue(session)) {
+    restore();
+    setImmediate(() => queueEditHoldReleased(session));
+    return 'deferred';
+  }
   // A parked restart must keep the queue for the replacement, including
   // native Codex steering; never send into a process about to be replaced.
   if (typeof session._deferredCommandText === 'string' && session._deferredCommandText.startsWith('!restart')) {
@@ -11354,7 +11366,10 @@ async function journalOnCoordinator(convoId, { role }) {
 // shows the `coordinator` marker the apps render.
 async function deliverCoordinatorTurn(session, text) {
   if (!text || !session?.alive) return;
-  if (sessionOccupiedForRoomDelivery(session)) {
+  // A role still pending means the session could not respawn (occupied, or
+  // an attachment in flight on an otherwise idle session): the turn waits in
+  // the queue either way, so the flush that sends it can respawn first.
+  if (sessionOccupiedForRoomDelivery(session) || session._coordinatorPending) {
     await journalQueueMedia(session, {
       blocks: [{ type: 'text', text }],
       mirrorToJournal: false,
@@ -11387,18 +11402,25 @@ function coordinatorSwitchLine(role) {
 // role pending, so this happens once. Returns true when it respawned; the
 // caller must then send nothing to the old session.
 // Left alone: a parked command (it respawns the session itself, or re-parks
-// behind the held messages), and a role that was taken back before it
-// applied, which only clears the mark.
-function applyPendingCoordinatorRole(session) {
+// behind the held messages; the turn then goes to the old session, as it
+// did before), and a role that was taken back before it applied, which only
+// clears the mark.
+// coordinatorRoleRespawnDue is the test alone, for flushQueue, which sends
+// queued messages for callers that do not come through
+// flushPendingSessionQueue.
+function coordinatorRoleRespawnDue(session) {
   const role = session._coordinatorPending;
-  if (!role) return false;
+  if (!role || session._coordinatorRespawnRefused) return false;
   if (!session.alive || sessions.get(session.roomId) !== session) return false;
   if (sessionOccupiedForRoomDelivery(session) || session.currentTurn || mediaGateActive(session)) return false;
   if (session._deferredCommandText) return false;
-  if ((role === 'assigned') === !!session.coordinator) {
-    session._coordinatorPending = null;
-    return false;
-  }
+  return (role === 'assigned') !== !!session.coordinator;
+}
+
+function applyPendingCoordinatorRole(session) {
+  const role = session._coordinatorPending;
+  if (role && (role === 'assigned') === !!session.coordinator) session._coordinatorPending = null;
+  if (!coordinatorRoleRespawnDue(session)) return false;
   const roomId = session.roomId;
   const ctx = journalSessionCommandCtx(session);
   const switchLine = coordinatorSwitchLine(role);
@@ -11408,6 +11430,9 @@ function applyPendingCoordinatorRole(session) {
   const model = session._coordinatorModel || null;
   const next = recreateSession(roomId, {}, ctx);
   if (next && model) next.currentModel = model;
+  // Refused (recreateSession has said why): the session stays as it is and
+  // its queue is delivered to it, rather than asking again at every flush.
+  if (!next) session._coordinatorRespawnRefused = true;
   return !!next;
 }
 
@@ -11438,7 +11463,14 @@ function journalOnMedia(session, media, ctx) {
   // auto-continue a self-restart queues never enters here.
   session._agentRestartCount = 0;
   rearmPreReapHandoff(session);
-  journalMediaRouter(session, media, ctx);
+  const routed = journalMediaRouter(session, media, ctx);
+  // An attachment in flight holds back a Coordinator respawn, and the
+  // Coordinator's turn waits in the queue meanwhile. If the attachment ends
+  // without starting a turn, nothing else would flush that queue.
+  Promise.resolve(routed).catch(() => {}).then(() => {
+    const current = sessions.get(session.roomId);
+    if (current?._coordinatorPending) queueEditHoldReleased(current);
+  });
 }
 
 // How long a queued message stays held while the user edits it before it is
