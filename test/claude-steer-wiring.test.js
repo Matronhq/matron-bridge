@@ -1383,3 +1383,37 @@ describe('a message refused because a permission dialog waits on its card', () =
     expect(h.context.inflightMarker.noteTurnStart).not.toHaveBeenCalled();
   });
 });
+
+describe('a message refused before it is sent', () => {
+  const text = (value) => [{ type: 'text', text: value }];
+  const appServer = { proc: null, agent: 'codex', codex: { transport: 'app-server' } };
+  const cases = [
+    ['a photo in interactive mode', { proc: null, iv: { alive: true, sendText: vi.fn() } }, [{ type: 'image' }], /non-text attachment/],
+    ['a message while Codex sign-in waits', { ...appServer, _codexLoginId: 'login' }, text('hello'), /Complete Codex sign-in/],
+    ['a Codex /compact with instructions', appServer, text('/compact keep the plan'), /does not accept custom instructions/],
+    ['empty Codex input', appServer, text(''), /needs a text prompt/],
+  ];
+  function refuse(overrides, blocks) {
+    const h = setup({ session: { sendCallback: vi.fn(), ...overrides } });
+    h.context.codexInput = (input) => input.filter((block) => block.text);
+    expect(h.context.sendToSession(h.session, blocks)).toBe(false);
+    return h;
+  }
+
+  it.each(cases)('%s keeps the marker of a background job on an idle session', (_, overrides, blocks, notice) => {
+    const h = refuse({ ...overrides, busy: false, currentTurn: null }, blocks);
+    expect(h.session.sendCallback).toHaveBeenCalledWith(expect.stringMatching(notice));
+    expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+    expect(h.context.inflightMarker.noteTurnStart).not.toHaveBeenCalled();
+    expect(h.session.busy).toBe(false);
+    expect(h.session.currentTurn).toBe(null);
+  });
+
+  it.each(cases)('%s leaves a running turn as it is', (_, overrides, blocks) => {
+    const turn = { causes: [{ kind: 'user' }] };
+    const h = refuse({ ...overrides, currentTurn: turn }, blocks);
+    expect(h.session.busy).toBe(true);
+    expect(h.session.currentTurn).toBe(turn);
+    expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+  });
+});
