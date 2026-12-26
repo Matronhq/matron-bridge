@@ -11726,6 +11726,7 @@ function sleepingConvoIdFor(roomId) {
 // chat is told while it comes back (the automatic path after a self-restart
 // says why — the default "session was idle, your message will be delivered"
 // copy would be wrong there: no message is coming).
+// -> true when the text was handed to the session, false when it was not.
 async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', resumeNotice = undefined, { causes = null, keepRestartBudget = false } = {}) {
   try {
     let target = session && session.alive ? session : findSessionByClaudeSessionId(convoId);
@@ -11741,25 +11742,30 @@ async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', res
       // positionally calls carryOnConvo(convoId, session, sendReply) and
       // test/picker-dispatch.test.js pins that three-argument contract.
       journalPublishNotice(convoId, '⚠️ That conversation can no longer be found or resumed.');
-      return;
+      return false;
     }
-    await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
+    const result = await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
+    return result !== false;
   } catch (e) {
     console.warn(`[inflight] carry-on delivery failed for convo=${convoId}: ${e.message}`);
     journalPublishNotice(convoId, `⚠️ Could not carry on: ${e.message}`);
+    return false;
   }
 }
 
 // A tap on "Carry on". The card of a chat whose background work a restart cut
 // off shows only the start of the note the chat left itself; the tap sends
 // the whole note, as the turn the note would have started. Any other card
-// sends the standard text.
-function carryOnFromButton(convoId, session, sendReply) {
-  const note = heldRestartNotes.take(convoId);
+// sends the standard text. The note is given up only once the session has
+// it: a send that fails keeps it for the next "Carry on" in that chat.
+async function carryOnFromButton(convoId, session, sendReply) {
+  const note = heldRestartNotes.peek(convoId);
   if (!note) return carryOnConvo(convoId, session, sendReply);
-  return carryOnConvo(convoId, session, sendReply,
+  const sent = await carryOnConvo(convoId, session, sendReply,
     restartNoteTurnText(note.text, Math.max(0, Date.now() - note.writtenAt), frameSafeBody, 'background'),
     undefined, { causes: mergeCauses([bridgeCause('restart_note'), note.causes]) });
+  if (sent) heldRestartNotes.sent(note);
+  return sent;
 }
 
 // --- /timer scheduled messages ---

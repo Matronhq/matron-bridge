@@ -365,22 +365,25 @@ describe('a note held back for a background-work card', () => {
     const { store } = tmpStore();
     store.put('c1', 'finish the deploy check');
     const { held } = boot(store, background);
-    expect(held.take('c1')).toBe(null);
+    expect(held.peek('c1')).toBe(null);
     // Next boot: the marker is gone, so the note is an ordinary delivery.
     const next = takeNoteDeliveries({ store: { take: () => store.peek() }, stale: [], resumable: new Set(['c1']), now: () => NOW });
     expect(next.deliveries.map(d => d.text)).toEqual(['finish the deploy check']);
   });
 
-  it('Carry on gets the whole note, once', () => {
+  it('Carry on gets the whole note, and keeps it until it has been sent', () => {
     const { store } = tmpStore();
     const long = `${'a'.repeat(1990)} the end`;
     store.put('c1', long);
     const { held } = boot(store, background);
     held.carded('c1');
-    const got = held.take('c1');
+    const got = held.peek('c1');
     expect(got.text).toBe(long);
     expect(Number.isFinite(got.writtenAt)).toBe(true);
-    expect(held.take('c1')).toBe(null);
+    // A send that failed: the note is still there for the next tap.
+    expect(held.peek('c1')).toBe(got);
+    held.sent(got);
+    expect(held.peek('c1')).toBe(null);
   });
 
   it('keeps the causes stored with the note', () => {
@@ -388,7 +391,7 @@ describe('a note held back for a background-work card', () => {
     store.put('c1', 'n', [{ kind: 'user_message', ref: 'c1:3', at: 5 }]);
     const { held } = boot(store, background);
     held.carded('c1');
-    expect(held.take('c1').causes.map(c => c.kind)).toEqual(['user_message']);
+    expect(held.peek('c1').causes.map(c => c.kind)).toEqual(['user_message']);
   });
 
   it('a note written for the next restart after the card survives', () => {
@@ -406,13 +409,14 @@ describe('a note held back for a background-work card', () => {
     held.hold([{ convoId: 'c1', text: 'n', writtenAt: 1 }]);
     expect(() => held.carded('c1')).not.toThrow();
     expect(logs.join(' ')).toMatch(/disk full/);
-    expect(held.take('c1').text).toBe('n');
+    expect(held.peek('c1').text).toBe('n');
   });
 
   it('a chat with no held note has nothing to take', () => {
     const held = createHeldNotes({});
     held.carded('nope');
-    expect(held.take('nope')).toBe(null);
+    expect(held.peek('nope')).toBe(null);
+    held.sent({ convoId: 'nope' });
   });
 });
 
@@ -441,7 +445,8 @@ describe('resume note delivery wiring', () => {
     expect(loop.slice(0, 900)).toMatch(/if \(published\) \{\s*heldRestartNotes\.carded\(rec\.convoId\);/);
     expect(index).toMatch(/carryOnConvo: carryOnFromButton,/);
     const fn = index.slice(index.indexOf('function carryOnFromButton'), index.indexOf('function carryOnFromButton') + 900);
-    expect(fn).toMatch(/heldRestartNotes\.take\(convoId\)/);
+    expect(fn).toMatch(/heldRestartNotes\.peek\(convoId\)/);
+    expect(fn).toMatch(/if \(sent\) heldRestartNotes\.sent\(note\);/);
     expect(fn).toMatch(/restartNoteTurnText\(note\.text, /);
     expect(fn).toMatch(/causes: mergeCauses\(\[bridgeCause\('restart_note'\), note\.causes\]\)/);
   });
