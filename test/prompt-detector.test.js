@@ -4,7 +4,7 @@ import { formatTuiCueMessage } from '../lib/tui-cue-message.js';
 import { promptButtons, promptResponseForButton } from '../lib/prompt-buttons.js';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { classifyScreen, stripAnsi, stripInputBox, isIdleReadyScreen, PromptDetector, looksLikeUnclassifiedMenu, extractPreamble, preambleMatchesText, stripQueuedWidget, loginSuccessNearAutoEnterCue, extractUrls, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf } from '../lib/prompt-detector.js';
+import { classifyScreen, stripAnsi, stripInputBox, isIdleReadyScreen, PromptDetector, looksLikeUnclassifiedMenu, extractPreamble, preambleMatchesText, stripQueuedWidget, loginSuccessNearAutoEnterCue, extractUrls, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf, screenUrlList, extractLinkTargets, preferLinkTargets } from '../lib/prompt-detector.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1120,9 +1120,9 @@ describe('PromptDetector', () => {
       const sent = [];
       return {
         sent,
-        onUpdate({ screen, hasInputCue }) {
+        onUpdate({ screen, links, hasInputCue }) {
           const unwrapped = unwrapScreenUrls(screen);
-          const all = dropCutUrls(extractUrls(unwrapped));
+          const all = screenUrlList(screen, links);
           const fresh = newUrlsAgainst(surfaced, all);
           if (fresh.length === 0 && !hasInputCue) return;
           for (const u of fresh) {
@@ -1190,6 +1190,82 @@ describe('PromptDetector', () => {
       await settle(det, screenFor(full));
       await settle(det, screenFor(full.slice(0, 100)));
       expect(urlsSent(relay)).toEqual([full]);
+    });
+
+    // Claude draws the sign-in URL as a terminal hyperlink: every row of it
+    // is wrapped in an OSC 8 sequence whose target is the whole address.
+    // These rebuild the bytes of its sign-in screen (colours, cursor moves).
+    const osc8 = (target, text) => `\x1b]8;id=ab12cd;${target}\x07\x1b[38;5;246m${text}\x1b[39m\x1b]8;;\x07`;
+    const signInScreen = (url, { width = 120, below = '' } = {}) => {
+      const rows = url.match(new RegExp(`.{1,${width}}`, 'g'));
+      return `Browser didn't open?\x1b[23GUse the URL\x1b[35Gbelow\x1b[41Gto\x1b[44Gsign\x1b[49Gin\x1b[52G\x1b[38;5;248m(c to copy)\x1b[39m\r\r\n\r\r\n`
+        + rows.map(row => `${osc8(url, row)}\r\r\n`).join('')
+        + below
+        + `\r\r\n\x1b[2GPaste\x1b[8Gcode\x1b[13Ghere\x1b[18Gif\x1b[21Gprompted\r\r\n\x1b[2G\x1b[38;5;248m>\x1b[4G\x1b[39m\x1b[7m \x1b[27m\r\r\n`;
+    };
+    const shortLink = 'https://claude.ai/oauth/authorize?z-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE';
+    const longLink = 'https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code'
+      + '&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference'
+      + '+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins&code_challenge=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE'
+      + '&code_challenge_method=S256&state=ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210_-ZyXwV';
+
+    it('does not send a word from the row below the link as part of it', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      // A repaint elsewhere on the screen lands on the row under the link.
+      // The row is one word of letters, so it reads as more of the URL.
+      const raw = signInScreen(shortLink, { below: 'Hold\r\r\n' });
+      expect(extractUrls(unwrapScreenUrls(stripAnsi(raw)))).toEqual([`${shortLink}Hold`]);
+      await settle(det, raw);
+      expect(urlsSent(relay)).toEqual([shortLink]);
+    });
+
+    it('sends a long link whole when it is wrapped over four rows with colour codes', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      await settle(det, signInScreen(longLink));
+      expect(urlsSent(relay)).toEqual([longLink]);
+    });
+
+    it('sends a wrapped long link whole when a row of it is missing from the text', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      // Prose between the rows stops the rejoin at the first row.
+      const rows = longLink.match(/.{1,120}/g);
+      const raw = `Browser didn't open? Use the URL below to sign in\r\n${osc8(longLink, rows[0])}\r\n ✻ Working\r\n${osc8(longLink, rows[1])}\r\nPaste code here if prompted >\r\n`;
+      await settle(det, raw);
+      expect(urlsSent(relay)).toEqual([longLink]);
+    });
+
+    it('sends a long wrapped link whole when the terminal marks no links', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      const rows = longLink.match(/.{1,120}/g).map(r => `\x1b[38;5;246m${r}\x1b[39m`).join('\r\r\n');
+      await settle(det, `Browser didn't open? Use the URL below to sign in (c to copy)\r\r\n\r\r\n${rows}\r\r\n\r\r\n\x1b[2GPaste\x1b[8Gcode\x1b[13Ghere\x1b[18Gif\x1b[21Gprompted\r\r\n`);
+      expect(urlsSent(relay)).toEqual([longLink]);
+    });
+
+    it('reads link targets ended by BEL or by ST, and only web addresses', () => {
+      const raw = '\x1b]8;;https://example.test/a\x07a\x1b]8;;\x07 \x1b]8;id=x;https://example.test/b\x1b\\b\x1b]8;;\x1b\\ \x1b]8;;file:///tmp/c\x07c\x1b]8;;\x07';
+      expect(extractLinkTargets(raw)).toEqual(['https://example.test/a', 'https://example.test/b']);
+    });
+
+    it('keeps a longer address that starts with a link target as its own link', () => {
+      const links = ['https://example.test/docs'];
+      expect(preferLinkTargets(['https://example.test/docs/page?x=1'], links)).toEqual(['https://example.test/docs/page?x=1']);
+      expect(preferLinkTargets(['https://example.test/docsHold'], links)).toEqual(['https://example.test/docs']);
+      expect(preferLinkTargets(['https://example.test/other'], links)).toEqual(['https://example.test/other']);
+    });
+
+    it('completes a cut URL only when one link target alone continues it', () => {
+      const a = 'https://example.test/cb?state=aaa';
+      const b = 'https://example.test/cb?state=bbb';
+      expect(preferLinkTargets(['https://example.test/cb?st'], [a])).toEqual([a]);
+      expect(preferLinkTargets(['https://example.test/cb?st'], [a, b])).toEqual(['https://example.test/cb?st']);
     });
 
     it('treats a short URL that prefixes a sent one as a different link', () => {
