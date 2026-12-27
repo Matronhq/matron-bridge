@@ -1041,6 +1041,26 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
       expect(t.ended.mock.calls).toEqual([['withheld']]);
     });
 
+    it('does not while a question that offers Yes and No, read while input was held back, is still open', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw('Ship it?\r\n\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. No\r\n', 5000);
+      t.blocked = false;
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+    });
+
+    it('does once the dialog read while input was held back has closed', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw(DIALOG, 5000);
+      t.blocked = false;
+      t.draw('\x1b[2J\x1b[H● Ran the command\r\n❯ use both', 5000);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld'], ['done']]);
+    });
+
     it.each([
       ['Esc', (iv) => iv.sendKeystroke('esc')],
       ['an Enter meant for something else', (iv) => iv.sendKeystroke('enter')],
