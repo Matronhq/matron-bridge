@@ -204,9 +204,9 @@ import { parseTimerCommand, timerListLine, formatDuration as formatTimerDuration
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
-import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
+import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_TEXT_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
-import { sendDelayedPromptAnswer, sendPromptPick, writePromptAnswer } from './lib/prompt-answer-delivery.js';
+import { sendDelayedPromptAnswer, sendPromptPick, sendPromptSubmit, writePromptAnswer } from './lib/prompt-answer-delivery.js';
 import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watcher.js';
 import {
   setupCodexWatcherForSession,
@@ -4822,6 +4822,10 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     iv.redraw();
     session.sendCallback?.(ANSWER_NOT_TAKEN_NOTICE);
   });
+  iv.on('submit-not-pressed', () => {
+    iv.redraw();
+    session.sendCallback?.(SUBMIT_NOT_PRESSED_NOTICE);
+  });
   iv.on('answer-delivery-ended', () => flushWhenMenuCloses(session));
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
@@ -5230,7 +5234,7 @@ async function handleInteractivePrompt(session, prompt) {
     prompt.kind === 'yes-no' ? ' or "y" / "n"' : '',
     ftLabel ? `, or send any other text to ${JSON.stringify(ftLabel)}` : '',
     '.',
-    takesSeveralAnswers(prompt) ? ` ${SEVERAL_ANSWERS_NOTE}` : '',
+    takesSeveralAnswers(prompt) ? ` ${SEVERAL_ANSWERS_TEXT_NOTE}` : '',
   ].join('');
   const plain = [
     'Claude is asking:',
@@ -10919,13 +10923,15 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null, not
     if (built) {
       const resolved = resolveInteractivePromptChoice(p, choice);
       if (resolved) {
-        const resp = promptResponseForButton(p, resolved.index);
-        if (resp) {
-          const sent = sendPromptPick(session, resp, () => {
+        const { submit } = resolved;
+        const resp = submit ? null : promptResponseForButton(p, resolved.index);
+        if (submit || resp) {
+          const delivered = () => {
             // Same effort-confirmation settle as the typed-reply path.
-            if (noteEffortConfirmationAnswer(session, p, resolved.option.label)) persistEffortLevel(session);
+            if (!submit && noteEffortConfirmationAnswer(session, p, resolved.option.label)) persistEffortLevel(session);
             recordUserAnswer(session, resolved.option.label);
-          });
+          };
+          const sent = submit ? sendPromptSubmit(session, delivered) : sendPromptPick(session, resp, delivered);
           if (!sent) return null;
           joinHeldTurn(session, causes);
           session.pendingInteractivePrompt = null;
@@ -14650,6 +14656,7 @@ function accountCommandNotTypedNotice(session, cmdWord) {
 const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
 const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
 const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
+const SUBMIT_NOT_PRESSED_NOTICE = "Nothing was submitted: the bridge could not see Claude's cursor on Submit with the rest of the question unchanged. If Claude still needs your answer, the question will show up here again.";
 const PROMPT_OFF_SCREEN_NOTICE = "Claude's screen has moved on from that question, so your answer was not typed. If Claude still needs it, the question will show up here again.";
 // The prompt is kept while the screen is still changing, and given up once the
 // screen has settled on something else, so later messages are not held up.
