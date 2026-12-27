@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InteractiveSession } from '../lib/interactive-session.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
 import { promptCardQuestion, SEVERAL_ANSWERS_NOTE } from '../lib/button-card-text.js';
-import { sendPromptSubmit } from '../lib/prompt-answer-delivery.js';
+import { parseOptionReply } from '../lib/prompt-reply.js';
+import { sendPromptPick, sendPromptSubmit } from '../lib/prompt-answer-delivery.js';
+import { isTick, tickedAnswer, tickNotice } from '../lib/several-answers.js';
 import { cursorOnSubmitRow, onlyMenuRows } from '../lib/submit-row.js';
 
 const real = JSON.parse(readFileSync(new URL('./fixtures/submit-row.json', import.meta.url), 'utf8'));
@@ -230,13 +232,15 @@ describe('a tap on the Submit button', () => {
 
   function setup() {
     const t = makeTerminal();
-    const session = { alive: true, roomId: 'room', iv: t.iv, pendingInteractivePrompt: t.prompt };
+    const session = { alive: true, roomId: 'room', iv: t.iv, pendingInteractivePrompt: t.prompt, sendCallback: vi.fn() };
     const context = {
       promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE, sendPromptSubmit,
-      sendPromptPick: vi.fn(), recordUserAnswer: vi.fn(), joinHeldTurn: vi.fn(),
+      isTick, tickedAnswer, tickNotice, parseOptionReply, console,
+      permissionDialogHidden: () => false, promptLeftScreen: () => false, noteEffortConfirmationAnswer: () => false,
+      sendPromptPick: vi.fn(sendPromptPick), recordUserAnswer: vi.fn(), joinHeldTurn: vi.fn(),
     };
     vm.createContext(context);
-    vm.runInContext(sourceOf('journalRoutePromptReply'), context);
+    vm.runInContext(`${sourceOf('journalRoutePromptReply')}\n${sourceOf('maybeResolveInteractivePrompt')}`, context);
     const tap = (value) => context.journalRoutePromptReply(session, { choice: value });
     return { ...t, session, context, tap };
   }
@@ -249,7 +253,7 @@ describe('a tap on the Submit button', () => {
     expect(t.context.recordUserAnswer).not.toHaveBeenCalled();
     vi.advanceTimersByTime(3000);
     expect(t.writes).toEqual(SUBMIT_KEYS);
-    expect(t.context.recordUserAnswer).toHaveBeenCalledWith(t.session, 'Submit');
+    expect(t.context.recordUserAnswer).toHaveBeenCalledWith(t.session, '(nothing picked)');
     expect(t.context.sendPromptPick).not.toHaveBeenCalled();
     // The second of two taps finds no question.
     expect(t.tap(value)).toBeNull();
@@ -269,7 +273,84 @@ describe('a tap on the Submit button', () => {
     expect(t.session.pendingInteractivePrompt).toBe(t.iv.detector.shown);
   });
 
+  it('records what was ticked as the answer', () => {
+    const t = setup();
+    t.iv.detector.allowRepeat();
+    t.draw(MENU.replace('[ ] SQLite', '[✔] SQLite').replace('[ ] MySQL', '[✔] MySQL'));
+    t.session.pendingInteractivePrompt = t.iv.detector.shown;
+    expect(t.tap(promptButtons(t.iv.detector.shown).buttons.at(-1).value)).toBe('Submit');
+    vi.advanceTimersByTime(3000);
+    expect(t.context.recordUserAnswer.mock.calls).toEqual([[t.session, 'SQLite, MySQL']]);
+  });
+
+  it('is still needed after a tick, which is no answer yet and leaves the question open', () => {
+    const tapped = setup();
+    expect(tapped.tap(promptButtons(tapped.prompt).buttons[1].value)).toBe('[ ] Postgres');
+    const typed = setup();
+    expect(typed.context.maybeResolveInteractivePrompt(typed.session, '2')).toBe(true);
+    for (const t of [tapped, typed]) {
+      vi.advanceTimersByTime(300);
+      expect(t.writes).toEqual(['2']);
+      expect(t.session._pendingPromptAnswerDelivery).toBeNull();
+      expect(t.context.recordUserAnswer).not.toHaveBeenCalled();
+      expect(t.session.pendingInteractivePrompt).toBe(t.prompt);
+    }
+    expect(typed.session.sendCallback.mock.calls).toEqual([['Ticked "Postgres". Nothing is submitted yet.']]);
+  });
+
+  it('is not replaced by a note typed after the number, which the user is told was not sent', () => {
+    const t = setup();
+    expect(t.context.maybeResolveInteractivePrompt(t.session, '2 and DuckDB')).toBe(true);
+    expect(t.writes).toEqual(['2']);
+    expect(t.context.recordUserAnswer).not.toHaveBeenCalled();
+    expect(t.session.sendCallback.mock.calls[0][0]).toMatch(/^Ticked "Postgres"\. Nothing is submitted yet\. Your note was not sent/);
+  });
+
   it('that is not pressed tells the user and shows the question again', () => {
     expect(source).toMatch(/iv\.on\('submit-not-pressed', \(\) => \{\s*iv\.redraw\(\);\s*session\.sendCallback\?\.\(SUBMIT_NOT_PRESSED_NOTICE\);/);
+  });
+});
+
+describe('an answer typed into a question that takes several', () => {
+  const typed = (t) => {
+    expect(t.iv.sendText('DuckDB')).toBe(true);
+    t.draw('\r[✔] DuckDB\r\n❯    Next');
+    vi.advanceTimersByTime(1000);
+  };
+
+  it('has the screen drawn again once Enter has submitted it, to show the next question', () => {
+    const t = makeTerminal();
+    typed(t);
+    expect(t.pty.resize).not.toHaveBeenCalled();
+    expect(t.iv.sendKeystroke('enter')).toBe(true);
+    vi.advanceTimersByTime(3000);
+    expect(t.pty.resize).toHaveBeenCalledTimes(2);
+    expect(t.iv.detector.answering).toBe(false);
+  });
+
+  it('changes nothing for an Enter without such text, or after Esc', () => {
+    const t = makeTerminal();
+    t.iv.sendKeystroke('enter');
+    vi.advanceTimersByTime(3000);
+    const cancelled = makeTerminal();
+    typed(cancelled);
+    cancelled.iv.sendKeystroke('esc');
+    cancelled.iv.sendKeystroke('enter');
+    vi.advanceTimersByTime(3000);
+    for (const { pty } of [t, cancelled]) expect(pty.resize).not.toHaveBeenCalled();
+  });
+});
+
+describe('a tick', () => {
+  const prompt = { kind: 'numbered', options: [{ key: '1', label: '[✔] SQLite' }, { key: '2', label: '[ ] Postgres' }] };
+
+  it('is any pick in such a question, and in no other', () => {
+    expect([isTick(prompt, 0), isTick(prompt, 1), isTick(prompt, 2)]).toEqual([true, true, false]);
+    expect(isTick({ kind: 'numbered', options: [{ key: '1', label: 'Yes' }, { key: '2', label: 'No' }] }, 0)).toBe(false);
+  });
+
+  it('is described by what it does', () => {
+    expect(tickNotice(prompt, 0)).toBe('Unticked "SQLite". Nothing is submitted yet.');
+    expect(tickNotice(prompt, 1)).toBe('Ticked "Postgres". Nothing is submitted yet.');
   });
 });

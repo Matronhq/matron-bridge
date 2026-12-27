@@ -206,6 +206,7 @@ import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_TEXT_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
+import { isTick, tickedAnswer, tickNotice } from './lib/several-answers.js';
 import { sendDelayedPromptAnswer, sendPromptPick, sendPromptSubmit, writePromptAnswer } from './lib/prompt-answer-delivery.js';
 import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watcher.js';
 import {
@@ -5340,6 +5341,11 @@ function maybeResolveInteractivePrompt(session, userText) {
   if (optIdx >= 0) {
     const opt = p.options[optIdx];
     const numberPrefix = `${optIdx + 1}. `;
+    // The question stays open after a tick: Claude shows it again.
+    if (isTick(p, optIdx)) {
+      const notice = `${tickNotice(p, optIdx)}${extra ? " Your note was not sent: to add an answer of your own, send it without a number." : ''}`;
+      return sendPromptPick(session, { kind: p.kind, key: opt.key }, () => session.sendCallback?.(notice));
+    }
     if (extra) {
       // Option pick WITH an appended remark. Route through the free-text slot
       // so BOTH the choice and the remark reach claude — the user's literal
@@ -10925,11 +10931,17 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null, not
       if (resolved) {
         const { submit } = resolved;
         const resp = submit ? null : promptResponseForButton(p, resolved.index);
+        // The question stays open after a tick: Claude shows it again.
+        if (resp && isTick(p, resolved.index)) {
+          if (!sendPromptPick(session, resp)) return null;
+          joinHeldTurn(session, causes);
+          return resolved.option.label;
+        }
         if (submit || resp) {
           const delivered = () => {
             // Same effort-confirmation settle as the typed-reply path.
-            if (!submit && noteEffortConfirmationAnswer(session, p, resolved.option.label)) persistEffortLevel(session);
-            recordUserAnswer(session, resolved.option.label);
+            if (noteEffortConfirmationAnswer(session, p, resolved.option.label)) persistEffortLevel(session);
+            recordUserAnswer(session, submit ? tickedAnswer(p) : resolved.option.label);
           };
           const sent = submit ? sendPromptSubmit(session, delivered) : sendPromptPick(session, resp, delivered);
           if (!sent) return null;
