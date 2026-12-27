@@ -144,6 +144,22 @@ describe('wake route', () => {
     }
   });
 
+  it('does not coalesce it into a session that has taken the place of the one it went into', async () => {
+    const first = { alive: true, busy: true };
+    const second = { alive: true, busy: true };
+    let late;
+    const routeText = vi.fn(async (_session, _text, { onLateDelivery }) => { late = onLateDelivery; return false; });
+    const { handle, deps } = setup({ session: first, routeText });
+    expect((await handle()).status).toBe(503);
+    late();
+    deps.findSession.mockReturnValue(second);
+    routeText.mockImplementation(async () => {});
+    expect((await handle()).body).toEqual({ ok: true, resumed: false });
+    expect(routeText).toHaveBeenLastCalledWith(second, TEXT, expect.anything());
+    // Accepted by the second one: its own pending work now makes a retry a repeat.
+    expect((await handle()).body).toEqual({ ok: true, coalesced: true });
+  });
+
   it('refuses arbitrary text or destination input', async () => {
     const { handle, deps } = setup();
     expect((await handle({ convoId: 'convo-b', text: 'something else' })).status).toBe(400);

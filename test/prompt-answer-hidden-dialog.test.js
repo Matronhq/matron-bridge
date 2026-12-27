@@ -1020,6 +1020,7 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
 
     it('does not while that Enter is held back too, by the dialog that is drawn only now', () => {
       const t = left();
+      t.blocked = true;
       t.draw(DIALOG, 5000);
       t.blocked = true;
       expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(false);
@@ -1028,11 +1029,25 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
       expect(t.ended.mock.calls).toEqual([['withheld'], ['done']]);
     });
 
+    it('does not when a question was read before its own Enter was held back', () => {
+      const t = makeTerminal();
+      t.ended = vi.fn();
+      expect(t.iv.sendText('use both', t.ended)).toBe(true);
+      t.draw(rawOf('arrow menu'), 100);
+      t.iv.inputGuard = () => true;
+      vi.advanceTimersByTime(600);
+      t.iv.inputGuard = () => false;
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+    });
+
     it.each([
       ['Esc', (iv) => iv.sendKeystroke('esc')],
       ['an Enter meant for something else', (iv) => iv.sendKeystroke('enter')],
       ['other text', (iv) => { iv.sendText('/compact'); vi.advanceTimersByTime(600); }],
       ['a new question', (_iv, t) => t.draw(rawOf('arrow menu'))],
+      // Its options read like a permission dialog's, but nothing holds input back.
+      ['a new question that offers Yes and No', (_iv, t) => t.draw('Ship it?\r\n\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. No\r\n', 5000)],
     ])('does not after %s', (_, first) => {
       const t = left();
       first(t.iv, t);
