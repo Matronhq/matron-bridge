@@ -89,6 +89,12 @@ describe("Claude's question tool with earlier output above it", () => {
     expect(replyOne(prompt)).toBe('answered');
   });
 
+  it('lets it be answered when Claude updates rows above it afterwards', () => {
+    // Drawn above the block on screen, but later in the output.
+    const after = '\n  \n  Read 1 file, listed 1 directory\n\n∷ Auto mode allowed a read outside the working directories';
+    expect(replyOne(read(earlier() + QUESTION + after))).toBe('answered');
+  });
+
   it('lets it be answered when the start of the captured output was dropped', () => {
     const prompt = read(earlier() + QUESTION, { bufferTruncated: true });
     expect(prompt.questionComplete).toBe(true);
@@ -100,7 +106,9 @@ describe("Claude's question tool with earlier output above it", () => {
     expect(replyOne(prompt)).toBe('answered');
   });
 
-  it('lets it be answered after an earlier prompt was left blocked', () => {
+  it('stays blocked while an earlier prompt that was cut off has not been cancelled', () => {
+    // The earlier prompt may be a permission dialog still on screen, with a
+    // command written to look like this block.
     const detector = new PromptDetector();
     const prompts = [];
     detector.on('prompt', p => prompts.push(p));
@@ -109,12 +117,16 @@ describe("Claude's question tool with earlier output above it", () => {
     detector.feed(earlier() + QUESTION);
     detector._check();
     clearTimeout(detector.timer);
-    expect(prompts.map(p => p.questionComplete)).toEqual([false, true]);
+    expect(prompts.map(p => p.questionComplete)).toEqual([false, false]);
   });
 
   it.each([
     ['its key hints are missing', QUESTION.split('\n').slice(0, -2).join('\n')],
-    ['something is drawn after its key hints', QUESTION + '\n  More output'],
+    ['a numbered row is drawn after its key hints', QUESTION + '\n   2. No'],
+    ['a dialog question is drawn after its key hints', QUESTION + '\n Do you want to proceed?'],
+    ['other key hints are drawn after its key hints', QUESTION + '\n tab to amend · esc to cancel'],
+    ['a border is drawn after its key hints', QUESTION + '\n' + DASHES],
+    ['other rows sit between its options and its key hints', QUESTION.replace('    4. Type something else\n', '    4. Type something else\n  More output\n')],
     ['it has no "Type something" row', QUESTION.replace('    4. Type something else\n', '')],
     ['it has no header above the question', QUESTION.replace('  Ask · Colour\n\n', '')],
     ['its top border is missing', QUESTION.replace(BORDER + '\n', '')],
