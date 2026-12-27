@@ -75,6 +75,19 @@ const LAST_PAGE = [
   '  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel',
 ].join('\n');
 
+// The last page of one multiple-choice question submitted with nothing chosen.
+const LAST_PAGE_OF_ONE = [
+  BORDER,
+  '  Ask · Toppings',
+  '',
+  '  Toppings:  Not answered',
+  '',
+  '  ❯ 1. Submit answers',
+  '    2. Cancel',
+  '',
+  '  ↑/↓ to navigate · ← to go back · enter to select · esc to cancel',
+].join('\n');
+
 const permissionDialog = (command) => [
   BORDER,
   ' Bash command',
@@ -102,6 +115,7 @@ describe("Claude's question tool with earlier output above it", () => {
     ['a multiple-choice question', MULTI_SELECT, ['[ ] Cheese', '[ ] Ham', '[ ] Type something else']],
     ['a multiple-choice question with more to follow', MULTI_SELECT_THEN_MORE, ['[ ] Cheese', '[ ] Ham', '[ ] Type something else']],
     ['the last page of several questions', LAST_PAGE, ['Submit answers', 'Cancel']],
+    ['the last page of one multiple-choice question', LAST_PAGE_OF_ONE, ['Submit answers', 'Cancel']],
   ])('lets %s be answered', (_, block, labels) => {
     const prompt = read(earlier() + block);
     expect(prompt.kind).toBe('numbered');
@@ -197,6 +211,7 @@ describe('a permission dialog whose command is cut off', () => {
   it.each([
     ['a multiple-choice question with more to follow', MULTI_SELECT_THEN_MORE],
     ['the last page of several questions', LAST_PAGE],
+    ['the last page of one multiple-choice question', LAST_PAGE_OF_ONE],
   ])('stays blocked when its command is written to look like %s', (_, block) => {
     const prompt = read(earlier() + permissionDialog(block));
     expect(prompt.options.map(o => o.label)).toEqual(['Yes', 'No']);
