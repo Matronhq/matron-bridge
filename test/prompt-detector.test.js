@@ -1268,6 +1268,18 @@ describe('PromptDetector', () => {
       expect(preferLinkTargets(['https://example.test/docsHold'], links, 'https://example.test/docs\nHold')).toEqual(['https://example.test/docs']);
       // Joined from the row below, but the link does not end the row above.
       expect(preferLinkTargets(['https://example.test/docsite/page'], links, 'https://example.test/docsite/\npage')).toEqual(['https://example.test/docsite/page']);
+      // The link ends some other row: says nothing about this URL's rows.
+      expect(preferLinkTargets(['https://example.test/docsite/page'], links, 'Read https://example.test/docs\nhttps://example.test/docsite/\npage'))
+        .toEqual(['https://example.test/docsite/page']);
+    });
+
+    it('drops the word below a wrapped link whose last row is a few characters', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      const width = longLink.length - 5;
+      await settle(det, signInScreen(longLink, { width, below: 'Hold\r\r\n' }));
+      expect(urlsSent(relay)).toEqual([longLink]);
     });
 
     it('completes a URL only when it holds the whole first row of the one link that continues it', () => {
