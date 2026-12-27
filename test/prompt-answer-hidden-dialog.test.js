@@ -1046,7 +1046,7 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
     it.each([
       ['still open', () => {}],
       ['being drawn again', (t) => t.draw(YES_NO, 5)],
-      ['drawing anything at all', (t) => t.draw('\x1b[1A\x1b[2K✻ Working', 5)],
+      ['followed by another that is not read yet', (t) => t.draw(`\x1b[2J\x1b[H${rawOf('arrow menu')}`, 5)],
     ])('does not while a question that offers Yes and No is %s', (_, then) => {
       const t = left();
       t.blocked = true;
@@ -1067,6 +1067,30 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
       t.draw('\x1b[2J\x1b[H● Shipped\r\n❯ use both', 5000);
       expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
       expect(t.ended.mock.calls).toEqual([['withheld']]);
+    });
+
+    it('does while Claude works on after the dialog closed, its spinner drawn several times a second', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw(DIALOG, 5000);
+      t.blocked = false;
+      t.draw('\x1b[2J\x1b[H● Ran the command\r\n✻ Working…\r\n❯ use both', 120);
+      for (let i = 0; i < 20; i++) t.draw(`\x1b[2;1H${'✻✶✢·'[i % 4]} Working… (${i}s)`, 120);
+      expect(t.iv.detector.settled).toBe(false);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld'], ['done']]);
+    });
+
+    it('does not once the chat is to show a question that passed for a dialog', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw(YES_NO, 5000);
+      t.blocked = false;
+      t.draw('\x1b[1A\x1b[2K✻ Working', 5000);
+      t.iv.dropWithheldAnswer();
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+      expect(source).toMatch(/const surfaceIvPrompt = \(prompt\) => \{[^}]*?iv\.dropWithheldAnswer\(\);/);
     });
 
     it('does once the dialog read while input was held back has closed', () => {

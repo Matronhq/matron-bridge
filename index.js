@@ -4854,6 +4854,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
 
   const surfaceIvPrompt = (prompt) => {
     debug('IV prompt:', prompt.kind, prompt.question);
+    // Shown in the chat, so no dialog that the hook put on a card: an Enter
+    // would answer it, not submit an answer whose own Enter was held back.
+    iv.dropWithheldAnswer();
     session.pendingInteractivePrompt = prompt;
     // A real structured prompt supersedes any best-effort unclassified-prompt
     // notice we may have surfaced for an earlier render of this screen.
