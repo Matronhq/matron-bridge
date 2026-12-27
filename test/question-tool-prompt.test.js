@@ -170,6 +170,7 @@ describe("Claude's question tool with earlier output above it", () => {
     ['it offers Yes and No', QUESTION.replace('1. Red', '1. Yes').replace('2. Green', '2. No')],
     ['another row sits between its options and its key hints', MULTI_SELECT.replace('       Submit', '       Approve')],
     ['the last page has no row of tabs', LAST_PAGE.replace('  Ask  Colour ✔   Size ✔   Submit \n', '  Answers\n')],
+    ['the last page of one question has no header', LAST_PAGE_OF_ONE.replace('  Ask · Toppings\n\n', '')],
     ['the last page has no top border', LAST_PAGE.replace(BORDER + '\n', '')],
     ['the last page has a dashed border above its options', LAST_PAGE.replace('  Size:    Small', DASHES)],
     ['the last page has a dialog question above its options', LAST_PAGE.replace('  Size:    Small', ' Do you want to proceed?')],
