@@ -4,7 +4,7 @@ import { formatTuiCueMessage } from '../lib/tui-cue-message.js';
 import { promptButtons, promptResponseForButton } from '../lib/prompt-buttons.js';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { classifyScreen, stripAnsi, stripInputBox, isIdleReadyScreen, PromptDetector, looksLikeUnclassifiedMenu, extractPreamble, preambleMatchesText, stripQueuedWidget, loginSuccessNearAutoEnterCue, extractUrls, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf, screenUrlList, extractLinkTargets, preferLinkTargets } from '../lib/prompt-detector.js';
+import { classifyScreen, stripAnsi, stripInputBox, isIdleReadyScreen, PromptDetector, looksLikeUnclassifiedMenu, extractPreamble, preambleMatchesText, stripQueuedWidget, loginSuccessNearAutoEnterCue, extractUrls, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf, screenUrlList, extractLinks, preferLinkTargets } from '../lib/prompt-detector.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1249,23 +1249,37 @@ describe('PromptDetector', () => {
       expect(urlsSent(relay)).toEqual([longLink]);
     });
 
-    it('reads link targets ended by BEL or by ST, and only web addresses', () => {
-      const raw = '\x1b]8;;https://example.test/a\x07a\x1b]8;;\x07 \x1b]8;id=x;https://example.test/b\x1b\\b\x1b]8;;\x1b\\ \x1b]8;;file:///tmp/c\x07c\x1b]8;;\x07';
-      expect(extractLinkTargets(raw)).toEqual(['https://example.test/a', 'https://example.test/b']);
+    it('reads links ended by BEL or by ST with their first row, and only web addresses', () => {
+      const raw = '\x1b]8;;https://example.test/a\x07\x1b[2mhttps://exam\x1b[0m\x1b]8;;\x07\r\n\x1b]8;;https://example.test/a\x07ple.test/a\x1b]8;;\x07 '
+        + '\x1b]8;id=x;https://example.test/b\x1b\\docs\x1b]8;;\x1b\\ \x1b]8;;file:///tmp/c\x07c\x1b]8;;\x07';
+      expect(extractLinks(raw)).toEqual([
+        { url: 'https://example.test/a', head: 'https://exam' },
+        { url: 'https://example.test/b', head: 'docs' },
+      ]);
     });
 
-    it('keeps a longer address that starts with a link target as its own link', () => {
-      const links = ['https://example.test/docs'];
-      expect(preferLinkTargets(['https://example.test/docs/page?x=1'], links)).toEqual(['https://example.test/docs/page?x=1']);
-      expect(preferLinkTargets(['https://example.test/docsHold'], links)).toEqual(['https://example.test/docs']);
-      expect(preferLinkTargets(['https://example.test/other'], links)).toEqual(['https://example.test/other']);
+    it('keeps a longer address that starts with a link as its own link', () => {
+      const links = [{ url: 'https://example.test/docs', head: 'https://example.test/docs' }];
+      // On one row: a real, longer address.
+      const oneRow = 'See https://example.test/docs and https://example.test/docsite/page';
+      expect(preferLinkTargets(['https://example.test/docs', 'https://example.test/docsite/page'], links, oneRow))
+        .toEqual(['https://example.test/docs', 'https://example.test/docsite/page']);
+      // Joined from the row below the link: the link.
+      expect(preferLinkTargets(['https://example.test/docsHold'], links, 'https://example.test/docs\nHold')).toEqual(['https://example.test/docs']);
+      // Joined from the row below, but the link does not end the row above.
+      expect(preferLinkTargets(['https://example.test/docsite/page'], links, 'https://example.test/docsite/\npage')).toEqual(['https://example.test/docsite/page']);
     });
 
-    it('completes a cut URL only when one link target alone continues it', () => {
-      const a = 'https://example.test/cb?state=aaa';
-      const b = 'https://example.test/cb?state=bbb';
-      expect(preferLinkTargets(['https://example.test/cb?st'], [a])).toEqual([a]);
-      expect(preferLinkTargets(['https://example.test/cb?st'], [a, b])).toEqual(['https://example.test/cb?st']);
+    it('completes a URL only when it holds the whole first row of the one link that continues it', () => {
+      const head = 'https://example.test/cb?client=1&st';
+      const a = { url: 'https://example.test/cb?client=1&state=aaa', head };
+      const b = { url: 'https://example.test/cb?client=1&state=bbb', head };
+      expect(preferLinkTargets([head], [a], head)).toEqual([a.url]);
+      expect(preferLinkTargets([head], [a, b], head)).toEqual([head]);
+      // A complete shorter address that only happens to start the link.
+      expect(preferLinkTargets(['https://example.test/cb'], [a], 'https://example.test/cb')).toEqual(['https://example.test/cb']);
+      // A link drawn under other words says nothing about the text.
+      expect(preferLinkTargets(['https://example.test/cb'], [{ url: a.url, head: 'sign in' }], 'https://example.test/cb')).toEqual(['https://example.test/cb']);
     });
 
     it('treats a short URL that prefixes a sent one as a different link', () => {
