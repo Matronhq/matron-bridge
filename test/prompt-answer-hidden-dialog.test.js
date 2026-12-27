@@ -1041,12 +1041,30 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
       expect(t.ended.mock.calls).toEqual([['withheld']]);
     });
 
-    it('does not while a question that offers Yes and No, read while input was held back, is still open', () => {
+    // Read while input was held back, such a question passes for a dialog.
+    const YES_NO = 'Do you want to ship it?\r\n\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. No\r\n';
+    it.each([
+      ['still open', () => {}],
+      ['being drawn again', (t) => t.draw(YES_NO, 5)],
+      ['drawing anything at all', (t) => t.draw('\x1b[1A\x1b[2K✻ Working', 5)],
+    ])('does not while a question that offers Yes and No is %s', (_, then) => {
+      const t = left();
+      t.blocked = true;
+      t.draw(YES_NO, 5000);
+      t.blocked = false;
+      then(t);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      vi.advanceTimersByTime(5000);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+    });
+
+    it('does not after a question of its own that offers Yes and No, even one read while input was held back', () => {
       const t = left();
       t.blocked = true;
       t.draw('Ship it?\r\n\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. No\r\n', 5000);
       t.blocked = false;
-      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      t.draw('\x1b[2J\x1b[H● Shipped\r\n❯ use both', 5000);
       expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
       expect(t.ended.mock.calls).toEqual([['withheld']]);
     });
