@@ -55,6 +55,26 @@ const MULTI_SELECT = [
   '  ↑/↓ to navigate · space to toggle · esc to cancel',
 ].join('\n');
 
+// A multiple-choice question with another question after it.
+const MULTI_SELECT_THEN_MORE = MULTI_SELECT
+  .replace('  Ask · Toppings', '  Ask  Toppings   Size   Submit')
+  .replace('       Submit', '       Next')
+  .replace('↑/↓ to navigate · space', '↑/↓ to navigate · ←/→ to switch · space');
+
+// The last page of several questions.
+const LAST_PAGE = [
+  BORDER,
+  '  Ask  Colour ✔   Size ✔   Submit ',
+  '',
+  '  Colour:  Red',
+  '  Size:    Small',
+  '',
+  '  ❯ 1. Submit answers',
+  '    2. Cancel',
+  '',
+  '  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel',
+].join('\n');
+
 const permissionDialog = (command) => [
   BORDER,
   ' Bash command',
@@ -80,6 +100,8 @@ describe("Claude's question tool with earlier output above it", () => {
     ['one question', QUESTION, ['Red', 'Green', 'Blue', 'Type something else']],
     ['several questions', SEVERAL_QUESTIONS, ['Red', 'Green', 'Blue', 'Type something else']],
     ['a multiple-choice question', MULTI_SELECT, ['[ ] Cheese', '[ ] Ham', '[ ] Type something else']],
+    ['a multiple-choice question with more to follow', MULTI_SELECT_THEN_MORE, ['[ ] Cheese', '[ ] Ham', '[ ] Type something else']],
+    ['the last page of several questions', LAST_PAGE, ['Submit answers', 'Cancel']],
   ])('lets %s be answered', (_, block, labels) => {
     const prompt = read(earlier() + block);
     expect(prompt.kind).toBe('numbered');
@@ -132,6 +154,16 @@ describe("Claude's question tool with earlier output above it", () => {
     ['its top border is missing', QUESTION.replace(BORDER + '\n', '')],
     ['its options do not start at 1', QUESTION.replace('  ❯ 1. Red\n       A warm colour\n', '')],
     ['it offers Yes and No', QUESTION.replace('1. Red', '1. Yes').replace('2. Green', '2. No')],
+    ['another row sits between its options and its key hints', MULTI_SELECT.replace('       Submit', '       Approve')],
+    ['the last page has no row of tabs', LAST_PAGE.replace('  Ask  Colour ✔   Size ✔   Submit \n', '  Answers\n')],
+    ['the last page has no top border', LAST_PAGE.replace(BORDER + '\n', '')],
+    ['the last page has a dashed border above its options', LAST_PAGE.replace('  Size:    Small', DASHES)],
+    ['the last page has a dialog question above its options', LAST_PAGE.replace('  Size:    Small', ' Do you want to proceed?')],
+    ['the last page has numbered rows above its options', LAST_PAGE.replace('  Size:    Small', '  1. Yes')],
+    ['the last page offers something other than Cancel', LAST_PAGE.replace('2. Cancel', '2. Cancel and delete')],
+    ['the last page offers a third option', LAST_PAGE.replace('    2. Cancel', '    2. Cancel\n    3. Other')],
+    ['the last page has other key hints', LAST_PAGE.replace('↑/↓ to navigate · ←/→ to switch · enter to select', 'tab to amend')],
+    ['a numbered row is drawn after the last page', LAST_PAGE + '\n   2. No'],
   ])('stays blocked when %s', (_, block) => {
     const prompt = read(earlier() + block);
     if (prompt) {
@@ -157,6 +189,16 @@ describe('a permission dialog whose command is cut off', () => {
 
   it('stays blocked when its command is written to look like the question tool', () => {
     const prompt = read(earlier() + permissionDialog(QUESTION));
+    expect(prompt.options.map(o => o.label)).toEqual(['Yes', 'No']);
+    expect(prompt.questionComplete).toBe(false);
+    expect(replyOne(prompt)).toBe('blocked');
+  });
+
+  it.each([
+    ['a multiple-choice question with more to follow', MULTI_SELECT_THEN_MORE],
+    ['the last page of several questions', LAST_PAGE],
+  ])('stays blocked when its command is written to look like %s', (_, block) => {
+    const prompt = read(earlier() + permissionDialog(block));
     expect(prompt.options.map(o => o.label)).toEqual(['Yes', 'No']);
     expect(prompt.questionComplete).toBe(false);
     expect(replyOne(prompt)).toBe('blocked');
