@@ -1291,6 +1291,13 @@ describe('PromptDetector', () => {
       expect(urlsSent(relay)).toEqual([shortLink]);
     });
 
+    it('drops a word placed by column number against the end of the link', () => {
+      const col = shortLink.length + 1;
+      const raw = `${osc8(shortLink, shortLink)}\x1b[${col}GHold\r\n`;
+      expect(extractLinks(raw)[0].glued).toEqual(['Hold']);
+      expect(screenUrlList(stripAnsi(raw), extractLinks(raw))).toEqual([shortLink]);
+    });
+
     it('leaves text after a gap or on a plain longer address alone', () => {
       const raw = `${osc8('https://example.test/docs', 'https://example.test/docs')}\x1b[40Gsite\r\nSee https://example.test/docsite\r\n`;
       const links = extractLinks(raw);
