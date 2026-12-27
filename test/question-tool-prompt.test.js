@@ -156,6 +156,19 @@ describe("Claude's question tool with earlier output above it", () => {
     expect(prompts.map(p => p.questionComplete)).toEqual([false, false]);
   });
 
+  it('is not read as a prompt when its options do not start at 1', () => {
+    const screen = earlier() + QUESTION.replace('  ❯ 1. Red\n       A warm colour\n', '');
+    expect(read(screen)).toBeNull();
+    // Nothing is shown, so there is nothing to reply to.
+    const detector = new PromptDetector();
+    const prompts = [];
+    detector.on('prompt', p => prompts.push(p));
+    detector.feed(screen);
+    detector._check();
+    clearTimeout(detector.timer);
+    expect(prompts).toEqual([]);
+  });
+
   it.each([
     ['its key hints are missing', QUESTION.split('\n').slice(0, -2).join('\n')],
     ['a numbered row is drawn after its key hints', QUESTION + '\n   2. No'],
@@ -165,8 +178,8 @@ describe("Claude's question tool with earlier output above it", () => {
     ['other rows sit between its options and its key hints', QUESTION.replace('    4. Type something else\n', '    4. Type something else\n  More output\n')],
     ['it has no "Type something" row', QUESTION.replace('    4. Type something else\n', '')],
     ['it has no header above the question', QUESTION.replace('  Ask · Colour\n\n', '')],
+    ['another row sits where its header belongs', QUESTION.replace('  Ask · Colour', '  Some other text')],
     ['its top border is missing', QUESTION.replace(BORDER + '\n', '')],
-    ['its options do not start at 1', QUESTION.replace('  ❯ 1. Red\n       A warm colour\n', '')],
     ['it offers Yes and No', QUESTION.replace('1. Red', '1. Yes').replace('2. Green', '2. No')],
     ['another row sits between its options and its key hints', MULTI_SELECT.replace('       Submit', '       Approve')],
     ['the last page has no row of tabs', LAST_PAGE.replace('  Ask  Colour ✔   Size ✔   Submit \n', '  Answers\n')],
@@ -181,10 +194,9 @@ describe("Claude's question tool with earlier output above it", () => {
     ['a numbered row is drawn after the last page', LAST_PAGE + '\n   2. No'],
   ])('stays blocked when %s', (_, block) => {
     const prompt = read(earlier() + block);
-    if (prompt) {
-      expect(prompt.questionComplete).toBe(false);
-      expect(replyOne(prompt)).toBe('blocked');
-    }
+    expect(prompt).not.toBeNull();
+    expect(prompt.questionComplete).toBe(false);
+    expect(replyOne(prompt)).toBe('blocked');
   });
 });
 
@@ -226,10 +238,9 @@ describe('a permission dialog whose command is cut off', () => {
     const long = 'Yes, and ' + 'do not ask again for this very long command '.repeat(8);
     const screen = earlier() + permissionDialog(QUESTION).replace('   2. No', `   2. ${long}\n   3. No`);
     const prompt = read(screen);
-    if (prompt) {
-      expect(prompt.questionComplete).toBe(false);
-      expect(replyOne(prompt)).toBe('blocked');
-    }
+    expect(prompt).not.toBeNull();
+    expect(prompt.questionComplete).toBe(false);
+    expect(replyOne(prompt)).toBe('blocked');
   });
 
   it('stays blocked after a question tool prompt was shown in full', () => {
