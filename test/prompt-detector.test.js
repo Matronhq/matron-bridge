@@ -1273,6 +1273,12 @@ describe('PromptDetector', () => {
         .toEqual(['https://example.test/docsite/page']);
     });
 
+    it('keeps a longer address shown whole on one row, even when it also wraps at a link\'s end', () => {
+      const links = [{ url: 'https://example.test/docs', head: 'https://example.test/docs' }];
+      const screen = 'https://example.test/docs\nite\nSee https://example.test/docsite for more';
+      expect(preferLinkTargets(['https://example.test/docsite'], links, screen)).toEqual(['https://example.test/docsite']);
+    });
+
     it('drops the word below a wrapped link whose last row is a few characters', async () => {
       const det = new PromptDetector({ idleMs: 40 });
       const relay = makeRelay();
