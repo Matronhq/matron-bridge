@@ -1253,8 +1253,8 @@ describe('PromptDetector', () => {
       const raw = '\x1b]8;;https://example.test/a\x07\x1b[2mhttps://exam\x1b[0m\x1b]8;;\x07\r\n\x1b]8;;https://example.test/a\x07ple.test/a\x1b]8;;\x07 '
         + '\x1b]8;id=x;https://example.test/b\x1b\\docs\x1b]8;;\x1b\\ \x1b]8;;file:///tmp/c\x07c\x1b]8;;\x07';
       expect(extractLinks(raw)).toEqual([
-        { url: 'https://example.test/a', head: 'https://exam' },
-        { url: 'https://example.test/b', head: 'docs' },
+        { url: 'https://example.test/a', head: 'https://exam', glued: [] },
+        { url: 'https://example.test/b', head: 'docs', glued: [] },
       ]);
     });
 
@@ -1277,6 +1277,25 @@ describe('PromptDetector', () => {
       const links = [{ url: 'https://example.test/docs', head: 'https://example.test/docs' }];
       const screen = 'https://example.test/docs\nite\nSee https://example.test/docsite for more';
       expect(preferLinkTargets(['https://example.test/docsite'], links, screen)).toEqual(['https://example.test/docsite']);
+    });
+
+    it('drops a word drawn straight after the link on its own row', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      // A repaint moves the cursor up and back (moves the stripped text does
+      // not keep) and draws a word: it lands against the end of the link.
+      const raw = signInScreen(shortLink).replace(`${osc8(shortLink, shortLink)}\r\r\n`, `${osc8(shortLink, shortLink)}\x1b[3A\x1b[40DHold\r\r\n`);
+      expect(extractUrls(stripAnsi(raw))).toEqual([`${shortLink}Hold`]);
+      await settle(det, raw);
+      expect(urlsSent(relay)).toEqual([shortLink]);
+    });
+
+    it('leaves text after a gap or on a plain longer address alone', () => {
+      const raw = `${osc8('https://example.test/docs', 'https://example.test/docs')}\x1b[40Gsite\r\nSee https://example.test/docsite\r\n`;
+      const links = extractLinks(raw);
+      expect(links[0].glued).toEqual([]);
+      expect(screenUrlList(stripAnsi(raw), links)).toEqual(['https://example.test/docs', 'https://example.test/docsite']);
     });
 
     it('drops the word below a wrapped link whose last row is a few characters', async () => {
