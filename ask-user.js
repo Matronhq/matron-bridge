@@ -800,7 +800,7 @@ async function callRoutine(name, args, render) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { content: [{ type: 'text', text: `routine_${name} failed: ${data.error || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
+    return { content: [{ type: 'text', text: render(data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `routine_${name} failed: ${err.message}` }] };
   }
@@ -878,7 +878,7 @@ async function callBriefing(name, args, render) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { content: [{ type: 'text', text: `briefing_${name} failed: ${data.error || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
+    return { content: [{ type: 'text', text: render(data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `briefing_${name} failed: ${err.message}` }] };
   }

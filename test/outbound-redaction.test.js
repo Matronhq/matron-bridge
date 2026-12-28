@@ -1,0 +1,299 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createPublishRedactor } from '../lib/redact.js';
+import { protectOutboundHandlers, OUTBOUND_MASKED, OUTBOUND_BLOCKED } from '../lib/outbound-redaction.js';
+import { createAgentChatHandlers } from '../lib/agent-chat.js';
+import { createAgentRooms } from '../lib/agent-rooms.js';
+import { createSharingHandlers } from '../lib/sharing-tools.js';
+import { createItemsHandlers } from '../lib/items-tools.js';
+import { createMissionsHandlers } from '../lib/missions-tools.js';
+import { createForeignSessions } from '../lib/foreign-session.js';
+import { reviewTurnFor } from '../lib/foreign-turn.js';
+import { createSendAttachmentHandler } from '../lib/send-attachment.js';
+
+// Synthetic values only: these exercise the same policy as session output.
+const VALUE = 'fixture-only-value';
+const SECRET = `password=${VALUE}`;
+const redact = () => createPublishRedactor({ env: {}, throwOnOversize: true });
+const broken = () => { throw new Error(`unsafe error: ${VALUE}`); };
+const ok = (data = {}) => ({ status: 200, data });
+function masked(result, sent) {
+  expect(result.status).toBeGreaterThanOrEqual(200);
+  expect(result.status).toBeLessThan(300);
+  expect(result.body.note).toContain(OUTBOUND_MASKED);
+  expect(result.body.redacted).toBe(true);
+  expect(JSON.stringify(sent)).not.toContain(VALUE);
+  expect(JSON.stringify(sent)).toContain('[REDACTED:');
+}
+function blocked(result, sent) {
+  expect(result).toEqual({ status: 503, body: { error: OUTBOUND_BLOCKED } });
+  expect(sent).toEqual([]);
+}
+
+function roomFixture({ local = false, role = 'owner', state = 'joined', known = true, redactor = redact(), title = 'Fixture room', sessionTitle = '' } = {}) {
+  const sent = [];
+  const record = (route) => (...args) => { sent.push({ route, args }); return true; };
+  const session = { roomId: 'session-a', alive: true, convoId: 'convo-a', claudeSessionId: 'aa11', _journalTitleHint: sessionTitle };
+  const sessions = new Map([['session-a', session], ['session-b', { alive: true, convoId: 'convo-b', claudeSessionId: 'bb22' }]]);
+  const rooms = createAgentRooms();
+  if (known) rooms.record('room-a', { role, state, sessionRoomId: 'session-a', peerDeviceId: 3, title,
+    ...(local ? { guestSessionRoomId: 'session-b', guestState: state } : {}) });
+  const publisher = {
+    identity: () => ({ deviceId: 1, name: 'box-a' }),
+    fetchRoster: async () => ({ agents: [{ device_id: 1, name: 'box-a' }, { device_id: 2, name: 'box-b' }],
+      conversations: [{ id: 'convo-b', title: '[bb] Fixture', agent_device_id: local ? 1 : 2 }] }),
+    fetchSnapshot: async () => ({ conversations: [{ id: 'room-a', participants: [1, 2, 3] }], agents: [] }),
+    fetchMessages: async () => ({ events: [] }),
+    publishText: record('publish'), upsertConvo: record('upsert'),
+  };
+  const invite = (route, result) => async (...args) => { sent.push({ route, args }); return result; };
+  const handlers = createAgentChatHandlers({ sessions, rooms, publisher, redact: redactor,
+    journalConvoIdFor: (s) => s.convoId, pendingPeerFor: () => 2,
+    invites: { invite: invite('invite', { kind: 'accepted' }), inviteLocal: invite('inviteLocal', { kind: 'accepted' }),
+      join: invite('join', { kind: 'accepted' }), answer: record('answer'), answerAwait: invite('answerAwait', { kind: 'answered' }), leave: invite('leave', { kind: 'left' }) },
+    deliverLocalInvite: record('localInvite'), routeLocalRoomMessage: record('localMessage'), localAnswer: record('localAnswer'),
+    publishSessionNotice: record('notice'), publishMuteCard: record('muteCard'), retireMuteCard: record('retireCard'),
+  });
+  return { handlers, sent, rooms, session };
+}
+const roomCases = [
+  ['remote message', 'chatSend', { message: SECRET }, {}],
+  ['local message', 'chatSend', { message: SECRET }, { local: true }],
+  ['remote opening', 'chatStart', { target_convo_id: 'convo-b', justification: 'Discuss', message: SECRET }, { known: false }],
+  ['local opening', 'chatStart', { target_convo_id: 'convo-b', justification: SECRET, topic: SECRET, message: SECRET }, { local: true, known: false }],
+  ['person opening', 'chatStart', { person: 'alice', justification: SECRET, topic: SECRET, message: SECRET }, { known: false }],
+  ['remote-person opening', 'chatStart', { person: 'alice@example.com', justification: SECRET, message: SECRET }, { known: false }],
+  ['room topic and title', 'chatStart', { target_convo_id: 'convo-b', justification: 'Discuss', topic: SECRET, message: 'Hello' }, { known: false }],
+  ['invite reason and topic', 'chatInvite', { target_convo_id: 'convo-b', justification: SECRET, topic: SECRET }, {}],
+  ['join reason', 'chatJoin', { justification: SECRET }, { known: false }],
+  ['refuse reason', 'chatRefuse', { reason: SECRET }, { role: 'guest', state: 'pending' }],
+  ['local refuse reason', 'chatRefuse', { reason: SECRET, roomId: 'session-b' }, { local: true, state: 'pending' }],
+  ['joined refusal becomes mute', 'chatRefuse', { reason: SECRET }, { role: 'guest' }],
+  ['accept reason', 'chatAccept', { reason: SECRET }, { role: 'guest', state: 'pending' }],
+  ['mute reason', 'chatMute', { reason: SECRET }, {}],
+  ['local mute reason', 'chatMute', { reason: SECRET }, { local: true }],
+  ['leave reason', 'chatLeaveDone', { reason: SECRET }, { role: 'guest' }],
+  ['stored title on unmute', 'chatUnmute', {}, { title: SECRET, mute: true }],
+  ['session title on send', 'chatSend', { message: 'Hello' }, { sessionTitle: SECRET }],
+  ['session title on opening', 'chatStart', { target_convo_id: 'convo-b', justification: 'Discuss', message: 'Hello' }, { known: false, sessionTitle: SECRET }],
+];
+describe('room egress', () => {
+  it.each(roomCases)('masks %s and tells the caller', async (_label, method, args, options) => {
+    const f = roomFixture(options);
+    if (options.mute) f.rooms.setMuted('room-a', 'session-a', true);
+    const result = await f.handlers[method]({ roomId: 'session-a', room_id: 'room-a', ...args });
+    masked(result, f.sent);
+    if (method === 'chatSend' && options.local) {
+      expect(f.sent.find((s) => s.route === 'publish').args[1].body).toBe(f.sent.find((s) => s.route === 'localMessage').args[2]);
+    }
+  });
+  it.each(roomCases)('sends nothing when redaction fails for %s', async (_label, method, args, options) => {
+    const f = roomFixture({ ...options, redactor: broken });
+    if (options.mute) f.rooms.setMuted('room-a', 'session-a', true);
+    blocked(await f.handlers[method]({ roomId: 'session-a', room_id: 'room-a', ...args }), f.sent);
+    if (method === 'chatMute') expect(f.rooms.isMuted('room-a', 'session-a')).toBe(false);
+  });
+  it.each([false, true])('scrubs opening messages when a room is reused (local=%s)', async (local) => {
+    const f = roomFixture({ local });
+    f.rooms.record('room-a', { peerDeviceId: local ? 1 : 2, targetConvoId: 'convo-b' });
+    masked(await f.handlers.chatStart({ roomId: 'session-a', target_convo_id: 'convo-b', message: SECRET, justification: 'Discuss' }), f.sent);
+    expect(f.sent.some((s) => s.route === 'upsert')).toBe(false);
+  });
+  it('preflights the final field before publishing an opening or an invite', async () => {
+    const f = roomFixture({ known: false, redactor: (v) => v === SECRET ? broken() : v });
+    blocked(await f.handlers.chatStart({ roomId: 'session-a', target_convo_id: 'convo-b', message: 'Hello', topic: 'Hello', justification: SECRET }), f.sent);
+    expect(f.rooms.list()).toEqual([]);
+  });
+  it('scrubs a multiline secret before truncating a topic', async () => {
+    const pem = `-----BEGIN PRIVATE KEY-----\n${VALUE.repeat(30)}\n-----END PRIVATE KEY-----`;
+    const f = roomFixture({ known: false });
+    masked(await f.handlers.chatStart({ roomId: 'session-a', target_convo_id: 'convo-b', message: 'Hello', justification: 'Discuss', topic: pem }), f.sent);
+  });
+});
+
+function trackerFixture(redactor = redact()) {
+  const sent = [];
+  const write = (route, data = {}) => async (...args) => { sent.push({ route, args }); return ok(data); };
+  const session = { roomId: 'session-a', missionId: 'ms_a', alive: true };
+  const sessions = new Map([['session-a', session]]);
+  const common = { sessions, journalConvoIdFor: () => 'convo-a', redact: redactor };
+  const sharing = createSharingHandlers({ ...common, resolveMission: async () => ({ id: 'ms_a' }), client: {
+    lookup: async () => ok({ kind: 'mission', id: 'ms_a' }),
+    mission: async () => ok({ mission: { owner: { name: 'alice' }, grant: { level: 'contribute' } } }),
+    share: write('share'), shareProject: write('shareProject'), contribMilestone: write('milestone'), contribStatus: write('status'),
+    contribItem: write('item'), itemComment: write('comment'), itemClose: write('close'), itemReopen: write('reopen'),
+  } });
+  const items = createItemsHandlers({ ...common, client: {
+    create: write('item'), comment: write('comment'), close: write('close'), reopen: write('reopen'), handover: write('handover'),
+  } });
+  const missions = createMissionsHandlers({ ...common, client: {
+    start: write('start'), create: write('create'), postMilestone: write('post', { mission: { num: 1 } }), update: write('update'), close: write('close'), join: write('join'),
+  } });
+  return { sharing, items, missions, sent };
+}
+const trackerCases = [
+  ['sharing', 'share', { contact: 'alice', level: 'owner', brief: SECRET }],
+  ['sharing', 'share', { contact: 'alice', level: 'owner', project: 1, brief: SECRET }],
+  ['sharing', 'shared_post', { kind: 'progress', title: SECRET, body: SECRET }],
+  ['sharing', 'shared_status', { status: SECRET }],
+  ['sharing', 'shared_item_create', { kind: 'task', title: SECRET, body: SECRET, labels: [SECRET], links: [{ title: SECRET, url: 'https://example.com/fixture' }] }],
+  ['sharing', 'shared_item_comment', { body: SECRET }],
+  ['sharing', 'shared_item_close', { resolution: 'done', comment: SECRET }],
+  ['sharing', 'shared_item_reopen', { comment: SECRET }],
+  ['items', 'create', { kind: 'task', title: SECRET, body: SECRET }],
+  ['items', 'comment', { body: SECRET }],
+  ['items', 'close', { resolution: 'done', comment: SECRET }],
+  ['items', 'reopen', { comment: SECRET }],
+  ['items', 'handover', { to_convo: 'convo-b', note: SECRET }],
+  ['items', 'handover', { withdraw: true, note: SECRET }],
+  ['items', 'decline', { reason: SECRET }],
+  ['missions', 'start', { title: SECRET, name: SECRET, body: SECRET }],
+  ['missions', 'create', { title: SECRET, name: SECRET, body: SECRET }],
+  ['missions', 'post', { kind: 'progress', title: SECRET, body: SECRET }],
+  ['missions', 'update', { title: SECRET, name: SECRET, body: SECRET }],
+  ['missions', 'status', { status: SECRET }],
+  ['missions', 'close', { summary: SECRET }],
+];
+describe('shared tracker egress, including owned records that may be shared', () => {
+  it.each(trackerCases)('masks %s/%s', async (group, method, args) => {
+    const f = trackerFixture();
+    masked(await f[group][method]({ roomId: 'session-a', shared_by: 'alice', ...(args.project ? {} : { mission: 1 }), id: 'it_a', ...args }), f.sent);
+  });
+  it.each(trackerCases)('blocks %s/%s on redactor failure', async (group, method, args) => {
+    const f = trackerFixture(broken);
+    blocked(await f[group][method]({ roomId: 'session-a', shared_by: 'alice', ...(args.project ? {} : { mission: 1 }), id: 'it_a', ...args }), f.sent);
+  });
+});
+
+function foreignFixture(redactor = redact(), review = false, extraItems = {}) {
+  const sent = [];
+  const session = { roomId: 'session-a', alive: true };
+  const store = vi.fn();
+  const handlers = createForeignSessions({ redact: redactor, journalConvoIdFor: () => 'convo-a',
+    items: { create: async (body) => { sent.push(body); return ok({ item: { id: 'it_a', num: 1 } }); },
+      comment: async (_id, body) => { sent.push(body); return ok(); },
+      close: async (_id, body) => { sent.push(body); return ok(); }, ...extraItems },
+    store: { load: () => ({}), save: store }, flag: { set() {}, clear() {} },
+    sendText: () => true, isOccupied: () => false,
+  });
+  const turn = { roomId: 'room-a', person: 'alice', role: 'guest', mission: null };
+  handlers.begin(session, review ? reviewTurnFor(turn, { itemId: 'it_a', num: 1 }) : turn);
+  return { handlers, session, sent, store };
+}
+const foreignCases = [
+  ['raiseNotice', { title: SECRET, text: SECRET }],
+  ['postReview', { asking: SECRET, related: SECRET, actions: [{ label: SECRET, does: SECRET }] }],
+  ['requestAction', { tool_name: 'Bash', tool_input: { command: 'pwd' }, why: SECRET }],
+];
+describe('foreign notices, reviews and requests', () => {
+  it.each(foreignCases)('masks %s', async (method, args) => {
+    const f = foreignFixture(redact(), method === 'postReview');
+    masked(await f.handlers[method](f.session, args), f.sent);
+  });
+  it.each(foreignCases)('blocks %s on redactor failure', async (method, args) => {
+    const f = foreignFixture(broken, method === 'postReview');
+    blocked(await f.handlers[method](f.session, args), f.sent);
+    expect(f.store).not.toHaveBeenCalled();
+  });
+  it.each([{ command: SECRET }, { password: VALUE }, { nested: [{ authorization: VALUE }] }])('refuses to hide executable input behind an approval card: %j', async (tool_input) => {
+    const f = foreignFixture();
+    const result = await f.handlers.requestAction(f.session, { tool_name: 'Bash', tool_input, why: 'Check it' });
+    expect(result.status).toBe(400);
+    expect(result.body.error).toMatch(/exact tool call contains secret text/);
+    expect(result.body.note).toContain(OUTBOUND_MASKED);
+    expect(f.sent).toEqual([]);
+    expect(f.store).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('scrubs both duplicate-review writes before sending either (failure=%s)', async (fail) => {
+    const get = async (id) => ok({ item: id === 'it_a'
+      ? { id, num: 1, title: SECRET, body: `> ${SECRET}` }
+      : { id: 'it_b', num: 2, title: SECRET, private: true, state: 'open' } });
+    const f = foreignFixture(fail ? broken : redact(), true, { get });
+    const result = await f.handlers.postReview(f.session, { duplicate_of: 'it_b' });
+    if (fail) {
+      blocked(result, f.sent);
+      expect(f.session.foreignTurn.review.posted).toBe(false);
+    } else {
+      masked(result, f.sent);
+      expect(f.sent).toHaveLength(2);
+    }
+  });
+});
+
+const dirs = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+describe('room file metadata', () => {
+  async function fileFixture(redactor, name, caption) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'outbound-fixture-'));
+    dirs.push(dir);
+    writeFileSync(path.join(dir, name), 'ordinary fixture content');
+    const rooms = createAgentRooms();
+    rooms.record('room-a', { role: 'owner', state: 'joined', sessionRoomId: 'session-a' });
+    const start = vi.fn();
+    const handler = createSendAttachmentHandler({ sessions: new Map([['session-a', { workdir: dir }]]), rooms,
+      journalConvoIdFor: () => 'convo-a', sender: { start }, redact: redactor });
+    const result = await handler({ roomId: 'session-a', chat_room_id: 'room-a', path: name, caption });
+    return { result, start, dir };
+  }
+  it.each([['name', `${SECRET}.txt`, 'Fixture file'], ['caption', 'fixture.txt', SECRET]])('masks the %s before a background transfer is queued', async (_field, name, caption) => {
+    const { result, start, dir } = await fileFixture(redact(), name, caption);
+    const job = start.mock.calls[0][0];
+    masked(result, { name: job.name, caption: job.caption });
+    expect(job.absPath).toBe(path.join(dir, name));
+    expect(job.contentType).toBe('text/plain');
+  });
+  it.each([['name', `${SECRET}.txt`, undefined], ['caption', 'fixture.txt', SECRET]])('queues nothing when %s redaction fails', async (_field, name, caption) => {
+    const { result, start } = await fileFixture(broken, name, caption);
+    blocked(result, start.mock.calls);
+  });
+});
+
+describe('outbound guard policy', () => {
+  it('uses configured operator rules, not just the baseline', async () => {
+    const handler = vi.fn(async () => ({ status: 200, body: {} }));
+    const h = protectOutboundHandlers({ send: handler }, { send: ['text'] }, { redact: createPublishRedactor({
+      env: {}, configPath: '/fixture-policy', readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: fixture-only-value\n',
+    }) });
+    masked(await h.send({ text: VALUE }), handler.mock.calls);
+  });
+  it('blocks a broken configured policy and never calls the handler', async () => {
+    const handler = vi.fn();
+    const h = protectOutboundHandlers({ send: handler }, { send: ['text'] }, { redact: createPublishRedactor({
+      env: {}, configPath: '/fixture-policy', readFileSyncFn: () => { throw new Error(VALUE); }, log: { error() {} },
+    }) });
+    blocked(await h.send({ text: 'Hello' }), handler.mock.calls);
+  });
+  it.each([() => null, () => Promise.resolve('safe'), () => '{invalid JSON'])('blocks unusable structured redactor output', async (redactor) => {
+    const handler = vi.fn();
+    const h = protectOutboundHandlers({ send: handler }, { send: ['input'] }, { redact: redactor });
+    blocked(await h.send({ input: { message: 'Hello' } }), handler.mock.calls);
+  });
+  it('refuses oversized text even with the legacy skip policy configured', async () => {
+    const handler = vi.fn();
+    const h = protectOutboundHandlers({ send: handler }, { send: ['text'] }, { redact: createPublishRedactor({
+      env: { MATRON_REDACT_OVERSIZE_POLICY: 'skip' }, throwOnOversize: true, maxOperatorPatternBytes: 8,
+      configPath: '/fixture-policy', readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: fixture-only-value\n',
+    }) });
+    blocked(await h.send({ text: VALUE }), handler.mock.calls);
+  });
+  it('leaves harmless text, ids and the input object unchanged', async () => {
+    const handler = vi.fn(async () => ({ status: 200, body: { ok: true } }));
+    const h = protectOutboundHandlers({ send: handler }, { send: ['text'] }, { redact: redact() });
+    const input = { text: 'Hello, world.', room_id: SECRET };
+    expect(await h.send(input)).toEqual({ status: 200, body: { ok: true } });
+    expect(handler.mock.calls[0][0]).toEqual(input);
+    expect(input).toEqual({ text: 'Hello, world.', room_id: SECRET });
+  });
+  it('keeps masking notices separate for concurrent calls', async () => {
+    const releases = [];
+    const handler = async () => { await new Promise((resolve) => releases.push(resolve)); return { status: 200, body: {} }; };
+    const h = protectOutboundHandlers({ send: handler }, { send: ['text'] }, { redact: redact() });
+    const hidden = h.send({ text: SECRET });
+    const plain = h.send({ text: 'Hello' });
+    releases.reverse().forEach((resolve) => resolve());
+    expect((await hidden).body.redacted).toBe(true);
+    expect((await plain).body.redacted).toBeUndefined();
+  });
+});
