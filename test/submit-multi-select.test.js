@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InteractiveSession } from '../lib/interactive-session.js';
-import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
+import { cancelInteractivePrompt, promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
 import { promptCardQuestion, SEVERAL_ANSWERS_NOTE } from '../lib/button-card-text.js';
 import { parseOptionReply } from '../lib/prompt-reply.js';
 import { sendPromptPick, sendPromptSubmit } from '../lib/prompt-answer-delivery.js';
@@ -415,6 +415,30 @@ describe('pressing Submit', () => {
       expect(t.iv.menuUnread).toBe(false);
       expect(t.iv.sendKeystroke('enter')).toBe(true);
     }
+  });
+
+  it('takes none either when that menu is drawn only after the wait has ended', () => {
+    const t = makeTerminal();
+    t.pty.resize.mockImplementation((cols) => { if (cols === 120) setInterval(() => t.draw('Thinking\r\n', 0), 100); });
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(5000);
+    expect(t.events).toEqual(['answer-settled true']);
+    expect(t.iv.menuUnread).toBe(false);
+    t.draw('Ready to submit your answers?\r\n❯ 1. Submit answers\r\n  2. Cancel\r\n', 0);
+    expect(t.iv.menuUnread).toBe(true);
+    expect(t.iv.sendKeystroke('enter')).toBe(false);
+  });
+
+  it('leaves everything blocked after an Esc on that menu, until Claude has closed it', () => {
+    const t = makeTerminal();
+    const session = { iv: t.iv, pendingInteractivePrompt: null, pendingUnclassifiedPrompt: false };
+    vi.spyOn(t.iv, 'menuUnread', 'get').mockImplementation(() => !t.writes.includes('\x1b'));
+    expect(cancelInteractivePrompt(session)).toBe(true);
+    expect([session.pendingUnclassifiedPrompt, t.iv.detector.cancelling]).toEqual([true, true]);
+    t.draw(MENU);
+    expect(session.pendingUnclassifiedPrompt).toBe(true);
+    t.draw('\x1b[2J\x1b[H❯ \r\n? for shortcuts');
+    expect([session.pendingUnclassifiedPrompt, t.iv.detector.cancelling]).toEqual([false, false]);
   });
 
   it('counts what Claude draws as soon as the screen has its size back', () => {
