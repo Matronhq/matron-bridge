@@ -1373,6 +1373,11 @@ describe('while an answer is still going in', () => {
     expect(h.writes).toEqual([DOWN, '\r']);
     await rescue(h, 'enter');
     expect(h.told().at(-1)).toContain('Sent Enter');
+    // Nor into what may be a menu that is still being drawn after a Submit.
+    vi.spyOn(h.session.iv, 'menuUnread', 'get').mockReturnValue(true);
+    await rescue(h, 'enter');
+    expect(h.told().at(-1)).toContain('screen is changing');
+    expect(h.writes).toEqual([DOWN, '\r', '\r']);
   });
 
   it('says so for /login and /logout sent before the Enter of its text, not to restart', async () => {

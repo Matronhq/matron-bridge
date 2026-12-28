@@ -392,6 +392,66 @@ describe('pressing Submit', () => {
     expect(t.writes.filter((w) => w === '\r')).toHaveLength(1);
   });
 
+  it('takes none for as long as that goes on, until Esc or once the menu was read', () => {
+    for (const ends of ['read', 'esc']) {
+      const t = makeTerminal();
+      let blink;
+      const asked = [];
+      t.iv.on('prompt', (p) => asked.push(p.options[0].label));
+      t.pty.resize.mockImplementation((cols) => {
+        if (cols !== 120) return;
+        t.draw('Ready to submit your answers?\r\n❯ 1. Submit answers\r\n  2. Cancel\r\n', 0);
+        blink = setInterval(() => t.draw('\x1b[?25l', 0), 100);
+      });
+      t.iv.pressSubmit();
+      vi.advanceTimersByTime(30000);
+      expect(t.events).toEqual(['answer-settled true']);
+      expect([asked, t.iv.answerGoingIn, t.iv.menuUnread]).toEqual([[], false, true]);
+      expect(t.iv.sendKeystroke('enter')).toBe(false);
+      if (ends === 'esc') expect(t.iv.sendKeystroke('esc')).toBe(true);
+      clearInterval(blink);
+      if (ends === 'read') vi.advanceTimersByTime(1000);
+      expect(asked).toEqual(ends === 'read' ? ['Submit answers'] : []);
+      expect(t.iv.menuUnread).toBe(false);
+      expect(t.iv.sendKeystroke('enter')).toBe(true);
+    }
+  });
+
+  it('counts what Claude draws as soon as the screen has its size back', () => {
+    const t = makeTerminal();
+    t.pty.resize.mockImplementation((cols) => { if (cols === 120) t.draw('● Answered\r\n', 0); });
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(5000);
+    expect(t.events).toEqual(['answer-settled true']);
+  });
+
+  it('settles as well when Claude ends before the screen has its size back', () => {
+    const t = makeTerminal();
+    t.pty.resize.mockImplementation(() => { t.iv.alive = false; });
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(5000);
+    expect(t.pty.resize).toHaveBeenCalledOnce();
+    expect(t.events).toEqual(['answer-settled false']);
+  });
+
+  it('is not pressed when an option has a cursor in its label', () => {
+    for (const label of ['❯    Submit', 'Submit']) {
+      const t = makeTerminal();
+      t.iv.detector.allowRepeat();
+      t.draw(MENU.replace('MySQL', label));
+      expect(t.iv.detector.shown.options[2].label).toBe(`[ ] ${label}`.replace(/ +/g, ' '));
+      // Claude takes only the first Down.
+      t.pty.write = (d) => {
+        t.writes.push(d);
+        if (t.writes.length === 1) setTimeout(() => t.draw(`\r\x1b[2C\x1b[4A❯\x1b[12G${label}`, 0), 10);
+      };
+      expect(t.iv.pressSubmit()).toBe(true);
+      vi.advanceTimersByTime(5000);
+      expect(t.writes).not.toContain('\r');
+      expect(t.events).toEqual(['submit-not-pressed', 'answer-settled false']);
+    }
+  });
+
   it('counts as delivered only once Enter is in', async () => {
     const t = makeTerminal();
     const session = { iv: t.iv };

@@ -10756,6 +10756,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           ctx.sendReply(ANSWER_GOING_IN_NOTICE);
           return;
         }
+        if (session.iv.menuUnread) {
+          ctx.sendReply(PROMPT_SCREEN_CHANGING_NOTICE);
+          return;
+        }
         try {
           // This Enter also submits an answer left in the input box when its
           // own Enter was held back: the answer is recorded then.
