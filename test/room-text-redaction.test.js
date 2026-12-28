@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import { createPublishRedactor } from '../lib/redact.js';
+import { createOutboundRedactor, protectOutboundHandlers } from '../lib/outbound-redaction.js';
+
+const room = () => createPublishRedactor({ env: {}, roomText: true, throwOnOversize: true });
+const prose = [
+  'One question about the design session: does Alice want the count in the tab title?',
+  'Session: the fix is done and all tests pass',
+  'Next session: 14:30 to 15:30 UTC',
+  'Auth: the sign-in fix is ready for review',
+  'Cookie: the banner wording is ready',
+];
+
+describe('room-text redaction', () => {
+  it.each(prose)('preserves prose: %s', (text) => {
+    expect(room()(text)).toBe(text);
+    expect(createPublishRedactor({ env: {} })(text)).not.toBe(text);
+  });
+  it.each(['session', 'auth', 'cookie'])('still masks credential-looking %s values', (key) => {
+    for (const assignment of [`${key}: fixtureValue123456`, `${key}="fixtureValue123456"`, `"${key}": "fixtureValue123456"`]) {
+      expect(room()(assignment)).not.toContain('fixtureValue123456');
+      expect(room()(assignment)).toContain('[REDACTED:');
+    }
+  });
+  it('masks a UUID after session and leaves a time range alone', () => {
+    const uuid = '12345678-1234-4321-8123-123456789abc';
+    expect(room()(`session: ${uuid}`)).not.toContain(uuid);
+    expect(room()('session: 14:30 to 15:30 UTC')).toBe('session: 14:30 to 15:30 UTC');
+  });
+  it.each(['password', 'secret', 'token', 'apikey', 'bearer', 'authorization', 'service_key'])('keeps %s strict even for a single word', (key) => {
+    const text = `${key}: word`;
+    expect(room()(text)).toMatch(/: \[REDACTED:[^\]]+\]$/);
+  });
+  it.each(['postgres://user:fixture-password@example.com/db', 'password: made,up;pass}word'])('masks the entire credential in %s', (text) => {
+    const result = room()(text);
+    expect(result).toContain('[REDACTED:');
+    expect(result).not.toMatch(/fixture-password|made,up|pass\}word/);
+  });
+  it('does not change session chat handling of URI userinfo or comma-containing passwords', () => {
+    const chat = createPublishRedactor({ env: {} });
+    const uri = 'postgres://user:password@example.com/db';
+    expect(chat(uri)).toBe(uri);
+    expect(room()(uri)).toMatch(/^postgres:\/\/\[REDACTED:[^\]]+\]@example\.com\/db$/);
+    expect(chat('password: made,up;pass}word')).toMatch(/^password: \[REDACTED:[^\]]+\],up;pass\}word$/);
+    expect(room()('password: made,up;pass}word')).toMatch(/^password: \[REDACTED:[^\]]+\]$/);
+  });
+  it('keeps configured patterns active on prose that the room mode allows', () => {
+    const redact = createPublishRedactor({ env: {}, roomText: true, configPath: '/fixture-policy',
+      readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: fixturephrase\n',
+    });
+    expect(redact('session: fixturephrase is ready')).not.toContain('fixturephrase');
+  });
+  it.each(['session: done token: fixtureword', 'session:token:fixtureword', 'Build:token:fixtureword'])('checks strict assignments inside prose: %s', (text) => {
+    expect(room()(text)).not.toContain('fixtureword');
+  });
+  it.each(['session', 'auth', 'cookie'])('checks %s values in quoted, block and flag forms', (key) => {
+    for (const text of [`${key}: |\n  fixtureValue123456\nNext line`, `--${key} fixtureValue123456`, `${key}: Bearer fixtureword`]) {
+      expect(room()(text)).not.toMatch(/fixtureValue123456|fixtureword/);
+    }
+    expect(room()(`${key}: "ordinary prose here"`)).toBe(`${key}: "ordinary prose here"`);
+  });
+  it('keeps quoted passwords and structured data valid', () => {
+    const text = '{"password":"made,up;pass}word","next":"ordinary"}';
+    const safe = JSON.parse(room()(text));
+    expect(safe.password).toMatch(/^\[REDACTED:/);
+    expect(safe.next).toBe('ordinary');
+  });
+  it('uses room mode by default only for outbound handlers', async () => {
+    const text = prose[1];
+    const h = protectOutboundHandlers({ send: async (data) => ({ status: 200, body: data }) }, { send: ['text'] });
+    expect(await h.send({ text })).toEqual({ status: 200, body: { text } });
+    expect(createOutboundRedactor({ env: {} })(text)).toBe(text);
+    expect(createPublishRedactor({ env: {} })(text)).not.toBe(text);
+  });
+});

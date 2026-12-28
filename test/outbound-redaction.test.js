@@ -34,7 +34,7 @@ function blocked(result, sent) {
   expect(sent).toEqual([]);
 }
 
-function roomFixture({ local = false, role = 'owner', state = 'joined', known = true, redactor = redact(), title = 'Fixture room', sessionTitle = '', peerName = 'box-b' } = {}) {
+function roomFixture({ local = false, role = 'owner', state = 'joined', known = true, redactor = redact(), useDefaultRedactor = false, title = 'Fixture room', sessionTitle = '', peerName = 'box-b' } = {}) {
   const sent = [];
   const record = (route) => (...args) => { sent.push({ route, args }); return true; };
   const session = { roomId: 'session-a', alive: true, convoId: 'convo-a', claudeSessionId: 'aa11', _journalTitleHint: sessionTitle };
@@ -51,7 +51,7 @@ function roomFixture({ local = false, role = 'owner', state = 'joined', known = 
     publishText: record('publish'), upsertConvo: record('upsert'),
   };
   const invite = (route, result) => async (...args) => { sent.push({ route, args }); return result; };
-  const handlers = createAgentChatHandlers({ sessions, rooms, publisher, redact: redactor,
+  const handlers = createAgentChatHandlers({ sessions, rooms, publisher, redact: useDefaultRedactor ? undefined : redactor,
     journalConvoIdFor: (s) => s.convoId, pendingPeerFor: () => 2,
     invites: { invite: invite('invite', { kind: 'accepted' }), inviteLocal: invite('inviteLocal', { kind: 'accepted' }),
       join: invite('join', { kind: 'accepted' }), answer: record('answer'), answerAwait: invite('answerAwait', { kind: 'answered' }), leave: invite('leave', { kind: 'left' }) },
@@ -82,6 +82,23 @@ const roomCases = [
   ['session title on opening', 'chatStart', { target_convo_id: 'convo-b', justification: 'Discuss', message: 'Hello' }, { known: false, sessionTitle: SECRET }],
 ];
 describe('room egress', () => {
+  it.each([false, true])('sends ordinary session prose unchanged with the default policy (local=%s)', async (local) => {
+    const f = roomFixture({ local, useDefaultRedactor: true });
+    const message = 'Next session: 14:30 to 15:30 UTC';
+    const result = await f.handlers.chatSend({ roomId: 'session-a', room_id: 'room-a', message });
+    expect(result.status).toBe(200);
+    expect(result.body.redacted).toBeUndefined();
+    expect(f.sent.find((s) => s.route === 'publish').args[1].body).toBe(message);
+    if (local) expect(f.sent.find((s) => s.route === 'localMessage').args[2]).toBe(message);
+  });
+  it('tells the sender when a session UUID is masked', async () => {
+    const f = roomFixture({ useDefaultRedactor: true });
+    const uuid = '12345678-1234-4321-8123-123456789abc';
+    const result = await f.handlers.chatSend({ roomId: 'session-a', room_id: 'room-a', message: `session: ${uuid}` });
+    expect(result.body.redacted).toBe(true);
+    expect(result.body.note).toContain(OUTBOUND_MASKED);
+    expect(JSON.stringify(f.sent)).not.toContain(uuid);
+  });
   it.each(roomCases)('masks %s and tells the caller', async (_label, method, args, options) => {
     const f = roomFixture(options);
     if (options.mute) f.rooms.setMuted('room-a', 'session-a', true);

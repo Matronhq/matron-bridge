@@ -874,19 +874,21 @@ describe('saved transfer metadata is checked again at egress', () => {
     const fx = fixture();
     const firstClient = fakeClient();
     const first = createTransferSender({ client: firstClient, stateFile: fx.stateFile, scan: cleanScan, chunkBytes: 4, log: silent });
-    const { jobId } = first.start(startArgs(fx, { name: `${secret}.txt`, caption: secret }));
+    const caption = `Session: the fix is done and all tests pass\n${secret}`;
+    const { jobId } = first.start(startArgs(fx, { name: `${secret}.txt`, caption }));
     await first.idle();
     const before = readState(fx.stateFile).jobs[jobId];
     expect(before.caption).toContain('[REDACTED:');
+    expect(before.caption).toContain('Session: the fix is done and all tests pass');
     for (let restart = 0; restart < 2; restart++) {
       const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
         import { readFileSync } from 'node:fs';
         import { createTransferSender } from './lib/transfer-sender.js';
-        import { createPublishRedactor } from './lib/redact.js';
+        import { createOutboundRedactor } from './lib/outbound-redaction.js';
         const { stateFile } = JSON.parse(readFileSync(0, 'utf8'));
         let statuses = 0;
         let cancelled = false;
-        const sender = createTransferSender({ stateFile, redact: createPublishRedactor({ env: {}, throwOnOversize: true }),
+        const sender = createTransferSender({ stateFile, redact: createOutboundRedactor({ env: {} }),
           client: {
             status: async () => { statuses++; return { ok: true, body: { phase: 'open' } }; },
             cancel: async () => { cancelled = true; return { ok: true }; },
