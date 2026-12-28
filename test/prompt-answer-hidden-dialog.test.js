@@ -1387,18 +1387,27 @@ describe('while an answer is still going in', () => {
     // Afterwards, a screen that takes no text is one to restart.
     expect(h.context.accountCommandNotTypedNotice(h.session, 'logout')).toContain('/restart, then /logout again');
     expect(source).toContain('await sendReply(accountCommandNotTypedNotice(session, cmdWord));');
+    // The same while a tick, or a Submit after typed text, is not on the screen yet.
+    vi.spyOn(h.session.iv, 'answerGoingIn', 'get').mockReturnValue(true);
+    expect(h.context.accountCommandNotTypedNotice(h.session, 'logout')).toContain('last answer is still going in');
     expect(source.match(/Could not reach the session TUI/g)).toHaveLength(1);
   });
 
-  it('says so to a message, which starts and ends no turn', async () => {
+  it.each(['its Enter', 'a tick'])('says so to a message sent before %s is in, which starts and ends no turn', async (waitsFor) => {
     const h = await answering();
+    if (waitsFor === 'a tick') {
+      vi.advanceTimersByTime(3000);
+      expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+      vi.spyOn(h.session.iv, 'answerGoingIn', 'get').mockReturnValue(true);
+    }
+    const toldBefore = h.told().length;
     const send = vm.runInContext(`${sourceOf('sendToSession')}\n${sourceOf('reportSessionSendFailure')}\nsendToSession`, Object.assign(h.context, {
       accountLock: { isLocked: () => false }, notePreReapTurnStart() {}, inflightMarker: { noteTurnEnd: vi.fn() }, AGENT_CODEX: 'codex',
     }));
     const turn = h.session.currentTurn = { causes: [] };
     h.session.busy = true;
     expect(send(h.session, [{ type: 'text', text: 'and then run the tests' }])).toBe(false);
-    expect(h.told()).toEqual([expect.stringContaining('last answer is still going in')]);
+    expect(h.told().slice(toldBefore)).toEqual([expect.stringContaining('last answer is still going in')]);
     expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
     expect([h.session.busy, h.session.currentTurn]).toEqual([true, turn]);
   });

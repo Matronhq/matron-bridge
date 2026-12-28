@@ -42,7 +42,8 @@ function makeTerminal() {
         claude.row += 1;
       } else if (d === UP) {
         const upToTextRow = typedAnswer ? real.upToTypedAnswer : real.upFromSubmit;
-        drawn = row === 5 ? upToTextRow : real.upFromTextRow;
+        const upFromTextRow = typedAnswer ? real.upFromTypedAnswer : real.upFromTextRow;
+        drawn = row === 5 ? upToTextRow : upFromTextRow;
         claude.row -= 1;
       } else if (d === '\r' && claude.takesEnter) drawn = '\x1b[2K● Answered';
       if (drawn) setTimeout(() => feed(drawn), 10);
@@ -598,6 +599,22 @@ describe('a tick with the cursor on the Submit row', () => {
     expect(tick(t)).toBe(true);
     vi.advanceTimersByTime(5000);
     expect(t.writes).toEqual([UP, '2']);
+  });
+
+  // Claude draws only the cursor on the row that holds the typed answer.
+  it('passes over an answer the user typed, and types no number on its row', () => {
+    for (const stops of [false, true]) {
+      const t = makeTerminal();
+      t.iv.detector.allowRepeat();
+      t.draw(ON_SUBMIT.replace(LABELS[3], '[✔] DuckDB'));
+      Object.assign(t.claude, { row: 5, typedAnswer: true });
+      const { write } = t.pty;
+      if (stops) t.pty.write = (d) => (t.writes.length ? t.writes.push(d) : write(d));
+      expect(tick(t)).toBe(true);
+      vi.advanceTimersByTime(stops ? 5000 : 1000);
+      expect(t.writes).toEqual(stops ? [UP, UP] : [UP, UP, '2']);
+      expect(t.events).toEqual(stops ? ['answer-not-taken', 'answer-settled false'] : ['answer-settled true']);
+    }
   });
 
   it('needs no arrow keys while the cursor is on an option', () => {

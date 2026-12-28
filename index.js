@@ -7311,7 +7311,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
 
   // The menu is still open while its answer is on its way, so a message typed
   // now could land in it. The turn that asked keeps running.
-  if (session.iv && session._pendingPromptAnswerDelivery) {
+  if (session.iv && (session._pendingPromptAnswerDelivery || session.iv.answerGoingIn)) {
     return reportSessionSendFailure(session, ANSWER_GOING_IN_NOTICE, { preserveRunningTurn: true });
   }
 
@@ -14666,7 +14666,7 @@ const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answ
 // Why /login or /logout was not typed into a session's screen. While an answer
 // is going in, until its Enter, nothing else may be typed: no restart needed.
 function accountCommandNotTypedNotice(session, cmdWord) {
-  if (session.iv?.alive && session._pendingPromptAnswerDelivery) return ANSWER_GOING_IN_NOTICE;
+  if (session.iv?.alive && (session._pendingPromptAnswerDelivery || session.iv.answerGoingIn)) return ANSWER_GOING_IN_NOTICE;
   return `Could not reach the session TUI — try /restart, then /${cmdWord} again.`;
 }
 const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
