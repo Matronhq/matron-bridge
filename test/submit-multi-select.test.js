@@ -759,6 +759,53 @@ describe('a tick with the cursor on the Submit row', () => {
     expect(t.writes).toEqual([UP, UP]);
   });
 
+  // What Claude Code 2.1.358 drew when the Up keys reached its input box, which
+  // brought back an earlier message.
+  const EARLIER_MESSAGE = '\x1b[?25l\x1b[2D\x1b[3B\r\x1b[3C\x1b[4A \x1b[38;5;248mHistory 1/1\x1b[39m \r\x1b[2C\x1b[1BReply\x1b[9Gwith\x1b[14GONE\r\r\n\x1b[25C\x1b[3A\x1b[?25h';
+  const afterUps = (out) => {
+    const t = onSubmit();
+    t.pty.write = (d) => { t.writes.push(d); };
+    expect(tick(t)).toBe(true);
+    expect(t.writes).toEqual([UP, UP]);
+    t.draw(out, 200);
+    return t;
+  };
+
+  it('puts the input box back when the Up keys went in there', () => {
+    const t = afterUps(EARLIER_MESSAGE);
+    expect(t.writes).toEqual([UP, UP, DOWN, DOWN]);
+    expect(t.events).toEqual(['answer-not-taken', 'answer-settled false']);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([UP, UP, DOWN, DOWN]);
+  });
+
+  it('puts it back too when Claude keeps drawing', () => {
+    const t = afterUps(EARLIER_MESSAGE.slice(0, 60));
+    t.draw(EARLIER_MESSAGE.slice(60), 20);
+    for (let i = 0; i < 10; i++) t.draw(`\r\n● ${'working '.repeat(300)}`, 20);
+    expect(t.writes).toEqual([UP, UP, DOWN, DOWN]);
+  });
+
+  it.each([
+    ['another question', '\x1b[2J\x1b[HWhich runner?\r\n❯ 1. Vitest\r\n  2. Jest\r\n'],
+    ['nothing', ''],
+    ['an answer that has the word', '\r\n● History 1 of the project'],
+  ])('sends no Down keys when the screen shows %s after the Up keys', (_name, out) => {
+    const t = afterUps(out);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([UP, UP]);
+    expect(t.events).toContain('answer-not-taken');
+  });
+
+  it('sends no Down keys into a permission dialog', () => {
+    const t = onSubmit();
+    t.pty.write = (d) => { t.writes.push(d); };
+    expect(tick(t)).toBe(true);
+    t.iv.inputGuard = () => true;
+    t.draw(EARLIER_MESSAGE, 5000);
+    expect(t.writes).toEqual([UP, UP]);
+  });
+
   it('holds back other keys until the number is in', () => {
     const t = onSubmit();
     expect(tick(t)).toBe(true);
