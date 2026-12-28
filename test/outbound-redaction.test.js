@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPublishRedactor } from '../lib/redact.js';
-import { protectOutboundHandlers, OUTBOUND_MASKED, OUTBOUND_BLOCKED } from '../lib/outbound-redaction.js';
+import { protectOutboundHandlers, OUTBOUND_MASKED, OUTBOUND_BLOCKED, createRoomMetadataGuard, ROOM_METADATA_BLOCKED } from '../lib/outbound-redaction.js';
 import { createAgentChatHandlers } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { createSharingHandlers } from '../lib/sharing-tools.js';
@@ -100,6 +100,24 @@ describe('room egress', () => {
     f.rooms.record('room-a', { peerDeviceId: local ? 1 : 2, targetConvoId: 'convo-b' });
     masked(await f.handlers.chatStart({ roomId: 'session-a', target_convo_id: 'convo-b', message: SECRET, justification: 'Discuss' }), f.sent);
     expect(f.sent.some((s) => s.route === 'upsert')).toBe(false);
+  });
+  it.each([false, true])('checks old peer mute reasons before sending (failure=%s)', async (fail) => {
+    const f = roomFixture({ redactor: fail ? (v) => v === SECRET ? broken() : v : redact() });
+    f.rooms.setPeerMuted('room-a', true, { who: 'box-b', reason: SECRET });
+    const result = await f.handlers.chatSend({ roomId: 'session-a', room_id: 'room-a', message: 'Hello' });
+    if (fail) blocked(result, f.sent);
+    else {
+      masked(result, result.body.note);
+      expect(result.body.note).toContain('box-b');
+    }
+  });
+  it.each([false, true])('checks a saved mute reason before automatic leave (failure=%s)', async (fail) => {
+    const f = roomFixture({ role: 'guest', redactor: fail ? broken : redact() });
+    f.rooms.setMuted('room-a', 'session-a', true, { reason: SECRET });
+    await f.handlers.leaveMutedRoomsOnMissionClose('session-a');
+    expect(JSON.stringify(f.sent)).not.toContain(VALUE);
+    if (fail) expect(f.sent).toEqual([]);
+    else expect(JSON.stringify(f.sent)).toContain('[REDACTED:');
   });
   it('preflights the final field before publishing an opening or an invite', async () => {
     const f = roomFixture({ known: false, redactor: (v) => v === SECRET ? broken() : v });
@@ -295,5 +313,22 @@ describe('outbound guard policy', () => {
     releases.reverse().forEach((resolve) => resolve());
     expect((await hidden).body.redacted).toBe(true);
     expect((await plain).body.redacted).toBeUndefined();
+  });
+});
+
+
+describe('saved room metadata on delivery', () => {
+  it.each(['title', 'topic'])('scrubs the saved %s before any notice or injected turn uses it', (field) => {
+    const guard = createRoomMetadataGuard({ redact: redact() });
+    const room = { [field]: SECRET };
+    const result = guard(room, 'Hello');
+    expect(result.title).toContain('[REDACTED:');
+    expect(result.title).not.toContain(VALUE);
+    expect(result.body).toContain(OUTBOUND_MASKED);
+    expect(room[field]).toBe(SECRET);
+  });
+  it('withholds the message and its saved title when redaction fails', () => {
+    const guard = createRoomMetadataGuard({ redact: broken });
+    expect(guard({ title: SECRET }, 'Hello')).toEqual({ title: null, body: ROOM_METADATA_BLOCKED, blocked: true });
   });
 });

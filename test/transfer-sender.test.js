@@ -855,3 +855,62 @@ describe('transfer sender', () => {
     expect(client.complete).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('saved transfer metadata is checked again at egress', () => {
+  const value = 'fixture-only-value';
+  const secret = `password=${value}`;
+  const broken = () => { throw new Error(`unsafe diagnostic ${value}`); };
+  function saved({ uploaded = false } = {}) {
+    const fx = fixture();
+    const job = { ...startArgs(fx, { name: `${secret}.txt`, caption: secret }),
+      transferId: uploaded ? 'tr-1' : null, uploaded, sha256: sha(fx.bytes),
+      noticeKind: uploaded ? 'card' : undefined, startedAt: Date.now(), lastProgressAt: Date.now(), stalls: 0 };
+    writeFileSync(fx.stateFile, JSON.stringify({ jobs: { legacy: job } }));
+    return fx;
+  }
+  it.each([false, true])('scrubs persisted names and captions before resume and notices (uploaded=%s)', async (uploaded) => {
+    const fx = saved({ uploaded });
+    const client = fakeClient();
+    const notify = vi.fn();
+    const onCreated = vi.fn();
+    const sender = createTransferSender({ client, stateFile: fx.stateFile, notify, onCreated, log: silent, chunkBytes: 4 });
+    await sender.resumeAll();
+    await sender.idle();
+    const sent = [client.create.mock.calls, notify.mock.calls, onCreated.mock.calls];
+    expect(JSON.stringify(sent)).not.toContain(value);
+    expect(JSON.stringify(sent)).toContain('[REDACTED:');
+    expect(notify.mock.calls.some(([n]) => /masked before sending/.test(n.text))).toBe(true);
+    expect(onCreated.mock.calls[0][0].text).toContain('waiting for approval');
+    if (!uploaded) {
+      expect(client.create).toHaveBeenCalledOnce();
+      expect(client.create.mock.calls[0][0].reason).toContain('[REDACTED:');
+    }
+    // A second resume in this process does not re-mask the saved markers or
+    // send the masking notification repeatedly.
+    const count = notify.mock.calls.length;
+    await sender.resumeAll();
+    expect(notify).toHaveBeenCalledTimes(count);
+  });
+  it.each([false, true])('sends no request or file bytes on redaction failure (uploaded=%s)', async (uploaded) => {
+    const fx = saved({ uploaded });
+    const client = fakeClient();
+    const notify = vi.fn();
+    const onCreated = vi.fn();
+    const sender = createTransferSender({ client, stateFile: fx.stateFile, notify, onCreated, redact: broken, log: silent });
+    await sender.resumeAll();
+    for (const method of Object.values(client)) expect(method).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify.mock.calls[0][0]).toMatchObject({ name: 'file', text: expect.stringContaining('Nothing sent: secret redaction') });
+    expect(JSON.stringify(notify.mock.calls)).not.toContain(value);
+    expect(readState(fx.stateFile).jobs).toEqual({});
+  });
+  it.each([false, true])('checks a saved job when an outcome frame arrives before resume (failure=%s)', (fail) => {
+    const fx = saved({ uploaded: true });
+    const notify = vi.fn();
+    const sender = createTransferSender({ client: fakeClient(), stateFile: fx.stateFile, notify, log: silent, ...(fail ? { redact: broken } : {}) });
+    sender.onFrame({ kind: 'transfer', event: 'declined', transfer_id: 'tr-1', reason: secret });
+    expect(JSON.stringify(notify.mock.calls)).not.toContain(value);
+    expect(notify.mock.calls.at(-1)[0].text).toMatch(fail ? /Nothing sent/ : /declined/);
+  });
+});

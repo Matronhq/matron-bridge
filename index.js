@@ -91,6 +91,7 @@ import { createSensitiveView, viewItemTitle, viewItemBody, sweepViewCards, VIEW_
 import { createJournalRequester } from './lib/journal-http.js';
 import { createTransferClient } from './lib/transfer-client.js';
 import { createTransferSender } from './lib/transfer-sender.js';
+import { createRoomMetadataGuard } from './lib/outbound-redaction.js';
 import { createTransferOutcomeNotify } from './lib/transfer-outcome.js';
 import { createTransferReceiver } from './lib/transfer-receiver.js';
 import { createItemsHandlers } from './lib/items-tools.js';
@@ -13135,6 +13136,7 @@ function flushRoomInbox(session) {
 // room convo — mirroring it into the session convo would duplicate it.
 // Live room frames held while the bridge joins a room for the agent.
 const roomJoinHold = createJoinHold();
+const guardRoomMetadata = createRoomMetadataGuard();
 const roomDelivery = createRoomDelivery({
   // Queued messages stay queued while the box is locked with no unlock
   // window open (the same rule a message meets when it arrives) and while
@@ -13415,6 +13417,8 @@ function deliverRoomFrameTo(room, frame) {
     body = `[sent ${kind} "${payload.name || 'unnamed'}"${payload.blob_ref ? ` (blob ${payload.blob_ref})` : ''}${payload.caption ? `: ${payload.caption}` : ''}]`;
   }
   if (!body) return;
+  const metadata = guardRoomMetadata(room, body);
+  body = metadata.body;
   let session = sessions.get(room.sessionRoomId);
   let live = !!(session && session.alive);
   // The user's copy of the peer's message. The agent-facing injection below
@@ -13451,7 +13455,7 @@ function deliverRoomFrameTo(room, frame) {
     live = !!(session && session.alive);
   }
   const echoFrom = roomEchoLabel(sender, from);
-  const roomTitle = room.title || room.topic || null;
+  const roomTitle = metadata.title;
   // Mute gate (2026-08-19). agent_chat_mute replaced agent_chat_leave as the
   // way out of a room the agent can't work with, so a muted binding takes NO
   // delivery at all: no injected turn, no pending-inbox growth, and no reply
@@ -13642,12 +13646,14 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
     journalPublishNotice(convoId, 'That chat has already been unmuted — nothing to do.');
     return;
   }
+  const metadata = guardRoomMetadata(room, '');
+  if (metadata.blocked) { journalPublishNotice(convoId, metadata.body); return; }
   agentRooms.setMuted(roomId, sessionKey, false);
-  const where = quotedField(room.title || room.topic || roomId);
+  const where = quotedField(metadata.title || roomId);
   // Both halves say what did NOT happen as well as what did: nothing is
   // replayed, so the gap is real and the agent has to go and read it.
   journalPublishNotice(convoId,
-    `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.`);
+    `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.${metadata.masked ? metadata.body : ''}`);
   const line = formatUserUnmuteAnnouncement({ who: roomMuteAgentLabel(session) });
   // The key names this line for the peer's turn cause (lib/turn-cause.js roomIdemCause).
   const idemKey = room.guestSessionRoomId != null ? randomUUID() : undefined;
@@ -14001,7 +14007,8 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
   if (!room) return;
   const session = sessions.get(sessionKey || room.sessionRoomId);
   if (!session || !session.alive) return;
-  roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: room.title || null, from: 'bridge', body: `Room ${roomId}: the peer ${text}.`, at: Date.now() });
+  const metadata = guardRoomMetadata(room, `Room ${roomId}: the peer ${text}.`);
+  roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: metadata.title, from: 'bridge', body: metadata.body, at: Date.now() });
 }
 
 // A local room's message hop: the journal's echo of an own-device agent
