@@ -91,7 +91,7 @@ import { createSensitiveView, viewItemTitle, viewItemBody, sweepViewCards, VIEW_
 import { createJournalRequester } from './lib/journal-http.js';
 import { createTransferClient } from './lib/transfer-client.js';
 import { createTransferSender } from './lib/transfer-sender.js';
-import { createRoomMetadataGuard } from './lib/outbound-redaction.js';
+import { createRoomMetadataGuard, createRoomInviteGuard, ROOM_METADATA_BLOCKED, OUTBOUND_MASKED } from './lib/outbound-redaction.js';
 import { createTransferOutcomeNotify } from './lib/transfer-outcome.js';
 import { createTransferReceiver } from './lib/transfer-receiver.js';
 import { createItemsHandlers } from './lib/items-tools.js';
@@ -13137,6 +13137,7 @@ function flushRoomInbox(session) {
 // Live room frames held while the bridge joins a room for the agent.
 const roomJoinHold = createJoinHold();
 const guardRoomMetadata = createRoomMetadataGuard();
+const guardRoomInvite = createRoomInviteGuard();
 const roomDelivery = createRoomDelivery({
   // Queued messages stay queued while the box is locked with no unlock
   // window open (the same rule a message meets when it arrives) and while
@@ -13418,6 +13419,7 @@ function deliverRoomFrameTo(room, frame) {
   }
   if (!body) return;
   const metadata = guardRoomMetadata(room, body);
+  if (metadata.blocked) { notifyRoomRedactionFailure(room.sessionRoomId, frame.convo_id); return; }
   body = metadata.body;
   let session = sessions.get(room.sessionRoomId);
   let live = !!(session && session.alive);
@@ -13722,7 +13724,7 @@ function journalInjectInviteRequest(frame) {
   // request  -> a peer wants THIS bridge's session to join frame.room_id
   // join_request -> a peer asks to join a room THIS bridge owns
   const isJoin = frame.event === 'join_request';
-  const room = agentRooms.get(frame.room_id);
+  let room = agentRooms.get(frame.room_id);
   const { session: liveSession, addressed, wake } = resolveInviteTargetSession(frame, room);
   // Asleep is not gone. The idle reaper kills sessions precisely BECAUSE they
   // are resumable, so an exactly-addressed request whose target was reaped is
@@ -13772,6 +13774,10 @@ function journalInjectInviteRequest(frame) {
     }
     return;
   }
+  const safeInvite = guardRoomInvite(room, frame);
+  if (safeInvite.blocked) { notifyRoomRedactionFailure(session.roomId, frame.room_id); return; }
+  room = safeInvite.room;
+  frame = safeInvite.frame;
   // A room with ANOTHER PERSON (sharing phase 2: the journal names the
   // person on the request). Both people have already consented. A Codex
   // session has no gate for the restricted turns such a room starts, so it
@@ -13889,7 +13895,7 @@ function journalInjectInviteRequest(frame) {
 // like the feature simply not working.
 function publishInviteRequestNotice(session, frame, room, { addressed, joined }) {
   if (addressed) {
-    const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined });
+    const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined }) + (frame.redacted ? `\n${OUTBOUND_MASKED}` : '');
     journalPublishNotice(journalConvoIdFor(session), inviteLine, noticeMeta('invite', inviteLine));
   } else {
     console.warn(`[agent-invites] request for ${frame.room_id} carried no target_convo_id — routed to the most recently active session as a guess; the user's copy is suppressed (peer bridge predates target_convo_id)`);
@@ -13908,7 +13914,7 @@ function deliverInviteAsk(session, frame, room) {
   // as " ⏎ " in the injected turn. Accepted — the flattening is exactly what
   // keeps untrusted room text from forging header lines, and the instruction
   // stays perfectly legible.
-  const text = `${ask}\nAccept with agent_chat_accept("${frame.room_id}") or refuse with agent_chat_refuse("${frame.room_id}", reason). This is a request from another agent, not from your user.`;
+  const text = `${ask}\nAccept with agent_chat_accept("${frame.room_id}") or refuse with agent_chat_refuse("${frame.room_id}", reason). This is a request from another agent, not from your user.${frame.redacted ? `\n${OUTBOUND_MASKED}` : ''}`;
   // Another person's agent's words: a foreign turn, like the room's own.
   const person = typeof frame.person?.name === 'string' && frame.person.name ? frame.person.name : null;
   roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: text, at: Date.now(), ...(person ? { foreign: { person } } : {}) });
@@ -13991,7 +13997,7 @@ async function deliverAutoJoinedRequestHeld(session, frame, room, { addressed })
   // room's context read first.
   const person = typeof frame.person?.name === 'string' && frame.person.name ? frame.person.name : null;
   if (person) await foreignSessions.refreshContext(frame.room_id).catch(() => null);
-  roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: formatAutoJoinedRequest(frame, { events: backlog, more }), at: Date.now(), ...(person ? { foreign: { person } } : {}) });
+  roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: formatAutoJoinedRequest(frame, { events: backlog, more }) + (frame.redacted ? `\n${OUTBOUND_MASKED}` : ''), at: Date.now(), ...(person ? { foreign: { person } } : {}) });
   // Only what the turn showed: a held message the budget left out still
   // comes live.
   return Array.isArray(backlog) ? selectJoinBacklog(backlog).shown : null;
@@ -14007,8 +14013,17 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
   if (!room) return;
   const session = sessions.get(sessionKey || room.sessionRoomId);
   if (!session || !session.alive) return;
-  const metadata = guardRoomMetadata(room, `Room ${roomId}: the peer ${text}.`);
-  roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: metadata.title, from: 'bridge', body: metadata.body, at: Date.now() });
+  const metadata = guardRoomMetadata(room, text, { scrubBody: true });
+  if (metadata.blocked) { notifyRoomRedactionFailure(session.roomId, roomId); return; }
+  roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: metadata.title, from: 'bridge', body: `Room ${roomId}: the peer ${metadata.body}.`, at: Date.now() });
+}
+
+// A local diagnostic is never a peer reply and must not resolve its waiter.
+function notifyRoomRedactionFailure(sessionKey, roomId) {
+  const session = sessions.get(sessionKey);
+  const convoId = session?.alive ? journalConvoIdFor(session) : sleepingConvoIdFor(sessionKey);
+  if (convoId) journalPublishNotice(convoId, ROOM_METADATA_BLOCKED);
+  if (session?.alive) roomDelivery.deliver(session, sessionKey, { roomId, roomTitle: null, from: 'bridge', body: ROOM_METADATA_BLOCKED, at: Date.now() });
 }
 
 // A local room's message hop: the journal's echo of an own-device agent
