@@ -109,6 +109,12 @@ describe('session control client', () => {
     expect(userOnlyCarryOnRefusal([{ kind: 'item_tap' }, { kind: 'alert' }, { kind: 'alert' }, { kind: 'other' }]))
       .toContain('was started by an alert and something else as well as the user\'s reply');
     expect(userOnlyCarryOnRefusal([{ kind: 'item_tap' }])).toContain('at most ten minutes old');
+    // A typed message leaves no button to offer again.
+    expect(userOnlyCarryOnRefusal([{ kind: 'item_tap' }])).toContain('same button on the same item');
+    for (const causes of [[{ kind: 'user_message' }], [{ kind: 'user_message' }, { kind: 'reminder' }]]) {
+      expect(userOnlyCarryOnRefusal(causes)).toContain('File a question item');
+      expect(userOnlyCarryOnRefusal(causes)).not.toContain('same button');
+    }
   });
   it('maps journal error frames to HTTP statuses and times out without an ack', async () => {
     const { h, sent } = fixture();

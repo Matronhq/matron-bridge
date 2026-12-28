@@ -10,6 +10,7 @@ import {
 } from '../lib/busy-queue.js';
 import { attachQueuedCleanup, runQueuedCleanup } from '../lib/queue-flush.js';
 import { compactBatchSize } from '../lib/compact-priority.js';
+import { markOwnTurn } from '../lib/turn-cause.js';
 import { createQueuedReleaseRetry } from '../lib/queued-release-retry.js';
 
 // Busy-queue magic words, notifications and queue-release taps
@@ -124,6 +125,15 @@ describe('handleBusyQueueMagicWord — send/interrupt (full seams)', () => {
     await handleBusyQueueMagicWord(session, 'send', deps);
     expect(deps.sendReply).toHaveBeenCalledTimes(1);
     expect(deps.sendReply).toHaveBeenCalledWith('⚡ Sending 2 queued messages now:\n  1. [2 entries]');
+  });
+
+  it('does not announce a reply that must wait for the running turn', async () => {
+    const reply = markOwnTurn([{ type: 'text', text: 'tapped' }]);
+    const session = makeSession({ queuedMessages: [reply], busy: true, currentTurn: { causes: [{ kind: 'room_message' }] } });
+    const deps = fullDeps({ flushQueue: vi.fn(() => false) });
+    await handleBusyQueueMagicWord(session, 'send', deps);
+    expect(deps.flushQueue).toHaveBeenCalledTimes(1);
+    expect(deps.sendReply).not.toHaveBeenCalled();
   });
 
   it('uses the singular form for one queued message', async () => {
