@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, utimesSync, unlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { createTransferSender, TRANSFER_CHUNK_BYTES } from '../lib/transfer-sender.js';
+import { createPublishRedactor } from '../lib/redact.js';
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const silent = { log() {}, warn() {}, error() {} };
@@ -868,6 +869,50 @@ describe('saved transfer metadata is checked again at egress', () => {
     writeFileSync(fx.stateFile, JSON.stringify({ jobs: { legacy: job } }));
     return fx;
   }
+  it('keeps previously scrubbed transfers resumable after a fresh sender loads them', async () => {
+    const fx = fixture();
+    const firstClient = fakeClient();
+    const first = createTransferSender({ client: firstClient, stateFile: fx.stateFile, scan: cleanScan, chunkBytes: 4, log: silent });
+    const { jobId } = first.start(startArgs(fx, { name: `${secret}.txt`, caption: secret }));
+    await first.idle();
+    const before = readState(fx.stateFile).jobs[jobId];
+    expect(before.caption).toContain('[REDACTED:');
+    for (let restart = 0; restart < 2; restart++) {
+      const client = fakeClient();
+      const next = createTransferSender({ client, stateFile: fx.stateFile, log: silent });
+      await next.resumeAll();
+      await next.idle();
+      expect(client.status).toHaveBeenCalledWith('tr-1');
+      expect(client.cancel).not.toHaveBeenCalled();
+      expect(client.create).not.toHaveBeenCalled();
+      expect(readState(fx.stateFile).jobs[jobId]).toEqual(before);
+    }
+  });
+  it.each(['policy', 'metadata'])('still stops a checked transfer after its %s changes', async (changed) => {
+    const fx = fixture();
+    const first = createTransferSender({ client: fakeClient(), stateFile: fx.stateFile, scan: cleanScan, chunkBytes: 4, log: silent });
+    const { jobId } = first.start(startArgs(fx, { name: `${secret}.txt`, caption: 'Fixture caption' }));
+    await first.idle();
+    if (changed === 'metadata') {
+      const state = readState(fx.stateFile);
+      state.jobs[jobId].caption = secret;
+      writeFileSync(fx.stateFile, JSON.stringify(state));
+    }
+    const policy = createPublishRedactor({ env: {}, throwOnOversize: true });
+    const client = fakeClient();
+    const next = createTransferSender({ client, stateFile: fx.stateFile, log: silent,
+      redact: changed === 'policy' ? (text) => policy(text).replace('Fixture caption', '[REDACTED:fixture]') : policy });
+    await next.resumeAll();
+    expect(client.cancel).toHaveBeenCalledWith('tr-1');
+    expect(readState(fx.stateFile).jobs[jobId]).toBeUndefined();
+  });
+  it('does not trust marker-shaped metadata in an older job without a saved check', async () => {
+    const fx = saved({ uploaded: true, fields: { name: 'notes.txt', caption: 'password=[REDACTED:fixture-only-value]' } });
+    const client = fakeClient();
+    const next = createTransferSender({ client, stateFile: fx.stateFile, log: silent });
+    await next.resumeAll();
+    expect(client.cancel).toHaveBeenCalledWith('tr-1');
+  });
   it.each([false, true])('scrubs persisted names and captions before resume and notices (uploaded=%s)', async (uploaded) => {
     const fx = saved({ uploaded });
     const client = fakeClient();
