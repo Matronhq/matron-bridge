@@ -103,7 +103,9 @@ server.tool(
       // tracker item could not be filed (no journal on this box).
       const { secretId, itemNum, itemError, linkFile } = await postRes.json();
       const ref = Number.isInteger(itemNum) ? `#${itemNum}` : secretId;
-      const filed = itemError ? ` The tracker item could not be filed (${itemError}) — the chat link still works.` : '';
+      // A link_file request puts no link in chat: its form is reached only
+      // through the link file.
+      const filed = itemError ? ` The tracker item could not be filed (${itemError}) — ${linkFile ? 'the form still works through the link file' : 'the chat link still works'}.` : '';
       const fileNote = linkFile ? ` The form's link is in ${linkFile}: pass that path to the tool that fills the form. Never print the file or paste the link anywhere. The user was shown no link and the item does not wait on them, so do not expect them to fill this form by hand.` : '';
       return {
         content: [{
