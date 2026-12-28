@@ -206,7 +206,7 @@ import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_TEXT_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
-import { isTick, tickedAnswer, tickNotice } from './lib/several-answers.js';
+import { isTick, isEmptyTextRow, tickedAnswer, tickNotice } from './lib/several-answers.js';
 import { sendDelayedPromptAnswer, sendPromptPick, sendPromptSubmit, writePromptAnswer } from './lib/prompt-answer-delivery.js';
 import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watcher.js';
 import {
@@ -5341,6 +5341,10 @@ function maybeResolveInteractivePrompt(session, userText) {
   if (optIdx >= 0) {
     const opt = p.options[optIdx];
     const numberPrefix = `${optIdx + 1}. `;
+    if (isEmptyTextRow(p, optIdx)) {
+      session.sendCallback?.('Nothing was picked. To add an answer of your own, send it without a number.');
+      return 'refused';
+    }
     // The question stays open after a tick: Claude shows it again.
     if (isTick(p, optIdx)) {
       const notice = `${tickNotice(p, optIdx)}${extra ? " Your note was not sent: to add an answer of your own, send it without a number." : ''}`;
@@ -10748,7 +10752,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
           return;
         }
-        if (session._pendingPromptAnswerDelivery) {
+        if (session._pendingPromptAnswerDelivery || session.iv.answerGoingIn) {
           ctx.sendReply(ANSWER_GOING_IN_NOTICE);
           return;
         }
@@ -14656,7 +14660,7 @@ function permissionDialogNotice(session, next = '') {
 // next question.
 function promptLeftScreen(session) {
   return !!session.iv && !!session.pendingInteractivePrompt
-    && session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false;
+    && (session.iv.answerGoingIn === true || session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false);
 }
 const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answer was not typed. Try again in a few seconds.";
 // Why /login or /logout was not typed into a session's screen. While an answer
@@ -14674,6 +14678,7 @@ const PROMPT_OFF_SCREEN_NOTICE = "Claude's screen has moved on from that questio
 // screen has settled on something else, so later messages are not held up.
 function refusePromptOffScreen(session) {
   session.iv.logRefusedAnswer('answer refused');
+  if (session.iv.answerGoingIn) return ANSWER_GOING_IN_NOTICE;
   if (!session.iv.detector.settled) return PROMPT_SCREEN_CHANGING_NOTICE;
   session.pendingInteractivePrompt = null;
   // Shows the question again if Claude still has it on screen.

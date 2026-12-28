@@ -10,7 +10,7 @@ import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice,
 import { promptCardQuestion, SEVERAL_ANSWERS_NOTE } from '../lib/button-card-text.js';
 import { parseOptionReply } from '../lib/prompt-reply.js';
 import { sendPromptPick, sendPromptSubmit } from '../lib/prompt-answer-delivery.js';
-import { isTick, tickedAnswer, tickNotice } from '../lib/several-answers.js';
+import { isEmptyTextRow, isTick, tickedAnswer, tickNotice } from '../lib/several-answers.js';
 import { cursorOnSubmitRow, onlyMenuRows } from '../lib/submit-row.js';
 
 const real = JSON.parse(readFileSync(new URL('./fixtures/submit-row.json', import.meta.url), 'utf8'));
@@ -104,8 +104,15 @@ describe('finding the Submit row', () => {
     ['the "Submit answers" menu', '❯ 1. Submit answers\r\n  2. Cancel\r\n'],
     ['a row that only starts with the word', '❯\x1b[8GSubmit anyway\r\n'],
     ['a later cursor elsewhere', `${real.downFromRow[4]}\r\n❯ 1. Yes`],
+    ['a screen cleared since', `${real.downFromRow[4]}\x1b[2J\x1b[H`],
   ])('does not see it on %s', (_, raw) => {
     expect(cursorOnSubmitRow(raw)).toBe(false);
+  });
+
+  it.each(['R', 'G', 'L', 'Esc'])('knows the key hints when an option is called "%s"', (name) => {
+    const options = [{ label: '[ ] SQLite' }, { label: `[ ] ${name}` }];
+    expect(onlyMenuRows(['❯submit', 'ctrl+gtoeditinvim·esctocancel', name.toLowerCase()], options)).toBe(true);
+    expect(onlyMenuRows(['doyouwanttoproceed?'], options)).toBe(false);
   });
 
   it('counts only rows of the menu itself', () => {
@@ -119,6 +126,30 @@ describe('finding the Submit row', () => {
 });
 
 describe('pressing Submit', () => {
+  it('presses no Enter on a screen cleared after the cursor was seen on the row', () => {
+    const t = makeTerminal();
+    t.claude.after[4] = () => t.draw('\x1b[2J\x1b[H', 0);
+    expect(t.iv.pressSubmit()).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).not.toContain('\r');
+    expect(t.events).toEqual(['submit-not-pressed', 'answer-settled false']);
+  });
+
+  it.each([
+    ['changes only the title and the cursor', '\x1b]0;title\x07\x1b[?25l'],
+    ['draws the same menu again', MENU],
+  ])('does not count as submitted when Claude %s after Enter', (_, output) => {
+    const t = makeTerminal();
+    t.claude.takesEnter = false;
+    t.claude.after[5] = () => t.draw(output, 0);
+    const delivered = vi.fn();
+    expect(sendPromptSubmit({ iv: t.iv }, delivered)).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual(SUBMIT_KEYS);
+    expect(delivered).not.toHaveBeenCalled();
+    expect(t.events).toEqual(['answer-not-taken', 'answer-settled false']);
+  });
+
   it('moves down to the Submit row, presses Enter there and has the screen drawn again', () => {
     const t = makeTerminal();
     expect(t.iv.pressSubmit()).toBe(true);
@@ -235,7 +266,7 @@ describe('a tap on the Submit button', () => {
     const session = { alive: true, roomId: 'room', iv: t.iv, pendingInteractivePrompt: t.prompt, sendCallback: vi.fn() };
     const context = {
       promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE, sendPromptSubmit,
-      isTick, tickedAnswer, tickNotice, parseOptionReply, console,
+      isTick, isEmptyTextRow, tickedAnswer, tickNotice, parseOptionReply, console,
       permissionDialogHidden: () => false, promptLeftScreen: () => false, noteEffortConfirmationAnswer: () => false,
       sendPromptPick: vi.fn(sendPromptPick), recordUserAnswer: vi.fn(), joinHeldTurn: vi.fn(),
     };
@@ -306,6 +337,43 @@ describe('a tap on the Submit button', () => {
     expect(t.session.sendCallback.mock.calls[0][0]).toMatch(/^Ticked "Postgres"\. Nothing is submitted yet\. Your note was not sent/);
   });
 
+  it('waits, like another tick or Enter, until Claude has shown the tick', () => {
+    const t = setup();
+    const { buttons } = promptButtons(t.prompt);
+    expect(t.tap(buttons[1].value)).toBe('[ ] Postgres');
+    expect(t.iv.answerGoingIn).toBe(true);
+    expect(t.tap(buttons[1].value)).toBeNull();
+    expect(t.tap(buttons.at(-1).value)).toBeNull();
+    expect(t.iv.sendKeystroke('enter')).toBe(false);
+    expect(t.context.maybeResolveInteractivePrompt(t.session, '2')).toBe(false);
+    expect(t.writes).toEqual(['2']);
+    expect(t.session.sendCallback).not.toHaveBeenCalled();
+    // Claude shows the question again, with the tick.
+    t.iv.detector.allowRepeat();
+    t.draw(MENU.replace('[ ] Postgres', '[✔] Postgres'));
+    expect(t.iv.answerGoingIn).toBe(false);
+    t.session.pendingInteractivePrompt = t.iv.detector.shown;
+    expect(t.tap(promptButtons(t.iv.detector.shown).buttons.at(-1).value)).toBe('Submit');
+    vi.advanceTimersByTime(3000);
+    expect(t.context.recordUserAnswer.mock.calls).toEqual([[t.session, 'Postgres']]);
+  });
+
+  it('is open again when Claude does not take a tick', () => {
+    const t = setup();
+    t.tap(promptButtons(t.prompt).buttons[1].value);
+    vi.advanceTimersByTime(3000);
+    expect(t.events).toEqual(['answer-not-taken']);
+    expect(t.iv.answerGoingIn).toBe(false);
+  });
+
+  it('is not offered for the number of the empty free-text row, which cannot be ticked', () => {
+    const t = setup();
+    expect(t.context.maybeResolveInteractivePrompt(t.session, '4')).toBe('refused');
+    expect(t.writes).toEqual([]);
+    expect(t.session.sendCallback.mock.calls).toEqual([['Nothing was picked. To add an answer of your own, send it without a number.']]);
+    expect(t.session.pendingInteractivePrompt).toBe(t.prompt);
+  });
+
   it('that is not pressed tells the user and shows the question again', () => {
     expect(source).toMatch(/iv\.on\('submit-not-pressed', \(\) => \{\s*iv\.redraw\(\);\s*session\.sendCallback\?\.\(SUBMIT_NOT_PRESSED_NOTICE\);/);
   });
@@ -328,6 +396,18 @@ describe('an answer typed into a question that takes several', () => {
     expect(t.iv.detector.answering).toBe(false);
   });
 
+  it("holds a quick !enter back until the text's own Enter is in", () => {
+    const t = makeTerminal();
+    expect(t.iv.sendText('DuckDB')).toBe(true);
+    expect(t.iv.answerGoingIn).toBe(true);
+    expect(t.iv.sendKeystroke('enter')).toBe(false);
+    expect(t.iv.pressSubmit()).toBe(false);
+    vi.advanceTimersByTime(600);
+    expect(t.writes.filter((w) => w === '\r')).toHaveLength(1);
+    expect(t.iv.answerGoingIn).toBe(false);
+    expect(t.iv.sendKeystroke('enter')).toBe(true);
+  });
+
   it('changes nothing for an Enter without such text, or after Esc', () => {
     const t = makeTerminal();
     t.iv.sendKeystroke('enter');
@@ -346,6 +426,9 @@ describe('a tick', () => {
 
   it('is any pick in such a question, and in no other', () => {
     expect([isTick(prompt, 0), isTick(prompt, 1), isTick(prompt, 2)]).toEqual([true, true, false]);
+    const open = { ...prompt, options: [...prompt.options, { key: '3', label: '[ ] Type something else' }] };
+    expect([isTick(open, 1), isTick(open, 2)]).toEqual([true, false]);
+    expect([isEmptyTextRow(open, 1), isEmptyTextRow(open, 2), isEmptyTextRow(open, 3), isEmptyTextRow(prompt, 1)]).toEqual([false, true, false, false]);
     expect(isTick({ kind: 'numbered', options: [{ key: '1', label: 'Yes' }, { key: '2', label: 'No' }] }, 0)).toBe(false);
   });
 
