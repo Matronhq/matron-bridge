@@ -558,6 +558,22 @@ describe('answers that need more than one digit, or no Enter', () => {
     }
   });
 
+  it.each([
+    ['yes-no', rawOf('yes-no'), 'y', ['y'], ''],
+    ['yes-no, with the letter drawn', rawOf('yes-no'), 'y', ['y'], 'y'],
+    ['arrow-menu, on its first option', rawOf('arrow menu'), '0', [], ''],
+    ['arrow-menu, on another option', rawOf('arrow menu'), '1', [DOWN], '\r\x1b[1B❯\x1b[4GSecond'],
+  ])('presses no Enter on a screen cleared after the answer went in (%s)', (name, raw, key, keys, drawn) => {
+    for (const cleared of ['', '\x1b[2J\x1b[H']) {
+      const { iv, writes, draw, claude } = makeTerminal(raw);
+      claude.reacts = false;
+      expect(iv.respondToPrompt({ kind: iv.detector.shown.kind, key })).toBe(true);
+      draw(`${drawn}${cleared}`, 5000);
+      expect(writes).toEqual(cleared ? keys : [...keys, '\r']);
+      expect(iv.answerState).toBe(cleared ? 'withheld' : 'done');
+    }
+  });
+
   it('does not take the dialog\'s own No for the end of the question it follows', () => {
     const { iv, writes, draw } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. No\r\n');
     draw(`\x1b[2J\x1b[HWhich one?\r\n❯ 1. First\r\n  2. No\r\n${DIALOG}`, 4000);
