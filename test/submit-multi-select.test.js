@@ -738,6 +738,27 @@ describe('a tick with the cursor on the Submit row', () => {
     expect(t.iv.answerGoingIn).toBe(false);
   });
 
+  it('sends no key at all once Claude has cleared the screen, until the question is drawn again', () => {
+    for (const cleared of ['\x1b[2J\x1b[H', '\x1b[H\x1b[J', '\x1b[2K\x1b[1A\x1b[2K']) {
+      const t = onSubmit();
+      t.draw(cleared, 400);
+      expect(tick(t)).toBe(false);
+      expect(t.iv.pressSubmit()).toBe(false);
+      vi.advanceTimersByTime(5000);
+      expect(t.writes).toEqual([]);
+      t.draw(ON_SUBMIT);
+      expect(tick(t)).toBe(true);
+      expect(t.writes).toEqual([UP, UP]);
+    }
+  });
+
+  it('still goes in when Claude has changed only the title and the cursor since', () => {
+    const t = onSubmit();
+    t.draw('\x1b]0;title\x07\x1b[?25l', 400);
+    expect(tick(t)).toBe(true);
+    expect(t.writes).toEqual([UP, UP]);
+  });
+
   it('holds back other keys until the number is in', () => {
     const t = onSubmit();
     expect(tick(t)).toBe(true);

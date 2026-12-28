@@ -258,6 +258,7 @@ describe.each(MENUS)('answering a %s prompt', (kind, raw, reply, keys) => {
       ['a permission dialog', SHORT_DIALOG],
       ['a permission dialog the detector cannot read', DIALOG],
       ['the next question, drawn as changes only', NEXT_QUESTION],
+      ['nothing, because Claude has cleared it', '\x1b[2J\x1b[H'],
     ])('refuses once the screen shows %s', async (_name, out) => {
       const h = shown();
       const older = h.session.pendingInteractivePrompt;
