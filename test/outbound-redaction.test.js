@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPublishRedactor } from '../lib/redact.js';
-import { protectOutboundHandlers, OUTBOUND_MASKED, OUTBOUND_BLOCKED, createRoomMetadataGuard, ROOM_METADATA_BLOCKED } from '../lib/outbound-redaction.js';
+import { protectOutboundHandlers, OUTBOUND_MASKED, OUTBOUND_BLOCKED, OUTBOUND_TOO_LONG, createRoomMetadataGuard, ROOM_METADATA_BLOCKED } from '../lib/outbound-redaction.js';
 import { createAgentChatHandlers } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { createSharingHandlers } from '../lib/sharing-tools.js';
@@ -328,13 +328,14 @@ describe('outbound guard policy', () => {
     const h = protectOutboundHandlers({ send: handler }, { send: ['input'] }, { redact: redactor });
     blocked(await h.send({ input: { message: 'Hello' } }), handler.mock.calls);
   });
-  it('refuses oversized text even with the legacy skip policy configured', async () => {
+  it.each([VALUE, { a: 'hello', b: 'world' }])('explains oversized text without blaming the policy: %j', async (text) => {
     const handler = vi.fn();
     const h = protectOutboundHandlers({ send: handler }, { send: ['text'] }, { redact: createPublishRedactor({
       env: { MATRON_REDACT_OVERSIZE_POLICY: 'skip' }, throwOnOversize: true, maxOperatorPatternBytes: 8,
       configPath: '/fixture-policy', readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: fixture-only-value\n',
     }) });
-    blocked(await h.send({ text: VALUE }), handler.mock.calls);
+    expect(await h.send({ text })).toEqual({ status: 413, body: { error: OUTBOUND_TOO_LONG } });
+    expect(handler).not.toHaveBeenCalled();
   });
   it('leaves harmless text, ids and the input object unchanged', async () => {
     const handler = vi.fn(async () => ({ status: 200, body: { ok: true } }));
