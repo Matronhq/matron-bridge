@@ -71,6 +71,7 @@ describe('request_secret MCP contract', () => {
     expect(text).toContain('/tmp/secrets/fixture.link');
     expect(text).toMatch(/pass that path/);
     expect(text).toMatch(/never print/i);
+    expect(text).toMatch(/user was shown no link/);
     await client.callTool({ name: 'request_secret', arguments: { label: 'DNS token', context, link_file: false } });
     expect(requests.at(-1).body).not.toHaveProperty('linkFile');
   });
