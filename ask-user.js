@@ -30,6 +30,7 @@ import { formatRoutineList, formatRoutineUpdateAck, formatRoutineRunAck, formatR
 import { formatBriefingPublishAck } from './lib/briefings-tools.js';
 import { formatTimelineReadAck, formatTimelineWriteAck } from './lib/timeline-tools.js';
 import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js';
+import { withOutboundNotice } from './lib/outbound-redaction.js';
 import { shouldRegister } from './lib/tool-roles.js';
 
 // The session's environment carries the port the bridge really listens on
@@ -799,7 +800,7 @@ async function callRoutine(name, args, render) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { content: [{ type: 'text', text: `routine_${name} failed: ${data.error || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `routine_${name} failed: ${err.message}` }] };
   }
@@ -877,7 +878,7 @@ async function callBriefing(name, args, render) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { content: [{ type: 'text', text: `briefing_${name} failed: ${data.error || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `briefing_${name} failed: ${err.message}` }] };
   }
@@ -1069,7 +1070,7 @@ server.tool(
       if (!postRes.ok) {
         return { content: [{ type: 'text', text: `agent_chat_send failed: ${data.error || `HTTP ${postRes.status}`}` }] };
       }
-      const text = data.reply ? `Reply from ${data.reply.from}: ${data.reply.body}` : (data.note || 'Sent.');
+      const text = withOutboundNotice(data.reply ? `Reply from ${data.reply.from}: ${data.reply.body}` : (data.note || 'Sent.'), data);
       return { content: [{ type: 'text', text }] };
     } catch (err) {
       return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
@@ -1135,7 +1136,7 @@ server.tool(
       if (data.muted) {
         return { content: [{ type: 'text', text: `You were already in room ${data.room_id} (the approved invite joined you on delivery), so it has been muted instead. ${data.note || ''}`.trim() }] };
       }
-      return { content: [{ type: 'text', text: `Refused room ${data.room_id}.` }] };
+      return { content: [{ type: 'text', text: withOutboundNotice(`Refused room ${data.room_id}.`, data) }] };
     } catch (err) {
       return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
     }
@@ -1335,7 +1336,7 @@ async function callItems(name, args, render) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { content: [{ type: 'text', text: `item_${name} failed: ${data.error || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
   }
@@ -1513,7 +1514,7 @@ async function callMissions(name, args, render) {
     const data = await res.json().catch(() => ({}));
     if (res.status === 409) return { content: [{ type: 'text', text: `${missionToolName(name)} failed: ${formatBlocked(data)}` }] };
     if (!res.ok) return { content: [{ type: 'text', text: `${missionToolName(name)} failed: ${formatJournalError(name, data) || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `${missionToolName(name)} failed: ${err.message}` }] };
   }
@@ -1691,7 +1692,7 @@ async function callSharing(name, tool, args, render) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { content: [{ type: 'text', text: `${tool} failed: ${res.status === 409 || [400, 403, 404].includes(res.status) ? formatSharingError(name, data) : (data.error || `HTTP ${res.status}`)}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `${tool} failed: ${err.message}` }] };
   }
