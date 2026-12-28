@@ -232,7 +232,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -4372,6 +4372,10 @@ function flushPendingSessionQueue(session) {
   // The front message is held for editing (lib/queue-edit-hold.js): nothing
   // goes until the edit is saved or cancelled, or the hold expires.
   if (batchSize === 0) return false;
+  // A reply that starts a turn of its own waits while a turn the user did
+  // not start is still open (paused at a prompt): the end of that turn
+  // flushes it.
+  if (ownTurnMustWait(session, queue.slice(0, batchSize))) return false;
   // A Coordinator role still waiting for a spawn is applied first: the
   // replacement carries this queue and flushes it (applyPendingCoordinatorRole).
   if (applyPendingCoordinatorRole(session)) return true;
@@ -11257,6 +11261,10 @@ const itemTurnRouter = createItemTurnRouter({
     if (itemReplyStartsOwnTurn(session, cause)) markOwnTurn(entry);
     return trySteerEntry(session, entry);
   },
+  // A reply on the Coordinator's item that reaches a turn paused at a prompt
+  // (busy clear, the turn still open) is queued like one that reaches a
+  // running turn, when the user did not start that turn.
+  queueWhenIdle: (session, cause) => itemReplyStartsOwnTurn(session, cause) && inTurnNotUsersOwn(session),
   queueText: (session, { text, preview, source, cause = null, note, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
     blocks: [{ type: 'text', text }],
     mirrorToJournal: false,

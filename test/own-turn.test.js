@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, ownTurnBatchSize, tagCauses } from '../lib/turn-cause.js';
+import { isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn, ownTurnBatchSize, tagCauses } from '../lib/turn-cause.js';
 import { compactBatchSize, batchDeferralReason } from '../lib/compact-priority.js';
 import { holdEntry } from '../lib/queue-edit-hold.js';
 import { queueFlushNotice } from '../lib/queue-flush-notice.js';
@@ -46,6 +46,13 @@ describe('ownTurnMustWait', () => {
     expect(ownTurnMustWait(busy([c('user_message')]), [tap()])).toBe(false);
     expect(ownTurnMustWait({ busy: false, currentTurn: null }, [tap()])).toBe(false);
   });
+  it('holds it out of a turn paused at a prompt: busy is clear but the turn is still open', () => {
+    const paused = { busy: false, currentTurn: { causes: [c('room_message')], startedAt: 1 } };
+    expect(inTurnNotUsersOwn(paused)).toBe(true);
+    expect(ownTurnMustWait(paused, [tap()])).toBe(true);
+    expect(inTurnNotUsersOwn({ busy: false, currentTurn: { causes: [c('item_reply')], startedAt: 1 } })).toBe(false);
+    expect(inTurnNotUsersOwn({ busy: false, currentTurn: null })).toBe(false);
+  });
   it('never holds a batch with no marked reply', () => {
     expect(ownTurnMustWait(busy([c('room_message')]), [typed(), reminder()])).toBe(false);
   });
@@ -84,8 +91,8 @@ describe('batches around a reply that starts its own turn', () => {
 describe('queueFlushNotice for a reply that starts its own turn', () => {
   it('echoes the batch and says the rest go in the next turn', () => {
     const n = queueFlushNotice('turnEnd', { queued: 1, deferred: 1, deferredBy: 'ownTurn', summary: { plain: '  1. reminder' } });
-    expect(n.plain).toBe('📬 Sending 1 queued message:\n  1. reminder\n— the other 1 queued message goes in a turn of its own, after this one.');
+    expect(n.plain).toBe('📬 Sending 1 queued message:\n  1. reminder\n— the other 1 queued message goes after this turn: a reply on an item starts a turn of its own.');
     const m = queueFlushNotice('sendNow', { queued: 1, deferred: 2, deferredBy: 'ownTurn', summary: { plain: '  1. x' } });
-    expect(m.plain).toBe('⚡ Sending 1 queued message now:\n  1. x\n— the other 2 messages go in a turn of their own, after this one.');
+    expect(m.plain).toBe('⚡ Sending 1 queued message now:\n  1. x\n— the other 2 messages go after this turn: a reply on an item starts a turn of its own.');
   });
 });

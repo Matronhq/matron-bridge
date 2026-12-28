@@ -10,7 +10,7 @@ import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
 import { contextFullToNative } from '../lib/context-command.js';
 import { tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, markBridgeOrigin, planQueueFlush } from '../lib/queue-flush.js';
-import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait } from '../lib/turn-cause.js';
+import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
 import { handleBusyQueueMagicWord } from '../lib/busy-queue.js';
 
@@ -63,7 +63,7 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     randomUUID: (() => { let n = 0; return () => `steer-uuid-${++n}`; })(),
     sessions: new Map(),
     journalMediaRouter: { hasInflightMedia: () => false },
-    tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, hasQueuedCompact, isCompactCommand, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait,
+    tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, hasQueuedCompact, isCompactCommand, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn,
     pendingMediaMirror: () => [],
     contextFullToNative,
     AGENT_CLAUDE: 'claude',
@@ -630,6 +630,22 @@ describe('a reply that must start a turn of its own', () => {
     const h = setup({ session: { busy: false, currentTurn: null }, chatSteer: false, itemSteer: true });
     expect(h.context.flushQueue(h.session, [tap()], { convoId: 'convo', entries: [] })).toBe(true);
     expect(h.session.currentTurn.causes.map(c => c.kind)).toEqual(['item_tap']);
+  });
+
+  it('stays queued when a flush is tried while a room message\'s turn is paused at a prompt', () => {
+    const h = setup({ session: { busy: false, currentTurn: roomTurn() }, chatSteer: false, itemSteer: true });
+    const batch = [tap()];
+    expect(h.context.flushQueue(h.session, batch, { convoId: 'convo', entries: [] })).toBe(false);
+    expect(h.stdinWrite).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toEqual(batch);
+    expect(h.session.currentTurn.causes.map(c => c.kind)).toEqual(['room_message']);
+  });
+
+  it('holds the turn-end flush too while such a turn is open, and queues an idle reply for it', () => {
+    const flush = sourceOf('flushPendingSessionQueue');
+    expect(flush).toContain('if (ownTurnMustWait(session, queue.slice(0, batchSize))) return false;');
+    expect(flush.indexOf('ownTurnMustWait(')).toBeLessThan(flush.indexOf('queueFlushNotice('));
+    expect(source).toContain('queueWhenIdle: (session, cause) => itemReplyStartsOwnTurn(session, cause) && inTurnNotUsersOwn(session),');
   });
 
   it('marks a reply or tap on the Coordinator\'s item, and no other session\'s', () => {
