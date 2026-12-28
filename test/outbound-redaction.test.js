@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPublishRedactor } from '../lib/redact.js';
@@ -241,7 +241,7 @@ describe('room file metadata', () => {
     const { result, start, dir } = await fileFixture(redact(), name, caption);
     const job = start.mock.calls[0][0];
     masked(result, { name: job.name, caption: job.caption });
-    expect(job.absPath).toBe(path.join(dir, name));
+    expect(job.absPath).toBe(realpathSync(path.join(dir, name)));
     expect(job.contentType).toBe('text/plain');
   });
   it.each([['name', `${SECRET}.txt`, undefined], ['caption', 'fixture.txt', SECRET]])('queues nothing when %s redaction fails', async (_field, name, caption) => {
