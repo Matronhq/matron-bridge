@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { createRoomMetadataGuard, createRoomInviteGuard, ROOM_METADATA_BLOCKED, OUTBOUND_MASKED } from '../lib/outbound-redaction.js';
 import { formatInviteRequestNotice, formatAutoJoinedRequest, selectJoinBacklog } from '../lib/agent-invites.js';
-import { roomFrameDisposition } from '../lib/room-delivery.js';
+import { roomFrameDisposition, formatUserUnmuteAnnouncement } from '../lib/room-delivery.js';
 import { createTransferOutcomeNotify } from '../lib/transfer-outcome.js';
 
 // Run the actual delivery functions without booting the bridge. The mocks
@@ -22,7 +22,8 @@ function setup({ broken = false } = {}) {
   const room = { title: secret, topic: secret, sessionRoomId: session.roomId };
   const redact = broken ? () => { throw new Error('policy unavailable'); } : createPublishRedactor({ env: {}, throwOnOversize: true });
   const env = {
-    Date, console, OUTBOUND_MASKED, ROOM_METADATA_BLOCKED,
+    Date, console, OUTBOUND_MASKED, ROOM_METADATA_BLOCKED, formatUserUnmuteAnnouncement,
+    roomMuteAgentLabel: () => secret, quotedField: (s) => s, routeLocalRoomMessage: vi.fn(), randomUUID: () => 'event-a',
     sessions: new Map([[session.roomId, session]]),
     journalConvoIdFor: () => 'convo-a', sleepingConvoIdFor: () => 'convo-a',
     journalPublishNotice: vi.fn(), noticeMeta: () => ({}),
@@ -31,20 +32,38 @@ function setup({ broken = false } = {}) {
     journalResumeRoom: vi.fn(() => { env.sessions.set(session.roomId, session); return session; }),
     ROOM_WAKE_NOTICE: 'Waking', debug: vi.fn(), orphanRoomBinding: vi.fn(), replyWaiterKey: () => 'waiter',
     guardRoomMetadata: createRoomMetadataGuard({ redact }), guardRoomInvite: createRoomInviteGuard({ redact }),
-    personOfSender: () => null, journalPublisher: { identity: () => ({ name: 'local' }), fetchMessages: vi.fn(async () => ({ events: [] })) },
-    accountLock: { isLocked: () => false }, agentRooms: { get: () => room, record: vi.fn(), setState: vi.fn(), isMuted: () => false },
+    personOfSender: () => null, journalPublisher: { identity: () => ({ name: 'local' }), fetchMessages: vi.fn(async () => ({ events: [] })), publishText: vi.fn() },
+    accountLock: { isLocked: () => false }, agentRooms: { get: () => room, record: vi.fn(), setState: vi.fn(), setMuted: vi.fn(), isMuted: () => false },
     resolveInviteTargetSession: () => ({ session, addressed: true }),
     sessionOccupiedForRoomDelivery: () => false, CODEX_FOREIGN_TURNS: true,
     pendingJoinRequests: new Map(), agentInvites: { onInviteFrame: vi.fn(), ack: vi.fn(), answer: vi.fn(), answerAwait: vi.fn(async () => ({ kind: 'answered' })) },
     formatInviteRequestNotice, formatAutoJoinedRequest, selectJoinBacklog, JOIN_BACKLOG_LIMIT: 20,
   };
   vm.createContext(env);
-  vm.runInContext(['notifyRoomRedactionFailure', 'deliverRoomFrameTo', 'journalNotifyRoomEvent', 'journalInjectInviteRequest', 'publishInviteRequestNotice', 'deliverInviteAsk', 'deliverAutoJoinedRequestHeld'].map(extract).join('\n'), env);
+  vm.runInContext(['notifyRoomRedactionFailure', 'deliverRoomFrameTo', 'journalNotifyRoomEvent', 'journalInjectInviteRequest', 'publishInviteRequestNotice', 'deliverInviteAsk', 'deliverAutoJoinedRequestHeld', 'resolveRoomMuteTap'].map(extract).join('\n'), env);
   env.deliverAutoJoinedRequest = vi.fn(async (...args) => env.deliverAutoJoinedRequestHeld(...args));
   return { env, session, room };
 }
 
 describe('saved room metadata delivery', () => {
+  it.each([false, true])('checks the card-triggered unmute label before changing state (failure=%s)', (broken) => {
+    const { env, room, session } = setup({ broken });
+    room.guestSessionRoomId = 'session-b';
+    room.title = 'Fixture';
+    env.agentRooms.isMuted = () => true;
+    env.resolveRoomMuteTap(session, { roomId: 'room-a', sessionKey: session.roomId });
+    expect(JSON.stringify([env.journalPublisher.publishText.mock.calls, env.journalPublishNotice.mock.calls, env.routeLocalRoomMessage.mock.calls])).not.toContain(value);
+    if (broken) {
+      expect(env.agentRooms.setMuted).not.toHaveBeenCalled();
+      expect(env.journalPublisher.publishText).not.toHaveBeenCalled();
+      expect(env.routeLocalRoomMessage).not.toHaveBeenCalled();
+    } else {
+      expect(env.agentRooms.setMuted).toHaveBeenCalledWith('room-a', session.roomId, false);
+      const line = env.journalPublisher.publishText.mock.calls[0][1].body;
+      expect(line).toBe(formatUserUnmuteAnnouncement({ who: createPublishRedactor({ env: {} })(secret) }));
+      expect(env.routeLocalRoomMessage).toHaveBeenCalledWith('room-a', session.roomId, line, 'event-a');
+    }
+  });
   it('reports a local error without consuming or attributing it to a peer reply', () => {
     const { env, room } = setup({ broken: true });
     env.deliverRoomFrameTo(room, { convo_id: 'room-a', sender: 'agent:peer', type: 'text', payload: { body: 'Actual peer reply' } });

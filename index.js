@@ -13649,7 +13649,7 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
     journalPublishNotice(convoId, 'That chat has already been unmuted — nothing to do.');
     return;
   }
-  const metadata = guardRoomMetadata(room, '');
+  const metadata = guardRoomMetadata(room, '', { label: roomMuteAgentLabel(session) });
   if (metadata.blocked) { journalPublishNotice(convoId, metadata.body); return; }
   agentRooms.setMuted(roomId, sessionKey, false);
   const where = quotedField(metadata.title || roomId);
@@ -13657,7 +13657,7 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   // replayed, so the gap is real and the agent has to go and read it.
   journalPublishNotice(convoId,
     `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.${metadata.masked ? metadata.body : ''}`);
-  const line = formatUserUnmuteAnnouncement({ who: roomMuteAgentLabel(session) });
+  const line = formatUserUnmuteAnnouncement({ who: metadata.label });
   // The key names this line for the peer's turn cause (lib/turn-cause.js roomIdemCause).
   const idemKey = room.guestSessionRoomId != null ? randomUUID() : undefined;
   journalPublisher.publishText(roomId, { body: line, from: 'agent' }, idemKey ? { idemKey } : undefined);

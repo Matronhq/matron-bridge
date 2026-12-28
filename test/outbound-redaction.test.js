@@ -12,7 +12,7 @@ import { createMissionsHandlers } from '../lib/missions-tools.js';
 import { createProjectsHandlers } from '../lib/projects-tools.js';
 import { createAgentSpawnHandlers } from '../lib/agent-spawn.js';
 import { createForeignSessions } from '../lib/foreign-session.js';
-import { reviewTurnFor } from '../lib/foreign-turn.js';
+import { reviewTurnFor, REVIEW_MISSING_COMMENT } from '../lib/foreign-turn.js';
 import { createSendAttachmentHandler } from '../lib/send-attachment.js';
 
 // Synthetic values only: these exercise the same policy as session output.
@@ -34,7 +34,7 @@ function blocked(result, sent) {
   expect(sent).toEqual([]);
 }
 
-function roomFixture({ local = false, role = 'owner', state = 'joined', known = true, redactor = redact(), title = 'Fixture room', sessionTitle = '' } = {}) {
+function roomFixture({ local = false, role = 'owner', state = 'joined', known = true, redactor = redact(), title = 'Fixture room', sessionTitle = '', peerName = 'box-b' } = {}) {
   const sent = [];
   const record = (route) => (...args) => { sent.push({ route, args }); return true; };
   const session = { roomId: 'session-a', alive: true, convoId: 'convo-a', claudeSessionId: 'aa11', _journalTitleHint: sessionTitle };
@@ -46,7 +46,7 @@ function roomFixture({ local = false, role = 'owner', state = 'joined', known = 
     identity: () => ({ deviceId: 1, name: 'box-a' }),
     fetchRoster: async () => ({ agents: [{ device_id: 1, name: 'box-a' }, { device_id: 2, name: 'box-b' }],
       conversations: [{ id: 'convo-b', title: '[bb] Fixture', agent_device_id: local ? 1 : 2 }] }),
-    fetchSnapshot: async () => ({ conversations: [{ id: 'room-a', participants: [1, 2, 3] }], agents: [] }),
+    fetchSnapshot: async () => ({ conversations: [{ id: 'room-a', participants: [1, 2, 3] }], agents: [{ device_id: 2, name: peerName }, { device_id: 3, name: 'box-c' }] }),
     fetchMessages: async () => ({ events: [] }),
     publishText: record('publish'), upsertConvo: record('upsert'),
   };
@@ -120,6 +120,15 @@ describe('room egress', () => {
     expect(JSON.stringify(f.sent)).not.toContain(VALUE);
     if (fail) expect(f.sent).toEqual([]);
     else expect(JSON.stringify(f.sent)).toContain('[REDACTED:');
+  });
+  it('matches muted peers using their original names before masking display labels', async () => {
+    const f = roomFixture({ peerName: SECRET });
+    f.rooms.setPeerMuted('room-a', true, { who: SECRET, reason: 'Busy' });
+    f.rooms.setPeerMuted('room-a', true, { who: 'box-c', reason: 'Busy' });
+    const result = await f.handlers.chatSend({ roomId: 'session-a', room_id: 'room-a', message: 'Hello', wait_seconds: 60 });
+    expect(result.status).toBe(200);
+    expect(result.body.note).toContain('Nobody');
+    expect(result.body.note).not.toContain(VALUE);
   });
   it('preflights the final field before publishing an opening or an invite', async () => {
     const f = roomFixture({ known: false, redactor: (v) => v === SECRET ? broken() : v });
@@ -246,6 +255,19 @@ const foreignCases = [
   ['requestAction', { tool_name: 'Bash', tool_input: { command: 'pwd' }, why: SECRET }],
 ];
 describe('foreign notices, reviews and requests', () => {
+  it('records a missed review if saved-notice redaction fails after the turn ends', async () => {
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const f = foreignFixture(broken, true, { get: async (id) => id === 'it_a' ? pending
+      : ok({ item: { id: 'it_b', num: 2, title: 'Fixture', private: true, state: 'open' } }) });
+    const result = f.handlers.postReview(f.session, { duplicate_of: 'it_b' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    f.handlers.end(f.session);
+    release(ok({ item: { id: 'it_a', num: 1, title: SECRET, body: 'Fixture' } }));
+    expect((await result).status).toBe(503);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(f.sent).toEqual([expect.objectContaining({ body: REVIEW_MISSING_COMMENT })]);
+  });
   it.each(foreignCases)('masks %s', async (method, args) => {
     const f = foreignFixture(redact(), method === 'postReview');
     masked(await f.handlers[method](f.session, args), f.sent);
@@ -344,6 +366,19 @@ describe('outbound guard policy', () => {
     expect(await h.send(input)).toEqual({ status: 200, body: { ok: true } });
     expect(handler.mock.calls[0][0]).toEqual(input);
     expect(input).toEqual({ text: 'Hello, world.', room_id: SECRET });
+  });
+  it('runs one JSON redaction pass for a deeply nested field', async () => {
+    let input = { password: VALUE };
+    for (let n = 0; n < 100; n++) input = { child: input };
+    const jsonPasses = [];
+    const policy = redact();
+    const h = protectOutboundHandlers({ send: async (data) => ({ status: 200, body: data }) }, { send: ['input'] }, {
+      redact: (text) => { if (text.startsWith('{')) jsonPasses.push(text); return policy(text); },
+    });
+    const result = await h.send({ input });
+    expect(result.status).toBe(200);
+    expect(jsonPasses).toHaveLength(1);
+    expect(JSON.stringify(result.body.input)).not.toContain(VALUE);
   });
   it('keeps masking notices separate for concurrent calls', async () => {
     const releases = [];

@@ -36,9 +36,10 @@ function fixture({ fail = false } = {}) {
 
 describe.each(['create', 'comment'])('item %s attachment names', (method) => {
   const base = { roomId: 'session-a', kind: 'task', title: 'Fixture', id: 'item-a', mission: 1 };
-  it.each(['listed', 'inline'])('masks %s names before upload and item publication', async (kind) => {
+  it.each(['listed', 'inline', 'direct-inline'])('masks %s names before upload and item publication', async (kind) => {
     const f = fixture();
-    const data = kind === 'listed' ? { attachments: [NAME], body: 'Fixture image' } : { body: '![Fixture](./preview.png)' };
+    const data = kind === 'listed' ? { attachments: [NAME], body: 'Fixture image' }
+      : { body: `![Fixture](./${kind === 'direct-inline' ? NAME : 'preview.png'})`, ...(kind === 'direct-inline' ? { attachments: [NAME] } : {}) };
     const result = await f.h[method]({ ...base, ...data });
     expect(result.status).toBe(201);
     expect(result.body.redacted).toBe(true);
@@ -51,7 +52,7 @@ describe.each(['create', 'comment'])('item %s attachment names', (method) => {
     const body = method === 'create' ? f.writes[0][0] : f.writes[0][1];
     expect(body.attachments[0].name).toBe(uploaded.name);
     expect(JSON.stringify(body)).not.toContain(VALUE);
-    if (kind === 'inline') expect(body.body).toBe('![Fixture](attachment:blob-a)');
+    if (kind !== 'listed') expect(body.body).toBe('![Fixture](attachment:blob-a)');
   });
 
   it.each(['listed', 'inline'])('blocks all uploads when a %s filename cannot be checked', async (kind) => {
