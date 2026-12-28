@@ -30,7 +30,7 @@ function makeTerminal() {
   const claude = { row: 1, rows: 5, takesEnter: true, after: {} };
   const pty = {
     cols: 120, rows: 40,
-    resize: vi.fn(),
+    resize: vi.fn((cols) => { if (cols === 120) setTimeout(() => feed('● Answered\r\n'), 10); }),
     onData(cb) { feed = cb; }, onExit() {},
     write(d) {
       writes.push(d);
@@ -86,6 +86,10 @@ describe('the Submit button', () => {
     const built = promptButtons(typed);
     expect(built.buttons.map((b) => b.label)).toEqual([...LABELS.slice(0, 3), '[✔] DuckDB', 'Submit']);
     expect(resolveInteractivePromptChoice(typed, built.buttons[3].value)).toMatchObject({ index: 3, submit: false });
+    for (const label of ['[✔] Type something faster', '[ ] Type something faster', '[✔] Type something else']) {
+      const own = { ...typed, options: [...prompt.options.slice(0, 3), { key: '4', label }] };
+      expect(promptButtons(own).buttons.map((b) => b.label)).toContain(label);
+    }
   });
 });
 
@@ -162,6 +166,16 @@ describe('pressing Submit', () => {
     expect(t.events).toEqual(['answer-settled true']);
     expect(t.pty.resize).toHaveBeenCalled();
     expect(t.iv.detector.answering).toBe(false);
+  });
+
+  it('steps off the row only after the Down keys have had time to draw', () => {
+    const t = makeTerminal();
+    t.claude.row = 5;
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(599);
+    expect(t.writes).toEqual([DOWN, DOWN, DOWN, DOWN]);
+    vi.advanceTimersByTime(51);
+    expect(t.writes).toEqual([DOWN, DOWN, DOWN, DOWN, UP]);
   });
 
   it('steps off the row and back when the cursor is on it already', () => {
@@ -248,7 +262,7 @@ describe('pressing Submit', () => {
     expect(t.pty.resize).not.toHaveBeenCalled();
   });
 
-  it('counts as submitted before the next question is reported, and is not lost to an Esc by then', () => {
+  it('counts as submitted before the next question is reported, and not at all when Esc comes first', () => {
     const t = makeTerminal();
     const order = [];
     t.iv.on('answer-settled', (taken) => order.push(`settled ${taken}`));
@@ -261,7 +275,26 @@ describe('pressing Submit', () => {
     late.pty.resize.mockImplementation(() => late.iv.sendKeystroke('esc'));
     late.iv.pressSubmit();
     vi.advanceTimersByTime(5000);
-    expect(late.events.filter((e) => e.startsWith('answer-settled'))).toEqual(['answer-settled true']);
+    expect(late.events.filter((e) => e.startsWith('answer-settled'))).toEqual(['answer-settled false']);
+  });
+
+  it('does not count as submitted when Claude never draws its screen again', () => {
+    const t = makeTerminal();
+    t.pty.resize.mockImplementation(() => {});
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual(SUBMIT_KEYS);
+    expect(t.events).toEqual(['answer-not-taken', 'answer-settled false']);
+  });
+
+  it('counts as submitted when Claude goes to work and never stops drawing', () => {
+    const t = makeTerminal();
+    let spinner;
+    t.pty.resize.mockImplementation((cols) => { if (cols === 120) spinner = setInterval(() => t.draw('\r✻ Working…', 0), 100); });
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(5000);
+    clearInterval(spinner);
+    expect(t.events).toEqual(['answer-settled true']);
   });
 
   it('counts as delivered only once Enter is in', async () => {
@@ -430,6 +463,21 @@ describe('an answer typed into a question that takes several', () => {
     expect(t.writes.filter((w) => w === '\r')).toHaveLength(1);
     expect(t.iv.answerGoingIn).toBe(false);
     expect(t.iv.sendKeystroke('enter')).toBe(true);
+  });
+
+  it('takes no second !enter before the next question is on the screen', () => {
+    const t = makeTerminal();
+    const asked = [];
+    t.iv.on('prompt', (p) => asked.push(p.question));
+    t.pty.resize.mockImplementation((cols) => { if (cols === 120) setTimeout(() => t.draw(MENU.replace('database', 'runner'), 0), 10); });
+    typed(t);
+    expect(t.iv.sendKeystroke('enter')).toBe(true);
+    for (let i = 0; i < 100 && !asked.length; i++) {
+      vi.advanceTimersByTime(20);
+      if (!asked.length) expect([t.iv.sendKeystroke('enter'), t.iv.sendText('more'), t.iv.pressSubmit()]).toEqual([false, false, false]);
+    }
+    expect(asked).toEqual(['Which runner should the tests use?']);
+    expect(t.iv.answerGoingIn).toBe(false);
   });
 
   it('gets no Enter after an Esc', () => {
