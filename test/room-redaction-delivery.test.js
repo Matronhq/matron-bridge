@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { createRoomMetadataGuard, createRoomInviteGuard, ROOM_METADATA_BLOCKED, OUTBOUND_MASKED } from '../lib/outbound-redaction.js';
 import { formatInviteRequestNotice, formatAutoJoinedRequest, selectJoinBacklog } from '../lib/agent-invites.js';
+import { roomFrameDisposition } from '../lib/room-delivery.js';
+import { createTransferOutcomeNotify } from '../lib/transfer-outcome.js';
 
 // Run the actual delivery functions without booting the bridge. The mocks
 // stop at its external seams: notices, injected turns and journal calls.
@@ -24,13 +26,16 @@ function setup({ broken = false } = {}) {
     sessions: new Map([[session.roomId, session]]),
     journalConvoIdFor: () => 'convo-a', sleepingConvoIdFor: () => 'convo-a',
     journalPublishNotice: vi.fn(), noticeMeta: () => ({}),
-    roomDelivery: { deliver: vi.fn() }, roomReplyWaiters: { resolve: vi.fn() },
+    roomDelivery: { deliver: vi.fn(), pendingCount: () => 0 }, roomReplyWaiters: { resolve: vi.fn() },
+    maybeFlushRoomDelivery: vi.fn(), roomEchoLabel: () => null, roomFrameDisposition,
+    journalResumeRoom: vi.fn(() => { env.sessions.set(session.roomId, session); return session; }),
+    ROOM_WAKE_NOTICE: 'Waking', debug: vi.fn(), orphanRoomBinding: vi.fn(), replyWaiterKey: () => 'waiter',
     guardRoomMetadata: createRoomMetadataGuard({ redact }), guardRoomInvite: createRoomInviteGuard({ redact }),
     personOfSender: () => null, journalPublisher: { identity: () => ({ name: 'local' }), fetchMessages: vi.fn(async () => ({ events: [] })) },
-    accountLock: { isLocked: () => false }, agentRooms: { get: () => room, record: vi.fn(), setState: vi.fn() },
+    accountLock: { isLocked: () => false }, agentRooms: { get: () => room, record: vi.fn(), setState: vi.fn(), isMuted: () => false },
     resolveInviteTargetSession: () => ({ session, addressed: true }),
     sessionOccupiedForRoomDelivery: () => false, CODEX_FOREIGN_TURNS: true,
-    pendingJoinRequests: new Map(), agentInvites: { onInviteFrame: vi.fn(), ack: vi.fn(), answerAwait: vi.fn(async () => ({ kind: 'answered' })) },
+    pendingJoinRequests: new Map(), agentInvites: { onInviteFrame: vi.fn(), ack: vi.fn(), answer: vi.fn(), answerAwait: vi.fn(async () => ({ kind: 'answered' })) },
     formatInviteRequestNotice, formatAutoJoinedRequest, selectJoinBacklog, JOIN_BACKLOG_LIMIT: 20,
   };
   vm.createContext(env);
@@ -56,6 +61,35 @@ describe('saved room metadata delivery', () => {
     expect(event.body).toContain(broken ? ROOM_METADATA_BLOCKED : OUTBOUND_MASKED);
     expect(event.from).toBe('bridge');
   });
+  it.each([false, true])('keeps muted rooms quiet on policy failure (asleep=%s)', (asleep) => {
+    const { env, room } = setup({ broken: true });
+    if (asleep) env.sessions.clear();
+    env.agentRooms.isMuted = () => true;
+    env.deliverRoomFrameTo(room, { convo_id: 'room-a', sender: 'agent:peer', type: 'text', payload: { body: 'Hello' } });
+    expect(env.roomDelivery.deliver).not.toHaveBeenCalled();
+    expect(env.journalResumeRoom).not.toHaveBeenCalled();
+    expect(env.journalPublishNotice).not.toHaveBeenCalled();
+  });
+  it('leaves a dead binding even when room metadata cannot be redacted', () => {
+    const { env, room } = setup({ broken: true });
+    env.sessions.clear();
+    env.journalResumeRoom.mockReturnValue(null);
+    env.deliverRoomFrameTo(room, { convo_id: 'room-a', sender: 'agent:peer', type: 'text', payload: { body: 'Hello' } });
+    expect(env.orphanRoomBinding).toHaveBeenCalledWith('room-a', room.sessionRoomId);
+    expect(env.roomDelivery.deliver).not.toHaveBeenCalled();
+  });
+  it('wakes a sleeping sender for a safe transfer outcome when the room title is blocked', () => {
+    const { env, room, session } = setup({ broken: true });
+    env.sessions.clear();
+    const notify = createTransferOutcomeNotify({ getRoom: () => room, deliverRoomFrameTo: env.deliverRoomFrameTo, guardRoomMetadata: env.guardRoomMetadata });
+    notify({ roomId: 'room-a', sessionKey: session.roomId, text: 'Transfer declined; metadata withheld.' });
+    expect(env.journalResumeRoom).toHaveBeenCalledOnce();
+    const event = env.roomDelivery.deliver.mock.calls[0][2];
+    expect(event.roomTitle).toBeNull();
+    expect(event.body).toContain('Transfer declined');
+    expect(event.body).toContain('Room title withheld');
+    expect(JSON.stringify(event)).not.toContain(value);
+  });
   it.each(['local', 'join', 'auto'])('scrubs %s invites before notices and injected turns', async (route) => {
     const { env } = setup();
     env.journalInjectInviteRequest({ room_id: 'room-a', event: route === 'join' ? 'join_request' : 'request', local: route === 'local', topic: secret, justification: secret, from_name: 'peer', from_device_id: 'device-a' });
@@ -73,6 +107,8 @@ describe('saved room metadata delivery', () => {
     expect(env.agentInvites.answerAwait).not.toHaveBeenCalled();
     expect(env.agentInvites.ack).not.toHaveBeenCalled();
     expect(env.deliverAutoJoinedRequest).not.toHaveBeenCalled();
+    const answer = route === 'local' ? env.agentInvites.onInviteFrame : env.agentInvites.answer;
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ accept: false, reason: ROOM_METADATA_BLOCKED }));
     expect(env.journalPublishNotice).toHaveBeenCalledWith('convo-a', ROOM_METADATA_BLOCKED);
     expect(env.roomDelivery.deliver.mock.calls[0][2]).toMatchObject({ from: 'bridge', body: ROOM_METADATA_BLOCKED });
   });

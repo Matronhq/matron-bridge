@@ -886,7 +886,7 @@ describe('saved transfer metadata is checked again at egress', () => {
       expect(client.create.mock.calls[0][0].reason).toContain('[REDACTED:');
     } else {
       expect(client.cancel).toHaveBeenCalledWith('tr-1');
-      expect(client.status).not.toHaveBeenCalled();
+      expect(client.status).toHaveBeenCalledWith('tr-1');
       expect(onCreated).not.toHaveBeenCalled();
       expect(notify.mock.calls.at(-1)[0].text).toContain('old transfer is closed');
     }
@@ -903,7 +903,8 @@ describe('saved transfer metadata is checked again at egress', () => {
     const onCreated = vi.fn();
     const sender = createTransferSender({ client, stateFile: fx.stateFile, notify, onCreated, redact: broken, log: silent });
     await sender.resumeAll();
-    for (const [name, method] of Object.entries(client)) if (name !== 'cancel') expect(method).not.toHaveBeenCalled();
+    for (const [name, method] of Object.entries(client)) if (!['cancel', 'status'].includes(name)) expect(method).not.toHaveBeenCalled();
+    expect(client.status).toHaveBeenCalledTimes(uploaded ? 1 : 0);
     expect(client.cancel).toHaveBeenCalledTimes(uploaded ? 1 : 0);
     expect(onCreated).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledTimes(uploaded ? 2 : 1);
@@ -934,7 +935,7 @@ describe('saved transfer metadata is checked again at egress', () => {
     const next = createTransferSender({ client: nextClient, stateFile: fx.stateFile, log: silent });
     await next.resumeAll();
     expect(nextClient.cancel).toHaveBeenCalledWith('tr-1');
-    expect(nextClient.status).not.toHaveBeenCalled();
+    expect(nextClient.status).toHaveBeenCalledWith('tr-1');
     expect(nextClient.putChunk).not.toHaveBeenCalled();
     expect(readState(fx.stateFile).jobs).toEqual({});
     client.cancel.mockResolvedValue({ ok: true });
@@ -950,6 +951,42 @@ describe('saved transfer metadata is checked again at egress', () => {
     expect(text).not.toContain('x'.repeat(10));
     expect(text).toContain('masked before sending');
     expect(text.length).toBeLessThan(300);
+  });
+
+  it.each([400, 403, 409])('does not loop after a permanent cancellation refusal (%s)', async (code) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fx = saved({ uploaded: true });
+      const client = fakeClient();
+      client.cancel.mockResolvedValue({ ok: false, status: code });
+      const notify = vi.fn();
+      const sender = createTransferSender({ client, stateFile: fx.stateFile, notify, log: silent, redact: broken });
+      await sender.resumeAll();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(client.cancel).toHaveBeenCalledOnce();
+      expect(client.putChunk).not.toHaveBeenCalled();
+      expect(readState(fx.stateFile).jobs.legacy.redactionBlocked).toBe(true);
+      expect(notify.mock.calls.at(-1)[0].text).toContain('journal refused cancellation');
+      // A reconnect checks the eventual result without sending the file.
+      client.status.mockResolvedValue({ ok: true, body: { phase: 'expired' } });
+      await sender.resumeAll();
+      expect(client.cancel).toHaveBeenCalledOnce();
+      expect(readState(fx.stateFile).jobs).toEqual({});
+      expect(notify.mock.calls.at(-1)[0].text).toContain('Transfer expired');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['declined', 'failed', 'expired', 'cancelled', 'delivered'])('settles a saved terminal transfer before cancelling (%s)', async (phase) => {
+    const fx = saved({ uploaded: true });
+    const client = fakeClient();
+    client.status.mockResolvedValue({ ok: true, body: { phase } });
+    const notify = vi.fn();
+    const sender = createTransferSender({ client, stateFile: fx.stateFile, notify, log: silent, redact: broken });
+    await sender.resumeAll();
+    expect(client.cancel).not.toHaveBeenCalled();
+    expect(readState(fx.stateFile).jobs).toEqual({});
+    expect(notify.mock.calls.at(-1)[0].text).toContain(`Transfer ${phase}`);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain(value);
   });
 
   it('keeps the known outcome when the reason exceeds the policy limit', () => {

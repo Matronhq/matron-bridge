@@ -13419,7 +13419,6 @@ function deliverRoomFrameTo(room, frame) {
   }
   if (!body) return;
   const metadata = guardRoomMetadata(room, body);
-  if (metadata.blocked) { notifyRoomRedactionFailure(room.sessionRoomId, frame.convo_id); return; }
   body = metadata.body;
   let session = sessions.get(room.sessionRoomId);
   let live = !!(session && session.alive);
@@ -13491,7 +13490,8 @@ function deliverRoomFrameTo(room, frame) {
     if (disposition === 'muted-user' && echoFrom) {
       const convoId = live ? journalConvoIdFor(session) : sleepingConvoIdFor(room.sessionRoomId);
       if (convoId) {
-        journalPublishNotice(convoId, formatRoomMessageNotice({ from: echoFrom, body, roomTitle, roomId: frame.convo_id }), roomNoticeMeta({ from: echoFrom, body }));
+        if (metadata.blocked) journalPublishNotice(convoId, ROOM_METADATA_BLOCKED);
+        else journalPublishNotice(convoId, formatRoomMessageNotice({ from: echoFrom, body, roomTitle, roomId: frame.convo_id }), roomNoticeMeta({ from: echoFrom, body }));
         journalPublishNotice(convoId, ROOM_MUTED_NOT_DELIVERED_NOTICE);
       }
     }
@@ -13514,6 +13514,7 @@ function deliverRoomFrameTo(room, frame) {
       return;
     }
   }
+  if (metadata.blocked) { notifyRoomRedactionFailure(session.roomId, frame.convo_id); return; }
   if (echoFrom) {
     journalPublishNotice(
       journalConvoIdFor(session),
@@ -13775,7 +13776,13 @@ function journalInjectInviteRequest(frame) {
     return;
   }
   const safeInvite = guardRoomInvite(room, frame);
-  if (safeInvite.blocked) { notifyRoomRedactionFailure(session.roomId, frame.room_id); return; }
+  if (safeInvite.blocked) {
+    const reason = ROOM_METADATA_BLOCKED;
+    if (frame.local) agentInvites.onInviteFrame({ event: 'answer', room_id: frame.room_id, accept: false, reason, from_device_id: frame.from_device_id });
+    else agentInvites.answer({ roomId: frame.room_id, peerDeviceId: isJoin ? frame.from_device_id : null, accept: false, reason });
+    notifyRoomRedactionFailure(session.roomId, frame.room_id);
+    return;
+  }
   room = safeInvite.room;
   frame = safeInvite.frame;
   // A room with ANOTHER PERSON (sharing phase 2: the journal names the
