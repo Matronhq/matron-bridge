@@ -44,6 +44,9 @@ describe('room-text redaction', () => {
     expect(chat('password: made,up;pass}word')).toMatch(/^password: \[REDACTED:[^\]]+\],up;pass\}word$/);
     expect(room()('password: made,up;pass}word')).toMatch(/^password: \[REDACTED:[^\]]+\]$/);
   });
+  it.each(['[fixture](value)', 'made,up [fixture](value)'])('masks Markdown-shaped password values: %s', (value) => {
+    expect(room()(`password: ${value}`)).toMatch(/^password: \[REDACTED:[^\]]+\]$/);
+  });
   it('keeps configured patterns active on prose that the room mode allows', () => {
     const redact = createPublishRedactor({ env: {}, roomText: true, configPath: '/fixture-policy',
       readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: fixturephrase\n',
