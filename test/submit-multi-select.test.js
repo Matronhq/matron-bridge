@@ -738,6 +738,74 @@ describe('a tick with the cursor on the Submit row', () => {
     expect(t.iv.answerGoingIn).toBe(false);
   });
 
+  it('sends no key at all once Claude has cleared the screen, until the question is drawn again', () => {
+    for (const cleared of ['\x1b[2J\x1b[H', '\x1b[H\x1b[J', '\x1b[2K\x1b[1A\x1b[2K']) {
+      const t = onSubmit();
+      t.draw(cleared, 400);
+      expect(tick(t)).toBe(false);
+      expect(t.iv.pressSubmit()).toBe(false);
+      vi.advanceTimersByTime(5000);
+      expect(t.writes).toEqual([]);
+      t.draw(ON_SUBMIT);
+      expect(tick(t)).toBe(true);
+      expect(t.writes).toEqual([UP, UP]);
+    }
+  });
+
+  it('still goes in when Claude has changed only the title and the cursor since', () => {
+    const t = onSubmit();
+    t.draw('\x1b]0;title\x07\x1b[?25l', 400);
+    expect(tick(t)).toBe(true);
+    expect(t.writes).toEqual([UP, UP]);
+  });
+
+  // What Claude Code 2.1.358 drew when the Up keys reached its input box, which
+  // brought back an earlier message.
+  const EARLIER_MESSAGE = '\x1b[?25l\x1b[2D\x1b[3B\r\x1b[3C\x1b[4A \x1b[38;5;248mHistory 1/1\x1b[39m \r\x1b[2C\x1b[1BReply\x1b[9Gwith\x1b[14GONE\r\r\n\x1b[25C\x1b[3A\x1b[?25h';
+  const afterUps = (out) => {
+    const t = onSubmit();
+    t.pty.write = (d) => { t.writes.push(d); };
+    expect(tick(t)).toBe(true);
+    expect(t.writes).toEqual([UP, UP]);
+    t.draw(out, 200);
+    return t;
+  };
+
+  it('puts the input box back when the Up keys went in there', () => {
+    const t = afterUps(EARLIER_MESSAGE);
+    expect(t.writes).toEqual([UP, UP, DOWN, DOWN]);
+    expect(t.events).toEqual(['answer-not-taken', 'answer-settled false']);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([UP, UP, DOWN, DOWN]);
+  });
+
+  it('puts it back too when Claude keeps drawing', () => {
+    const t = afterUps(EARLIER_MESSAGE.slice(0, 60));
+    t.draw(EARLIER_MESSAGE.slice(60), 20);
+    for (let i = 0; i < 10; i++) t.draw(`\r\n● ${'working '.repeat(300)}`, 20);
+    expect(t.writes).toEqual([UP, UP, DOWN, DOWN]);
+  });
+
+  it.each([
+    ['another question', '\x1b[2J\x1b[HWhich runner?\r\n❯ 1. Vitest\r\n  2. Jest\r\n'],
+    ['nothing', ''],
+    ['an answer that has the word', '\r\n● History 1 of the project'],
+  ])('sends no Down keys when the screen shows %s after the Up keys', (_name, out) => {
+    const t = afterUps(out);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([UP, UP]);
+    expect(t.events).toContain('answer-not-taken');
+  });
+
+  it('sends no Down keys into a permission dialog', () => {
+    const t = onSubmit();
+    t.pty.write = (d) => { t.writes.push(d); };
+    expect(tick(t)).toBe(true);
+    t.iv.inputGuard = () => true;
+    t.draw(EARLIER_MESSAGE, 5000);
+    expect(t.writes).toEqual([UP, UP]);
+  });
+
   it('holds back other keys until the number is in', () => {
     const t = onSubmit();
     expect(tick(t)).toBe(true);
@@ -764,6 +832,28 @@ describe('an answer typed into a question that takes several', () => {
     vi.advanceTimersByTime(3000);
     expect(t.pty.resize).toHaveBeenCalledTimes(2);
     expect(t.iv.detector.answering).toBe(false);
+  });
+
+  it('gets no Enter once Claude has cleared the screen, and a message after that does', () => {
+    const t = makeTerminal();
+    expect(t.iv.sendText('DuckDB')).toBe(true);
+    t.draw('\r[✔] DuckDB\x1b[2J\x1b[H', 2000);
+    expect(t.writes).not.toContain('\r');
+    expect(t.events).toEqual(['answer-not-taken']);
+    expect(t.iv.sendText('hello')).toBe(true);
+    vi.advanceTimersByTime(2000);
+    expect(t.writes.at(-1)).toBe('\r');
+    expect(t.events).toEqual(['answer-not-taken']);
+  });
+
+  it('is not submitted by an !enter on a screen Claude has cleared since', () => {
+    const t = makeTerminal();
+    typed(t);
+    t.draw('\x1b[2J\x1b[H', 400);
+    expect(t.iv.sendKeystroke('enter')).toBe(true);
+    expect(t.iv.detector.answering).toBe(false);
+    vi.advanceTimersByTime(5000);
+    expect(t.events).toEqual([]);
   });
 
   it("holds a quick !enter back until the text's own Enter is in", () => {
