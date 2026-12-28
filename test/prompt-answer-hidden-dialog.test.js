@@ -606,6 +606,42 @@ describe('answers that need more than one digit, or no Enter', () => {
     expect(writes).toEqual([]);
   });
 
+  const ON_TEXT_ROW = '\r\x1b[1B❯\x1b[4GType something else';
+  it.each([
+    ['before its text went in', (h) => h.draw(`${ON_TEXT_ROW}\x1b[2J\x1b[H`, 5000), []],
+  ])('does not count free text as given when the screen was cleared %s', (_, happen, typed) => {
+    const h = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
+    h.claude.reacts = false;
+    const [onDelivered, onError, notTaken] = [vi.fn(), vi.fn(), vi.fn()];
+    h.iv.on('answer-not-taken', notTaken);
+    const session = { iv: h.iv };
+    sendDelayedPromptAnswer(session, { response: { kind: 'numbered', key: '2' }, text: 'use both', onDelivered, onError });
+    happen(h);
+    expect(h.writes).toEqual(['2', ...typed]);
+    expect(onDelivered).not.toHaveBeenCalled();
+    // The user is told once.
+    expect(onError.mock.calls.length + notTaken.mock.calls.length).toBe(1);
+    expect(session._pendingPromptAnswerDelivery).toBe(null);
+    // Nor does a later !enter count it as given.
+    h.iv.sendKeystroke('enter', { submitsAnswer: true });
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
+  // Claude may show its input field then, or the same menu with the cursor on
+  // the option.
+  it.each([['❯ '], ['Which one?\r\n  First\r\n❯ Type something else\r\n']])('types no free text on a screen cleared after Enter took the option (%j)', (field) => {
+    const { iv, writes, draw, claude, pty } = makeTerminal('Which one?\r\n❯ First\r\n  Type something else\r\n');
+    claude.screen = `\x1b[2J\x1b[H${field}`;
+    const { resize } = pty;
+    pty.resize = (cols) => { resize(cols); if (cols === 120) setTimeout(() => draw('\x1b[2J\x1b[H', 0), field.length > 2 ? 320 : 20); };
+    const [onDelivered, onError] = [vi.fn(), vi.fn()];
+    sendDelayedPromptAnswer({ iv }, { response: { kind: 'arrow-menu', key: '1' }, text: 'use both', onDelivered, onError });
+    draw('', 9000);
+    expect(writes).toEqual([DOWN, '\r']);
+    expect(onDelivered).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
   it('types no free text when another question takes the place of the option', () => {
     const { iv, writes, draw, claude } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
     claude.reacts = false;
@@ -744,6 +780,19 @@ describe('answers that need more than one digit, or no Enter', () => {
       const reached = row.startsWith('b');
       expect(h.writes).toEqual(reached ? ['b', '\r', expect.stringContaining('use both'), '\r'] : ['b']);
       expect(h.calls()).toEqual(reached ? [0, 1, 0] : [1, 0, 0]);
+    }
+  });
+
+  it('types no free text once the menu, drawn again with the cursor on the option, was cleared', () => {
+    for (const cleared of [false, true]) {
+      const h = freeText('lettered', { reacts: false, screen: null });
+      h.draw('\r\x1b[2C❯\x1b[4Gb) Type something else', 10);
+      while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
+      h.draw('\x1b[2J\x1b[HWhich one?\r\n  a) First\r\n❯ b) Type something else\r\n', 300);
+      expect(h.writes).toEqual(['b', '\r']);
+      h.draw(cleared ? '\x1b[2J\x1b[H' : '', 5000);
+      expect(h.writes).toHaveLength(cleared ? 2 : 4);
+      expect(h.calls()).toEqual(cleared ? [0, 0, 1] : [0, 1, 0]);
     }
   });
 
