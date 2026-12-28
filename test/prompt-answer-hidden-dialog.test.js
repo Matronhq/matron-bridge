@@ -609,6 +609,8 @@ describe('answers that need more than one digit, or no Enter', () => {
   const ON_TEXT_ROW = '\r\x1b[1B❯\x1b[4GType something else';
   it.each([
     ['before its text went in', (h) => h.draw(`${ON_TEXT_ROW}\x1b[2J\x1b[H`, 5000), []],
+    ['between its text and the Enter, with half an escape code after it', (h) => { h.draw(ON_TEXT_ROW, 400); h.draw('\x1b[2J\x1b[H\x1b[?25', 5000); }, ['\x1b[200~use both\x1b[201~']],
+    ['between its text and the Enter', (h) => { h.draw(ON_TEXT_ROW, 400); h.draw('\x1b[2J\x1b[H', 5000); }, ['\x1b[200~use both\x1b[201~']],
   ])('does not count free text as given when the screen was cleared %s', (_, happen, typed) => {
     const h = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
     h.claude.reacts = false;

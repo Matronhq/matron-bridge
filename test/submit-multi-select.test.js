@@ -787,6 +787,18 @@ describe('an answer typed into a question that takes several', () => {
     expect(t.iv.detector.answering).toBe(false);
   });
 
+  it('gets no Enter once Claude has cleared the screen, and a message after that does', () => {
+    const t = makeTerminal();
+    expect(t.iv.sendText('DuckDB')).toBe(true);
+    t.draw('\r[✔] DuckDB\x1b[2J\x1b[H', 2000);
+    expect(t.writes).not.toContain('\r');
+    expect(t.events).toEqual(['answer-not-taken']);
+    expect(t.iv.sendText('hello')).toBe(true);
+    vi.advanceTimersByTime(2000);
+    expect(t.writes.at(-1)).toBe('\r');
+    expect(t.events).toEqual(['answer-not-taken']);
+  });
+
   it("holds a quick !enter back until the text's own Enter is in", () => {
     const t = makeTerminal();
     expect(t.iv.sendText('DuckDB')).toBe(true);
