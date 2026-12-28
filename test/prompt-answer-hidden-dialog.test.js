@@ -418,6 +418,15 @@ describe('answers that need more than one digit, or no Enter', () => {
     expect(pty.resize).toHaveBeenCalled();
   });
 
+  it('presses no Enter when the screen was cleared after the cursor moved', () => {
+    const { writes, draw, pty, answer } = moving();
+    answer();
+    draw(`${MOVED}\x1b[2J\x1b[H`, 9000);
+    expect(writes).toEqual(['2']);
+    // Claude is asked to draw the question again, if it still has it.
+    expect(pty.resize).toHaveBeenCalled();
+  });
+
   it('says so when that Enter did nothing either', () => {
     const { writes, draw, pty, notTaken, answer } = moving();
     answer();
