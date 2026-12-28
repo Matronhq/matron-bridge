@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, utimesS
 import { tmpdir } from 'os';
 import { createTransferSender, TRANSFER_CHUNK_BYTES } from '../lib/transfer-sender.js';
 import { createPublishRedactor } from '../lib/redact.js';
+import { execFileSync } from 'node:child_process';
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const silent = { log() {}, warn() {}, error() {} };
@@ -869,7 +870,7 @@ describe('saved transfer metadata is checked again at egress', () => {
     writeFileSync(fx.stateFile, JSON.stringify({ jobs: { legacy: job } }));
     return fx;
   }
-  it('keeps previously scrubbed transfers resumable after a fresh sender loads them', async () => {
+  it('keeps previously scrubbed transfers resumable in a fresh process', async () => {
     const fx = fixture();
     const firstClient = fakeClient();
     const first = createTransferSender({ client: firstClient, stateFile: fx.stateFile, scan: cleanScan, chunkBytes: 4, log: silent });
@@ -878,15 +879,41 @@ describe('saved transfer metadata is checked again at egress', () => {
     const before = readState(fx.stateFile).jobs[jobId];
     expect(before.caption).toContain('[REDACTED:');
     for (let restart = 0; restart < 2; restart++) {
-      const client = fakeClient();
-      const next = createTransferSender({ client, stateFile: fx.stateFile, log: silent });
-      await next.resumeAll();
-      await next.idle();
-      expect(client.status).toHaveBeenCalledWith('tr-1');
-      expect(client.cancel).not.toHaveBeenCalled();
-      expect(client.create).not.toHaveBeenCalled();
+      const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
+        import { readFileSync } from 'node:fs';
+        import { createTransferSender } from './lib/transfer-sender.js';
+        import { createPublishRedactor } from './lib/redact.js';
+        const { stateFile } = JSON.parse(readFileSync(0, 'utf8'));
+        let statuses = 0;
+        let cancelled = false;
+        const sender = createTransferSender({ stateFile, redact: createPublishRedactor({ env: {}, throwOnOversize: true }),
+          client: {
+            status: async () => { statuses++; return { ok: true, body: { phase: 'open' } }; },
+            cancel: async () => { cancelled = true; return { ok: true }; },
+          },
+        });
+        await sender.resumeAll();
+        await sender.idle();
+        process.stdout.write(JSON.stringify({ statuses, cancelled }));
+      `], { input: JSON.stringify({ stateFile: fx.stateFile }), encoding: 'utf8' });
+      expect(JSON.parse(result)).toEqual({ statuses: 1, cancelled: false });
       expect(readState(fx.stateFile).jobs[jobId]).toEqual(before);
     }
+  });
+  it('detects a new policy masking pre-existing marker-shaped text beside real masking', async () => {
+    const fx = fixture();
+    const existingMarker = '[REDACTED:fixture:12345678]';
+    const first = createTransferSender({ client: fakeClient(), stateFile: fx.stateFile, scan: cleanScan, chunkBytes: 4, log: silent });
+    first.start(startArgs(fx, { caption: `${secret}\nRaw ${existingMarker}` }));
+    await first.idle();
+    const client = fakeClient();
+    const policy = createPublishRedactor({ env: {}, throwOnOversize: true, configPath: '/fixture-policy',
+      readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: "\\\\[REDACTED:fixture:12345678\\\\]"\n',
+    });
+    expect(policy(existingMarker)).not.toBe(existingMarker);
+    const next = createTransferSender({ client, stateFile: fx.stateFile, log: silent, redact: policy });
+    await next.resumeAll();
+    expect(client.cancel).toHaveBeenCalledWith('tr-1');
   });
   it.each(['policy', 'metadata'])('still stops a checked transfer after its %s changes', async (changed) => {
     const fx = fixture();
