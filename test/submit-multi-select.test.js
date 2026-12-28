@@ -432,10 +432,21 @@ describe('pressing Submit', () => {
   it('leaves everything blocked after an Esc on that menu, until Claude has closed it', () => {
     const t = makeTerminal();
     const session = { iv: t.iv, pendingInteractivePrompt: null, pendingUnclassifiedPrompt: false };
-    vi.spyOn(t.iv, 'menuUnread', 'get').mockImplementation(() => !t.writes.includes('\x1b'));
+    const NEXT = 'Ready to submit your answers?\r\n❯ 1. Submit answers\r\n  2. Cancel\r\n';
+    let blink;
+    t.pty.resize.mockImplementation((cols) => {
+      if (cols !== 120) return;
+      t.draw(NEXT, 0);
+      blink = setInterval(() => t.draw('\x1b[?25l', 0), 100);
+    });
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(30000);
+    expect(t.events).toEqual(['answer-settled true']);
+    expect([t.iv.menuUnread, t.iv.detector.promptIncomplete, t.iv.detector.cancelling]).toEqual([true, false, false]);
     expect(cancelInteractivePrompt(session)).toBe(true);
+    clearInterval(blink);
     expect([session.pendingUnclassifiedPrompt, t.iv.detector.cancelling]).toEqual([true, true]);
-    t.draw(MENU);
+    t.draw(NEXT);
     expect(session.pendingUnclassifiedPrompt).toBe(true);
     t.draw('\x1b[2J\x1b[H❯ \r\n? for shortcuts');
     expect([session.pendingUnclassifiedPrompt, t.iv.detector.cancelling]).toEqual([false, false]);
