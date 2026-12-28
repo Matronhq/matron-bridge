@@ -36,7 +36,7 @@ function makeTerminal() {
       writes.push(d);
       let drawn = null;
       if (d === DOWN && claude.row < claude.rows) drawn = real.downFromRow[claude.row++];
-      else if (d === UP) { claude.row -= 1; drawn = real.upFromSubmit; }
+      else if (d === UP) { claude.row -= 1; drawn = claude.row === 4 ? real.upFromSubmit : real.upFromTextRow; }
       else if (d === '\r' && claude.takesEnter) drawn = '\x1b[2K● Answered';
       if (drawn) setTimeout(() => feed(drawn), 10);
       const then = claude.after[writes.length];
@@ -433,6 +433,82 @@ describe('a tap on the Submit button', () => {
 
   it('that is not pressed tells the user and shows the question again', () => {
     expect(source).toMatch(/iv\.on\('submit-not-pressed', \(\) => \{\s*iv\.redraw\(\);\s*session\.sendCallback\?\.\(SUBMIT_NOT_PRESSED_NOTICE\);/);
+  });
+});
+
+// Claude ignores a number while its cursor is on the Submit row.
+describe('a tick with the cursor on the Submit row', () => {
+  const ON_SUBMIT = MENU.replace('❯ 1.', '  1.').replace('     Submit', '❯    Submit');
+  const onSubmit = () => {
+    const t = makeTerminal();
+    t.iv.detector.allowRepeat();
+    t.draw(ON_SUBMIT);
+    t.claude.row = 5;
+    return t;
+  };
+  const tick = (t, key = '2') => t.iv.respondToPrompt({ kind: 'numbered', key });
+
+  it('goes in once the cursor is seen on the last option above the free-text row', () => {
+    const t = onSubmit();
+    const settledAt = [];
+    t.iv.on('answer-settled', () => settledAt.push([...t.writes]));
+    const delivered = vi.fn();
+    expect(sendPromptPick({ iv: t.iv }, { kind: 'numbered', key: '2' }, delivered)).toBe(true);
+    expect(t.writes).toEqual([UP, UP]);
+    expect(delivered).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(t.writes).toEqual([UP, UP, '2']);
+    expect(settledAt).toEqual([[UP, UP, '2']]);
+    expect(delivered).toHaveBeenCalledOnce();
+    expect(t.iv.answerGoingIn).toBe(true);
+    // No Enter follows, and Claude is asked to draw the question again.
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([UP, UP, '2']);
+    expect(t.pty.resize).toHaveBeenCalled();
+  });
+
+  it('works for the option the cursor is moved to, and for a typed answer', () => {
+    for (const key of ['3', '4']) {
+      const t = onSubmit();
+      expect(tick(t, key)).toBe(true);
+      vi.advanceTimersByTime(5000);
+      expect(t.writes).toEqual([UP, UP, key]);
+    }
+  });
+
+  it('needs no arrow keys while the cursor is on an option', () => {
+    const t = makeTerminal();
+    expect(tick(t)).toBe(true);
+    expect(t.writes).toEqual(['2']);
+  });
+
+  it.each([
+    ['the cursor stops on the free-text row', (t) => { const { write } = t.pty; t.pty.write = (d) => (t.writes.length ? t.writes.push(d) : write(d)); }],
+    ['the cursor does not move', (t) => { t.pty.write = (d) => t.writes.push(d); }],
+    ['something else was drawn', (t) => { t.claude.after[2] = () => t.draw('\r\nDo you want to proceed?\r\n', 0); }],
+    ['a hidden permission dialog went up', (t) => { t.claude.after[2] = () => { t.iv.inputGuard = () => true; }; }],
+    ['the user sends Esc', (t) => { t.claude.after[2] = () => t.iv.sendKeystroke('esc'); }],
+  ])('types no number when %s', (_, happen) => {
+    const t = onSubmit();
+    happen(t);
+    const delivered = vi.fn();
+    expect(sendPromptPick({ iv: t.iv }, { kind: 'numbered', key: '2' }, delivered)).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes.slice(0, 2)).toEqual([UP, UP]);
+    expect(t.writes).not.toContain('2');
+    expect(t.events.at(-1)).toBe('answer-settled false');
+    expect(delivered).not.toHaveBeenCalled();
+    expect(t.iv.answerGoingIn).toBe(false);
+  });
+
+  it('holds back other keys until the number is in', () => {
+    const t = onSubmit();
+    expect(tick(t)).toBe(true);
+    expect(tick(t, '1')).toBe(false);
+    expect(t.iv.pressSubmit()).toBe(false);
+    expect(t.iv.sendText('DuckDB')).toBe(false);
+    expect(t.iv.sendKeystroke('enter')).toBe(false);
+    expect(t.writes).toEqual([UP, UP]);
   });
 });
 

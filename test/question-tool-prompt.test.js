@@ -230,6 +230,64 @@ describe('a question that takes several answers, with an answer typed into it', 
     expect(replyOne(read(earlier() + MULTI_SELECT_THEN_MORE.replace('[ ] Type something else', '[✔] Olives')))).toBe('answered');
   });
 
+  const ON_SUBMIT = TYPED.replace('❯ 1.', '  1.').replace('       Submit', '  ❯    Submit').replace('space to toggle', 'enter to confirm');
+
+  const NEXT_ON_CURSOR = MULTI_SELECT_THEN_MORE.replace('[ ] Type something else', '[✔] Olives')
+    .replace('❯ 1.', '  1.').replace('       Next', '  ❯    Next').replace('space to toggle', 'enter to confirm');
+
+  it('can be answered with the cursor on Submit or Next, as Claude draws it', () => {
+    for (const [drawn, last] of [[real.cursorOnSubmit, '[ ] Type something else'], [real.typedCursorOnSubmit, '[✔] DuckDB']]) {
+      const [prompt, ...more] = readDrawn(drawn);
+      expect(more).toEqual([]);
+      expect(prompt.options.map(o => o.label)).toEqual(['[✔] SQLite', '[ ] Postgres', '[ ] MySQL', last]);
+      expect(replyOne(prompt)).toBe('answered');
+    }
+    expect(replyOne(read(earlier() + ON_SUBMIT))).toBe('answered');
+    // The Next row, under the tabs of several questions.
+    expect(NEXT_ON_CURSOR).toContain('❯    Next');
+    for (const label of ['[✔] Olives', '[ ] Type something else']) {
+      expect(replyOne(read(earlier() + NEXT_ON_CURSOR.replace('[✔] Olives', label)))).toBe('answered');
+    }
+  });
+
+  it.each([
+    ['an option has a cursor too', ON_SUBMIT.replace('  2. [ ]', '❯ 2. [ ]')],
+    ['another row between has a cursor too', ON_SUBMIT.replace('         Add ham', '❯ Add ham')],
+    ['no row has a cursor', ON_SUBMIT.replace('❯    Submit', '     Submit')],
+    ['there are two Submit rows with a cursor', ON_SUBMIT.replace('  ❯    Submit', '  ❯    Submit\n  ❯    Submit')],
+    ['a second Submit row follows', ON_SUBMIT.replace('  ❯    Submit', '  ❯    Submit\n       Submit')],
+    ['a second Submit row comes first', ON_SUBMIT.replace('  ❯    Submit', '       Submit\n  ❯    Submit')],
+    ['a Next row follows', ON_SUBMIT.replace('  ❯    Submit', '  ❯    Submit\n       Next')],
+    ['another row sits above Submit', ON_SUBMIT.replace('  ❯    Submit', '  More output\n  ❯    Submit')],
+    ['another row sits below Submit', ON_SUBMIT.replace('  ❯    Submit', '  ❯    Submit\n  More output')],
+    ['its hints come in another order', ON_SUBMIT.replace('↑/↓ to navigate · enter to confirm', 'enter to confirm · ↑/↓ to navigate')],
+    ['its key hints are missing', ON_SUBMIT.split('\n').slice(0, -2).join('\n')],
+    ['it is a permission dialog\'s hints', ON_SUBMIT.replace(/↑.*$/, 'esc to cancel · tab to amend')],
+    ['the cursor is on an option and the hint is to confirm', TYPED.replace('space to toggle', 'enter to confirm')],
+    ['the cursor is on the last option and the hint is to confirm', ON_SUBMIT.replace('❯    Submit', '     Submit').replace('  3. [✔]', '❯ 3. [✔]')],
+    ['the cursor is on Submit and the hint is to toggle', ON_SUBMIT.replace('enter to confirm', 'space to toggle')],
+    ['the row with the cursor reads something else', ON_SUBMIT.replace('❯    Submit', '❯    Approve')],
+    ['an option has no box', ON_SUBMIT.replace('2. [ ] Ham', '2. Ham')],
+    ['the options have no boxes', ON_SUBMIT.replace(/\[.\] /g, '')],
+    ['its hints include "to amend"', ON_SUBMIT.replace('· esc', '· tab to amend · esc')],
+    ['it has no header above the question', ON_SUBMIT.replace('  Ask · Toppings\n\n', '')],
+    ['a numbered row is drawn after its key hints', ON_SUBMIT + '\n   2. No'],
+    ['a dialog question is drawn after its key hints', ON_SUBMIT + '\n Do you want to proceed?'],
+  ])('stays blocked with the cursor on Submit when %s', (_, block) => {
+    for (const last of ['[✔] Olives', '[ ] Type something else']) {
+      const prompt = read(earlier() + block.replace('[✔] Olives', last));
+      expect(prompt === null ? 'blocked' : replyOne(prompt)).toBe('blocked');
+    }
+  });
+
+  it('stays blocked when it is the command of a permission dialog', () => {
+    for (const command of [ON_SUBMIT, ON_SUBMIT.replace('[✔] Olives', '[ ] Type something else')]) {
+      const prompt = read(earlier() + permissionDialog(command));
+      expect(prompt.options.map(o => o.label)).toEqual(['Yes', 'No']);
+      expect(replyOne(prompt)).toBe('blocked');
+    }
+  });
+
   it('stays blocked when the answer wraps onto a second row', () => {
     // Nothing tells that row from another part of the screen.
     expect(real.wrappedAnswer).toContain('nightly\r\r\n');
