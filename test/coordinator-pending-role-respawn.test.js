@@ -88,6 +88,7 @@ function setup(sessionExtra) {
     journalPublishNotice: () => {},
     finalizeSentQueue: () => {},
     AGENT_CODEX: 'codex',
+    ownTurnMustWait: () => false,
     hasQueuedCompact: () => false,
     effortFlowHoldsInput: () => false,
     signInDialogHoldsInput: () => false,
