@@ -232,7 +232,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -4392,7 +4392,7 @@ function flushPendingSessionQueue(session) {
   const notice = queueFlushNotice('turnEnd', {
     queued: queued.length,
     deferred: deferred.length,
-    deferredBy: batchDeferralReason(queued),
+    deferredBy: batchDeferralReason(queued, deferred),
     summary: formatQueueSummary(queued),
   });
   if (session.sendCallback) {
@@ -8102,6 +8102,9 @@ function claudeSteerRefusal(session, queued) {
   if (!CLAUDE_STEER_ENABLED) return 'disabled';
   if (session?.agent !== AGENT_CLAUDE) return 'not-claude';
   if (!session.busy) return 'idle';
+  // A reply that must start a turn of its own never joins a turn anything
+  // but the user started (lib/turn-cause.js).
+  if (ownTurnMustWait(session, queued)) return 'own-turn';
   const text = steerableBatchText(queued);
   if (text === null) return 'not-plain-text';
   const verdict = canSteerClaude(session, {
@@ -8121,6 +8124,7 @@ function codexItemSteerRefusal(session, queued) {
   if (!CLAUDE_ITEM_STEER_ENABLED) return 'disabled';
   if (session?.agent !== AGENT_CODEX) return 'not-codex';
   if (!session.busy) return 'idle';
+  if (ownTurnMustWait(session, queued)) return 'own-turn';
   const text = steerableBatchText(queued);
   if (text === null || hasQueuedCompact(queued)) return 'not-plain-text';
   const verdict = canSteerCodexItem(session, {
@@ -8214,7 +8218,20 @@ function requeueRefusedItemSteer(session, entry) {
     source: entry.steerSource || null,
     cause: entry.cause || null,
     note: sentNoteOf(entry),
+    ownTurn: isOwnTurn(entry),
   }).catch((e) => console.warn(`[steer] could not queue a refused item reply (room ${session.roomId}): ${e?.message ?? e}`));
+}
+
+// A reply or tap on a tracker item starts a turn of its own in the
+// Coordinator's session: the journal lets a Coordinator act for the user
+// (a carry-on to a box only the user sends work to, approving its own asks)
+// only in a turn the user started, and a reply that joined a turn a room
+// message or a routine started would not count. Other sessions keep the
+// default: the reply goes into the running turn.
+function itemReplyStartsOwnTurn(session, cause) {
+  if (!isUsersOwn(cause ? [cause].flat() : null)) return false;
+  const convoId = journalConvoIdFor(session);
+  return session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId);
 }
 
 function flushQueue(session, queued, releaseSnapshot = null) {
@@ -8250,6 +8267,14 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   // A turn another person started has a thread of its own: nothing the user
   // types is steered into it or interrupts it. It stays queued for the turn's end.
   if (session.codex?.guestActive) { restore(); return false; }
+  // A reply that must start a turn of its own (lib/turn-cause.js) waits for
+  // a running turn the user did not start, even when asked to go now: sent
+  // into it, the turn would no longer count as the user's.
+  if (ownTurnMustWait(session, queued)) {
+    restore();
+    journalPublishNotice(journalConvoIdFor(session), '⏳ That reply waits for the running turn to end, so that it starts a turn of its own.');
+    return false;
+  }
   session._codexUncertainSteer = false; // an explicit retry may release held input
   if (session.codex?.transport === 'app-server' && session.busy && !hasQueuedCompact(queued)) {
     if (session._codexSteerPending) { restore(); return false; }
@@ -11137,9 +11162,10 @@ const journalMediaRouter = createJournalMediaRouter({
 // it never re-mirrors. Async: notifyQueuedMessage awaits the tile send, exactly
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
-async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false }) {
+async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false, ownTurn = false }) {
   if (!session.queuedMessages) session.queuedMessages = [];
   const entry = tagCauses([...blocks], cause);
+  if (ownTurn) markOwnTurn(entry);
   tagSentNote(entry, note);
   if (!mirrorToJournal) markJournalOrigin(entry);
   // Bridge-composed text queues silently: the card is for text a person wrote.
@@ -11228,6 +11254,7 @@ const itemTurnRouter = createItemTurnRouter({
     tagSentNote(entry, note);
     entry.steerSource = source;
     entry.itemPreview = preview;
+    if (itemReplyStartsOwnTurn(session, cause)) markOwnTurn(entry);
     return trySteerEntry(session, entry);
   },
   queueText: (session, { text, preview, source, cause = null, note, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
@@ -11240,6 +11267,7 @@ const itemTurnRouter = createItemTurnRouter({
     note,
     bridgeOrigin,
     noSteer,
+    ownTurn: !bridgeOrigin && itemReplyStartsOwnTurn(session, cause),
   }),
   publishNotice: journalPublishNotice,
   // The journal strips any client-supplied transcript, so a voice note on an
@@ -16287,7 +16315,7 @@ const apiServer = createServer(async (req, res) => {
           const notice = queueFlushNotice('sendNow', {
             queued: queued.length,
             deferred: deferred.length,
-            deferredBy: batchDeferralReason(queued),
+            deferredBy: batchDeferralReason(queued, deferred),
             summary: formatQueueSummary(queued),
           });
           if (session.sendCallback) {

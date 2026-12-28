@@ -16,6 +16,7 @@ function flushHarness({ dispatchMergedFlush }) {
   const context = vm.createContext({
     AGENT_CODEX: 'codex',
     claudeSteerEligible: () => false,
+    ownTurnMustWait: () => false,
     hasQueuedCompact: () => false,
     runQueuedCleanup: vi.fn(),
     finalizeSentQueue: vi.fn(),
