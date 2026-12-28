@@ -644,6 +644,24 @@ describe('answers that need more than one digit, or no Enter', () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it('does not count free text held back by a permission dialog as given once the screen is cleared', () => {
+    for (const cleared of [false, true]) {
+      const { iv, writes, draw, claude } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
+      claude.reacts = false;
+      let hidden = false;
+      iv.inputGuard = () => hidden;
+      const onDelivered = vi.fn();
+      sendDelayedPromptAnswer({ iv }, { response: { kind: 'numbered', key: '2' }, text: 'use both', onDelivered });
+      draw(ON_TEXT_ROW, 400);
+      hidden = true;
+      draw(cleared ? '\x1b[2J\x1b[H' : '', 1000);
+      hidden = false;
+      expect(iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(writes.at(-1)).toBe('\r');
+      expect(onDelivered).toHaveBeenCalledTimes(cleared ? 0 : 1);
+    }
+  });
+
   it('types no free text when another question takes the place of the option', () => {
     const { iv, writes, draw, claude } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
     claude.reacts = false;

@@ -799,6 +799,16 @@ describe('an answer typed into a question that takes several', () => {
     expect(t.events).toEqual(['answer-not-taken']);
   });
 
+  it('is not submitted by an !enter on a screen Claude has cleared since', () => {
+    const t = makeTerminal();
+    typed(t);
+    t.draw('\x1b[2J\x1b[H', 400);
+    expect(t.iv.sendKeystroke('enter')).toBe(true);
+    expect(t.iv.detector.answering).toBe(false);
+    vi.advanceTimersByTime(5000);
+    expect(t.events).toEqual([]);
+  });
+
   it("holds a quick !enter back until the text's own Enter is in", () => {
     const t = makeTerminal();
     expect(t.iv.sendText('DuckDB')).toBe(true);
