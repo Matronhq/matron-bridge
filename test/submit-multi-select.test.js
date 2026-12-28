@@ -105,11 +105,12 @@ describe('finding the Submit row', () => {
     ['a row that only starts with the word', '❯\x1b[8GSubmit anyway\r\n'],
     ['a later cursor elsewhere', `${real.downFromRow[4]}\r\n❯ 1. Yes`],
     ['a screen cleared since', `${real.downFromRow[4]}\x1b[2J\x1b[H`],
+    ['a row cleared since', `${real.downFromRow[4]}\x1b[3A\r\x1b[2K`],
   ])('does not see it on %s', (_, raw) => {
     expect(cursorOnSubmitRow(raw)).toBe(false);
   });
 
-  it.each(['R', 'G', 'L', 'Esc'])('knows the key hints when an option is called "%s"', (name) => {
+  it.each(['R', 'G', 'L', 'Esc', 'MIT', 'Sub'])('knows the key hints when an option is called "%s"', (name) => {
     const options = [{ label: '[ ] SQLite' }, { label: `[ ] ${name}` }];
     expect(onlyMenuRows(['❯submit', 'ctrl+gtoeditinvim·esctocancel', name.toLowerCase()], options)).toBe(true);
     expect(onlyMenuRows(['doyouwanttoproceed?'], options)).toBe(false);
@@ -138,10 +139,13 @@ describe('pressing Submit', () => {
   it.each([
     ['changes only the title and the cursor', '\x1b]0;title\x07\x1b[?25l'],
     ['draws the same menu again', MENU],
+    ['draws the same menu and a notice above it', `${MENU}\r\nRead 1 file\r\n`],
   ])('does not count as submitted when Claude %s after Enter', (_, output) => {
     const t = makeTerminal();
     t.claude.takesEnter = false;
     t.claude.after[5] = () => t.draw(output, 0);
+    // Claude draws its whole screen again when the terminal changes size.
+    t.pty.resize.mockImplementation((cols) => { if (cols === 120) setTimeout(() => t.draw(MENU, 0), 10); });
     const delivered = vi.fn();
     expect(sendPromptSubmit({ iv: t.iv }, delivered)).toBe(true);
     vi.advanceTimersByTime(5000);
@@ -164,7 +168,7 @@ describe('pressing Submit', () => {
     const t = makeTerminal();
     t.claude.row = 5;
     expect(t.iv.pressSubmit()).toBe(true);
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(5000);
     expect(t.writes).toEqual([DOWN, DOWN, DOWN, DOWN, UP, DOWN, '\r']);
     expect(t.events).toEqual(['answer-settled true']);
   });
@@ -181,6 +185,10 @@ describe('pressing Submit', () => {
   it.each([
     ['something else was drawn', (t) => t.draw('\r\nWhich runner should the tests use?\r\n', 0)],
     ['a hidden permission dialog went up', (t) => { t.iv.inputGuard = () => true; }],
+    ['only the drawing of a permission dialog gives it away', (t) => {
+      t.iv.permissionDialogs = true;
+      t.iv.detector.permissionDialogJustDrawn = () => true;
+    }],
     ['a permission dialog was drawn', (t) => {
       t.iv.permissionDialogs = true;
       t.draw('\r\nDo you want to proceed?\r\n  1. Yes\r\n', 0);
@@ -238,6 +246,22 @@ describe('pressing Submit', () => {
     vi.advanceTimersByTime(5000);
     expect(t.events).toEqual(['answer-not-taken', 'answer-settled false']);
     expect(t.pty.resize).not.toHaveBeenCalled();
+  });
+
+  it('counts as submitted before the next question is reported, and is not lost to an Esc by then', () => {
+    const t = makeTerminal();
+    const order = [];
+    t.iv.on('answer-settled', (taken) => order.push(`settled ${taken}`));
+    t.iv.on('prompt', (p) => order.push(p.question));
+    t.pty.resize.mockImplementation((cols) => { if (cols === 120) setTimeout(() => t.draw(MENU.replace('database', 'runner'), 0), 10); });
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(5000);
+    expect(order).toEqual(['settled true', 'Which runner should the tests use?']);
+    const late = makeTerminal();
+    late.pty.resize.mockImplementation(() => late.iv.sendKeystroke('esc'));
+    late.iv.pressSubmit();
+    vi.advanceTimersByTime(5000);
+    expect(late.events.filter((e) => e.startsWith('answer-settled'))).toEqual(['answer-settled true']);
   });
 
   it('counts as delivered only once Enter is in', async () => {
@@ -326,7 +350,7 @@ describe('a tap on the Submit button', () => {
       expect(t.context.recordUserAnswer).not.toHaveBeenCalled();
       expect(t.session.pendingInteractivePrompt).toBe(t.prompt);
     }
-    expect(typed.session.sendCallback.mock.calls).toEqual([['Ticked "Postgres". Nothing is submitted yet.']]);
+    expect(typed.session.sendCallback.mock.calls).toEqual([['→ Sent to Claude: tick "Postgres". Nothing is submitted yet.']]);
   });
 
   it('is not replaced by a note typed after the number, which the user is told was not sent', () => {
@@ -334,7 +358,7 @@ describe('a tap on the Submit button', () => {
     expect(t.context.maybeResolveInteractivePrompt(t.session, '2 and DuckDB')).toBe(true);
     expect(t.writes).toEqual(['2']);
     expect(t.context.recordUserAnswer).not.toHaveBeenCalled();
-    expect(t.session.sendCallback.mock.calls[0][0]).toMatch(/^Ticked "Postgres"\. Nothing is submitted yet\. Your note was not sent/);
+    expect(t.session.sendCallback.mock.calls[0][0]).toMatch(/^→ Sent to Claude: tick "Postgres"\. Nothing is submitted yet\. Your note was not sent/);
   });
 
   it('waits, like another tick or Enter, until Claude has shown the tick', () => {
@@ -408,6 +432,14 @@ describe('an answer typed into a question that takes several', () => {
     expect(t.iv.sendKeystroke('enter')).toBe(true);
   });
 
+  it('gets no Enter after an Esc', () => {
+    const t = makeTerminal();
+    t.iv.sendText('DuckDB');
+    t.iv.sendKeystroke('esc');
+    vi.advanceTimersByTime(2000);
+    expect(t.writes).not.toContain('\r');
+  });
+
   it('changes nothing for an Enter without such text, or after Esc', () => {
     const t = makeTerminal();
     t.iv.sendKeystroke('enter');
@@ -433,7 +465,7 @@ describe('a tick', () => {
   });
 
   it('is described by what it does', () => {
-    expect(tickNotice(prompt, 0)).toBe('Unticked "SQLite". Nothing is submitted yet.');
-    expect(tickNotice(prompt, 1)).toBe('Ticked "Postgres". Nothing is submitted yet.');
+    expect(tickNotice(prompt, 0)).toBe('→ Sent to Claude: untick "SQLite". Nothing is submitted yet.');
+    expect(tickNotice(prompt, 1)).toBe('→ Sent to Claude: tick "Postgres". Nothing is submitted yet.');
   });
 });
