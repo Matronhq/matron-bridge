@@ -1759,7 +1759,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     const nStart = indexSrc.indexOf('function publishInviteRequestNotice(session, frame, room, { addressed, joined }) {');
     expect(nStart).toBeGreaterThan(-1);
     const noticeFn = indexSrc.slice(nStart, indexSrc.indexOf('\nfunction ', nStart + 1));
-    expect(noticeFn).toContain('const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined });');
+    expect(noticeFn).toContain('const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined })');
     expect(noticeFn).toContain("journalPublishNotice(journalConvoIdFor(session), inviteLine, noticeMeta('invite', inviteLine))");
     expect((noticeFn.match(/journalPublishNotice\(/g) || [])).toHaveLength(1);
     // Comments stripped: the ones in these functions NAME the forbidden path
