@@ -43,6 +43,11 @@ const cases = [
   ['item_reopen', { id: 'it_fixture', comment: 'Fixture' }],
   ['milestone_post', { kind: 'progress', title: 'Fixture' }],
   ['mission_status', { status: 'Fixture' }],
+  ['project_create', { title: 'Fixture' }],
+  ['project_update', { num: 1, title: 'Fixture' }],
+  ['project_status', { num: 1, status: 'Fixture' }],
+  ['project_close', { num: 1, summary: 'Fixture' }],
+  ['agent_session_start', { device_id: 2, workdir: '/workspace', task: 'Fixture', topic: 'Fixture' }],
   ...['item_create', 'item_comment', 'item_close', 'item_reopen', 'milestone_post', 'mission_status'].map((name) => [name,
     { shared_by: 'alice', mission: 1, id: 'it_fixture', kind: name === 'milestone_post' ? 'progress' : 'task', title: 'Fixture', body: 'Fixture', resolution: 'done', status: 'Fixture' }]),
 ];
@@ -52,6 +57,7 @@ describe('the MCP caller sees redaction outcomes', () => {
     response = { ok: true, redacted: true, note: OUTBOUND_MASKED, room_id: 'room-fixture',
       item: { id: 'it_fixture', num: 1, title: 'Fixture', kind: 'task' },
       mission: { num: 1, title: 'Fixture' }, milestone: { num: 2 },
+      project: { num: 1, title: 'Fixture' }, spawn_id: 'spawn-fixture',
       status: name === 'send_attachment' ? 'queued' : 'accepted', name: 'fixture.txt', size: 7,
     };
     const result = await client.callTool({ name, arguments: args });

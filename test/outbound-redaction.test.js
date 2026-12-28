@@ -9,6 +9,8 @@ import { createAgentRooms } from '../lib/agent-rooms.js';
 import { createSharingHandlers } from '../lib/sharing-tools.js';
 import { createItemsHandlers } from '../lib/items-tools.js';
 import { createMissionsHandlers } from '../lib/missions-tools.js';
+import { createProjectsHandlers } from '../lib/projects-tools.js';
+import { createAgentSpawnHandlers } from '../lib/agent-spawn.js';
 import { createForeignSessions } from '../lib/foreign-session.js';
 import { reviewTurnFor } from '../lib/foreign-turn.js';
 import { createSendAttachmentHandler } from '../lib/send-attachment.js';
@@ -134,7 +136,7 @@ describe('room egress', () => {
 function trackerFixture(redactor = redact()) {
   const sent = [];
   const write = (route, data = {}) => async (...args) => { sent.push({ route, args }); return ok(data); };
-  const session = { roomId: 'session-a', missionId: 'ms_a', alive: true };
+  const session = { roomId: 'session-a', missionId: 'ms_a', alive: true, coordinator: true };
   const sessions = new Map([['session-a', session]]);
   const common = { sessions, journalConvoIdFor: () => 'convo-a', redact: redactor };
   const sharing = createSharingHandlers({ ...common, resolveMission: async () => ({ id: 'ms_a' }), client: {
@@ -149,7 +151,10 @@ function trackerFixture(redactor = redact()) {
   const missions = createMissionsHandlers({ ...common, client: {
     start: write('start'), create: write('create'), postMilestone: write('post', { mission: { num: 1 } }), update: write('update'), close: write('close'), join: write('join'),
   } });
-  return { sharing, items, missions, sent };
+  const projects = createProjectsHandlers({ ...common, client: {
+    create: write('project-create'), update: write('project-update'), close: write('project-close'),
+  } });
+  return { sharing, items, missions, projects, sent };
 }
 const trackerCases = [
   ['sharing', 'share', { contact: 'alice', level: 'owner', brief: SECRET }],
@@ -173,6 +178,10 @@ const trackerCases = [
   ['missions', 'update', { title: SECRET, name: SECRET, body: SECRET }],
   ['missions', 'status', { status: SECRET }],
   ['missions', 'close', { summary: SECRET }],
+  ['projects', 'create', { title: SECRET, body: SECRET }],
+  ['projects', 'update', { num: 1, title: SECRET, body: SECRET }],
+  ['projects', 'status', { num: 1, status: SECRET }],
+  ['projects', 'close', { num: 1, summary: SECRET }],
 ];
 describe('shared tracker egress, including owned records that may be shared', () => {
   it.each(trackerCases)('masks %s/%s', async (group, method, args) => {
@@ -182,6 +191,37 @@ describe('shared tracker egress, including owned records that may be shared', ()
   it.each(trackerCases)('blocks %s/%s on redactor failure', async (group, method, args) => {
     const f = trackerFixture(broken);
     blocked(await f[group][method]({ roomId: 'session-a', shared_by: 'alice', ...(args.project ? {} : { mission: 1 }), id: 'it_a', ...args }), f.sent);
+  });
+});
+
+describe('session-start egress', () => {
+  function fixture(redactor = redact()) {
+    const sent = [];
+    const records = [];
+    const handlers = createAgentSpawnHandlers({
+      sessions: new Map([['session-a', { roomId: 'session-a' }]]), journalConvoIdFor: () => 'convo-a',
+      rooms: { record: (...args) => records.push(args), isActive: () => true },
+      publisher: { sendRoomOp: (frame) => {
+        sent.push(frame);
+        handlers.onSpawnFrame({ kind: 'spawn', event: 'pending', request_id: frame.request_id, spawn_id: 'spawn-a' });
+        return true;
+      } }, redact: redactor, sweepIntervalMs: 0,
+    });
+    return { handlers, sent, records };
+  }
+  it.each(['task', 'topic'])('scrubs %s before the request, first turn and linked room title', async (field) => {
+    const f = fixture();
+    const result = await f.handlers.sessionStart({ roomId: 'session-a', device_id: 2, workdir: '/workspace', task: 'Discuss', link: true, [field]: SECRET });
+    masked(result, f.sent);
+    f.handlers.onSpawnFrame({ kind: 'spawn', event: 'outcome', request_id: 'spawn-a', outcome: 'started', room_id: 'room-a', child_convo_id: 'convo-b' });
+    expect(f.records).toHaveLength(1);
+    expect(JSON.stringify(f.records)).not.toContain(VALUE);
+    expect(JSON.stringify(f.records)).toContain('[REDACTED:');
+  });
+  it.each(['task', 'topic'])('sends no spawn request when checking %s fails', async (field) => {
+    const f = fixture((text) => text === SECRET ? broken() : text);
+    blocked(await f.handlers.sessionStart({ roomId: 'session-a', device_id: 2, workdir: '/workspace', task: 'Discuss', [field]: SECRET }), f.sent);
+    expect(f.records).toEqual([]);
   });
 });
 
