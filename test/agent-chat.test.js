@@ -87,6 +87,17 @@ function makeFixture(overrides = {}) {
 }
 
 describe('createAgentChatHandlers', () => {
+  it('redacts a room message before publishing or delivering it to a local peer', async () => {
+    const f = makeFixture();
+    f.rooms.record('room-safe', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!peer' });
+    const result = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-safe', message: 'password=fixture-only-value' });
+    const published = f.calls.find((c) => c.call === 'publishText').payload.body;
+    expect(published).not.toContain('fixture-only-value');
+    expect(published).toContain('[REDACTED:');
+    expect(f.routeLocalRoomMessage.mock.calls[0][2]).toBe(published);
+    expect(result.body.note).toMatch(/redact|mask/i);
+  });
+
   describe('caller-session gate (all handlers)', () => {
     it('rejects a missing or non-string roomId with 400', async () => {
       const { handlers } = makeFixture();
