@@ -14977,7 +14977,7 @@ const itemsHandlers = createItemsHandlers({
   sessions,
   journalConvoIdFor,
   client: itemsClient,
-  uploadLocalFile: (session, reqPath) => resolveAndUploadLocalFile({ session, reqPath, publisher: journalPublisher }),
+  uploadLocalFile: (session, reqPath, { redactName } = {}) => resolveAndUploadLocalFile({ session, reqPath, publisher: journalPublisher, redactName }),
   checkLocalFile: (session, reqPath) => checkLocalUpload({ session, reqPath }),
   saveAttachments: saveItemAttachments,
   // MATRON_STEP_UP_ALL=1: every question this box files needs a signed tap.
