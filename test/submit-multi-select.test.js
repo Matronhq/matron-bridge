@@ -11,6 +11,7 @@ import { promptCardQuestion, SEVERAL_ANSWERS_NOTE } from '../lib/button-card-tex
 import { parseOptionReply } from '../lib/prompt-reply.js';
 import { sendPromptPick, sendPromptSubmit } from '../lib/prompt-answer-delivery.js';
 import { isEmptyTextRow, isTick, tickedAnswer, tickNotice } from '../lib/several-answers.js';
+import { compactScreenText } from '../lib/prompt-detector.js';
 import { cursorOnSubmitRow, onlyMenuRows } from '../lib/submit-row.js';
 
 const real = JSON.parse(readFileSync(new URL('./fixtures/submit-row.json', import.meta.url), 'utf8'));
@@ -27,7 +28,7 @@ function makeTerminal() {
   const tail = new EventEmitter();
   tail.stop = () => Promise.resolve();
   let feed;
-  const claude = { row: 1, rows: 5, takesEnter: true, after: {} };
+  const claude = { row: 1, rows: 5, takesEnter: true, typedAnswer: false, after: {} };
   const pty = {
     cols: 120, rows: 40,
     resize: vi.fn((cols) => { if (cols === 120) setTimeout(() => feed('● Answered\r\n'), 10); }),
@@ -35,9 +36,15 @@ function makeTerminal() {
     write(d) {
       writes.push(d);
       let drawn = null;
-      if (d === DOWN && claude.row < claude.rows) drawn = real.downFromRow[claude.row++];
-      else if (d === UP) { claude.row -= 1; drawn = claude.row === 4 ? real.upFromSubmit : real.upFromTextRow; }
-      else if (d === '\r' && claude.takesEnter) drawn = '\x1b[2K● Answered';
+      const { row, typedAnswer } = claude;
+      if (d === DOWN && row < claude.rows) {
+        drawn = row === 4 && typedAnswer ? real.downFromTypedAnswer : real.downFromRow[row];
+        claude.row += 1;
+      } else if (d === UP) {
+        const upToTextRow = typedAnswer ? real.upToTypedAnswer : real.upFromSubmit;
+        drawn = row === 5 ? upToTextRow : real.upFromTextRow;
+        claude.row -= 1;
+      } else if (d === '\r' && claude.takesEnter) drawn = '\x1b[2K● Answered';
       if (drawn) setTimeout(() => feed(drawn), 10);
       const then = claude.after[writes.length];
       if (then) setTimeout(then, 20);
@@ -120,6 +127,20 @@ describe('finding the Submit row', () => {
     expect(onlyMenuRows(['doyouwanttoproceed?'], options)).toBe(false);
   });
 
+  it('knows the editor hint, whichever editor it names, and no other text with that key', () => {
+    const options = [{ label: '[ ] SQLite' }, { label: '[ ] Postgres' }];
+    for (const row of ['ctrl+gtoeditinvim', 'entercnfirm·ctrl+gtoditinvisualstudiocode·esctocancel']) expect(onlyMenuRows([row], options)).toBe(true);
+    for (const row of ['confirmdifferentchoices?ctrl+gtoedit', 'ctrl+gtodelete']) expect(onlyMenuRows([row], options)).toBe(false);
+  });
+
+  it.each(['Ctrl+G', 'Esc', 'Submit', '[x] Keep'])('counts no changed box, also on an option called "%s"', (name) => {
+    const options = [{ label: '[ ] SQLite' }, { label: `[ ] ${name}` }];
+    const row = compactScreenText(`2. [ ] ${name}`);
+    expect(onlyMenuRows([row], options)).toBe(true);
+    expect(onlyMenuRows([row.replace('[]', '[✔]')], options)).toBe(false);
+    expect(onlyMenuRows(['[✔]'], options)).toBe(false);
+  });
+
   it('counts only rows of the menu itself', () => {
     const { prompt, iv, draw } = makeTerminal();
     for (const bytes of [...Object.values(real.downFromRow), real.upFromSubmit]) draw(bytes);
@@ -187,6 +208,56 @@ describe('pressing Submit', () => {
     expect(t.events).toEqual(['answer-settled true']);
   });
 
+  it('does not take the Submit row for reached when the Down keys are drawn only after the step up', () => {
+    const t = makeTerminal();
+    // Claude is slow: it draws the last Down after 610 ms, and the Up never.
+    t.pty.write = (d) => {
+      t.writes.push(d);
+      if (t.writes.length === 4) setTimeout(() => t.draw(real.downFromRow[4], 0), 610);
+    };
+    expect(t.iv.pressSubmit()).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([DOWN, DOWN, DOWN, DOWN, UP]);
+    expect(t.events).toEqual(['submit-not-pressed', 'answer-settled false']);
+  });
+
+  it('does not step up on a cleared screen', () => {
+    const t = makeTerminal();
+    t.pty.write = (d) => { t.writes.push(d); if (t.writes.length === 4) t.draw('\x1b[2J\x1b[H', 0); };
+    expect(t.iv.pressSubmit()).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([DOWN, DOWN, DOWN, DOWN]);
+    expect(t.events).toEqual(['submit-not-pressed', 'answer-settled false']);
+  });
+
+  it('does so below an answer the user typed, where Claude draws only the cursor', () => {
+    const t = makeTerminal();
+    t.iv.detector.allowRepeat();
+    t.draw(MENU.replace(LABELS[3], '[✔] DuckDB').replace('❯ 1.', '  1.').replace('     Submit', '❯    Submit'));
+    Object.assign(t.claude, { row: 5, typedAnswer: true });
+    expect(t.iv.pressSubmit()).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([DOWN, DOWN, DOWN, DOWN, UP, DOWN, '\r']);
+    expect(t.events).toEqual(['answer-settled true']);
+  });
+
+  // The first rows of a permission dialog, before its options are drawn.
+  it('steps back down only from the free-text row', () => {
+    const t = makeTerminal();
+    t.claude.row = 5;
+    t.iv.permissionDialogs = true;
+    const { write } = t.pty;
+    t.pty.write = (d) => {
+      if (d !== UP) return write(d);
+      t.writes.push(d);
+      return t.draw('\x1b[2J\x1b[HBash command\r\n\r\n  rm -rf build\r\n\r\nDo you want to proceed?\r\n', 0);
+    };
+    expect(t.iv.pressSubmit()).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([DOWN, DOWN, DOWN, DOWN, UP]);
+    expect(t.events).toEqual(['submit-not-pressed', 'answer-settled false']);
+  });
+
   it('presses no Enter when the Submit row cannot be seen', () => {
     const t = makeTerminal();
     t.claude.rows = 4;
@@ -198,6 +269,8 @@ describe('pressing Submit', () => {
 
   it.each([
     ['something else was drawn', (t) => t.draw('\r\nWhich runner should the tests use?\r\n', 0)],
+    ['an option was ticked', (t) => t.draw('\r\x1b[7C\x1b[8A[✔]\r\n\r\n', 0)],
+    ['an option was ticked and its row drawn again', (t) => t.draw('\r\n  2. [✔] Postgres\r\n  ❯    Submit\r\n', 0)],
     ['a hidden permission dialog went up', (t) => { t.iv.inputGuard = () => true; }],
     ['only the drawing of a permission dialog gives it away', (t) => {
       t.iv.permissionDialogs = true;
@@ -297,6 +370,27 @@ describe('pressing Submit', () => {
     expect(t.events).toEqual(['answer-settled true']);
   });
 
+  it('takes no Enter while Claude is still drawing the next menu', () => {
+    const t = makeTerminal();
+    let blink;
+    const asked = [];
+    t.iv.on('prompt', (p) => asked.push(p.options.map((o) => o.label)));
+    t.pty.resize.mockImplementation((cols) => {
+      if (cols !== 120) return;
+      t.draw('Ready to submit your answers?\r\n❯ 1. Submit answers\r\n  2. Cancel\r\n', 0);
+      blink = setInterval(() => t.draw('\x1b[?25l', 0), 100);
+    });
+    t.iv.pressSubmit();
+    vi.advanceTimersByTime(4000);
+    expect(t.iv.detector.menuBeingDrawn).toBe(true);
+    expect(t.iv.sendKeystroke('enter')).toBe(false);
+    clearInterval(blink);
+    vi.advanceTimersByTime(1000);
+    expect(asked).toEqual([['Submit answers', 'Cancel']]);
+    expect(t.events).toEqual(['answer-settled true']);
+    expect(t.writes.filter((w) => w === '\r')).toHaveLength(1);
+  });
+
   it('counts as delivered only once Enter is in', async () => {
     const t = makeTerminal();
     const session = { iv: t.iv };
@@ -324,11 +418,12 @@ describe('a tap on the Submit button', () => {
     const context = {
       promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE, sendPromptSubmit,
       isTick, isEmptyTextRow, tickedAnswer, tickNotice, parseOptionReply, console,
-      permissionDialogHidden: () => false, promptLeftScreen: () => false, noteEffortConfirmationAnswer: () => false,
+      permissionDialogHidden: () => false, noteEffortConfirmationAnswer: () => false,
       sendPromptPick: vi.fn(sendPromptPick), recordUserAnswer: vi.fn(), joinHeldTurn: vi.fn(),
     };
     vm.createContext(context);
-    vm.runInContext(`${sourceOf('journalRoutePromptReply')}\n${sourceOf('maybeResolveInteractivePrompt')}`, context);
+    const notices = [...source.matchAll(/^const \w+_NOTICE = ["'].*;$/gm)].map(([line]) => line);
+    vm.runInContext([...notices, ...['promptLeftScreen', 'refusePromptOffScreen', 'journalRoutePromptReply', 'maybeResolveInteractivePrompt'].map(sourceOf)].join('\n'), context);
     const tap = (value) => context.journalRoutePromptReply(session, { choice: value });
     return { ...t, session, context, tap };
   }
@@ -402,9 +497,14 @@ describe('a tap on the Submit button', () => {
     expect(t.tap(buttons[1].value)).toBeNull();
     expect(t.tap(buttons.at(-1).value)).toBeNull();
     expect(t.iv.sendKeystroke('enter')).toBe(false);
-    expect(t.context.maybeResolveInteractivePrompt(t.session, '2')).toBe(false);
+    expect(t.context.promptLeftScreen(t.session)).toBe(true);
+    expect(t.context.maybeResolveInteractivePrompt(t.session, '2')).toBe('blocked');
+    // Nor a command such as /model, which is typed without asking for the question.
+    expect(t.iv.sendText('/model opus')).toBe(false);
+    vi.advanceTimersByTime(1000);
     expect(t.writes).toEqual(['2']);
-    expect(t.session.sendCallback).not.toHaveBeenCalled();
+    expect(t.session.pendingInteractivePrompt).toBe(t.prompt);
+    expect(t.session.sendCallback.mock.calls).toEqual([[expect.stringMatching(/^Your last answer is still going in/)]]);
     // Claude shows the question again, with the tick.
     t.iv.detector.allowRepeat();
     t.draw(MENU.replace('[ ] Postgres', '[✔] Postgres'));
@@ -413,6 +513,20 @@ describe('a tap on the Submit button', () => {
     expect(t.tap(promptButtons(t.iv.detector.shown).buttons.at(-1).value)).toBe('Submit');
     vi.advanceTimersByTime(3000);
     expect(t.context.recordUserAnswer.mock.calls).toEqual([[t.session, 'Postgres']]);
+  });
+
+  it('waits as well when Claude draws the question again before it takes the tick', () => {
+    const t = setup();
+    expect(t.tap(promptButtons(t.prompt).buttons[1].value)).toBe('[ ] Postgres');
+    t.draw(MENU, 400);
+    const { shown } = t.iv.detector;
+    expect(shown.id).not.toBe(t.prompt.id);
+    t.session.pendingInteractivePrompt = shown;
+    expect(t.tap(promptButtons(shown).buttons[1].value)).toBeNull();
+    expect(t.writes).toEqual(['2']);
+    // Not for long: Claude may never take it.
+    vi.advanceTimersByTime(2000);
+    expect(t.iv.answerGoingIn).toBe(false);
   });
 
   it('is open again when Claude does not take a tick', () => {
@@ -476,6 +590,16 @@ describe('a tick with the cursor on the Submit row', () => {
     }
   });
 
+  it('goes up one row from the free-text row, where Claude would take the number as text', () => {
+    const t = makeTerminal();
+    t.iv.detector.allowRepeat();
+    t.draw(MENU.replace('❯ 1.', '  1.').replace('  4.', '❯ 4.'));
+    t.claude.row = 4;
+    expect(tick(t)).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(t.writes).toEqual([UP, '2']);
+  });
+
   it('needs no arrow keys while the cursor is on an option', () => {
     const t = makeTerminal();
     expect(tick(t)).toBe(true);
@@ -486,6 +610,7 @@ describe('a tick with the cursor on the Submit row', () => {
     ['the cursor stops on the free-text row', (t) => { const { write } = t.pty; t.pty.write = (d) => (t.writes.length ? t.writes.push(d) : write(d)); }],
     ['the cursor does not move', (t) => { t.pty.write = (d) => t.writes.push(d); }],
     ['something else was drawn', (t) => { t.claude.after[2] = () => t.draw('\r\nDo you want to proceed?\r\n', 0); }],
+    ['the screen was cleared', (t) => { t.claude.after[2] = () => t.draw('\x1b[2J\x1b[H', 0); }],
     ['a hidden permission dialog went up', (t) => { t.claude.after[2] = () => { t.iv.inputGuard = () => true; }; }],
     ['the user sends Esc', (t) => { t.claude.after[2] = () => t.iv.sendKeystroke('esc'); }],
   ])('types no number when %s', (_, happen) => {
@@ -554,6 +679,24 @@ describe('an answer typed into a question that takes several', () => {
     }
     expect(asked).toEqual(['Which runner should the tests use?']);
     expect(t.iv.answerGoingIn).toBe(false);
+  });
+
+  // Claude's question is read again, with the typed answer in it, before the user
+  // sends the Enter that submits it.
+  it('takes no second !enter either once the question was read again with the answer', () => {
+    const t = makeTerminal();
+    typed(t);
+    t.iv.detector.allowRepeat();
+    t.draw(MENU.replace(LABELS[3], '[✔] DuckDB').replace('❯ 1.', '  1.').replace('     Submit', '❯    Submit'));
+    expect(t.iv.detector.shown.options[3].label).toBe('[✔] DuckDB');
+    const enters = () => t.writes.filter((w) => w === '\r').length;
+    const before = enters();
+    expect(t.iv.sendKeystroke('enter')).toBe(true);
+    expect(t.iv.sendKeystroke('enter')).toBe(false);
+    vi.advanceTimersByTime(3000);
+    expect(enters()).toBe(before + 1);
+    expect(t.events).toEqual(['answer-settled true']);
+    expect(t.pty.resize).toHaveBeenCalledTimes(2);
   });
 
   it('gets no Enter after an Esc', () => {
