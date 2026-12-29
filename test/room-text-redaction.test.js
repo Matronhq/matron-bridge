@@ -72,6 +72,20 @@ describe('room-text redaction', () => {
     const prose = `Fragment: "token:"${newline}"ordinary prose"`;
     expect(room()(prose)).toBe(prose);
   });
+  it.each(['auth', 'session', 'cookie'])('checks next-line quoted %s credentials after Markdown markers', (key) => {
+    for (const marker of ['**', '__', '`']) {
+      for (const newline of ['\n', '\r\n', '\r', '\\n', '\\r\\n', '\\r']) {
+        for (const quote of ['"', "'"]) {
+          const text = `${marker}${key}:${marker}${newline}  ${quote}p4ss,w0rd;x}y${quote}`;
+          for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+            const safe = room()(input);
+            expect(safe).not.toMatch(/p4ss|w0rd|x\}y/);
+            if (input !== text) expect(JSON.parse(safe).next).toBe('ordinary');
+          }
+        }
+      }
+    }
+  });
   it.each(['{ ', '{"a":1, ', '- ', 'The value of ', ''])('checks next-line quoted values after a quoted label with prefix %s', (prefix) => {
     for (const newline of ['\n', '\r\n', '\r']) {
       const text = `${prefix}"token:"${newline}"ghp_${'Ab3'.repeat(12)}"${prefix.startsWith('{') ? ' }' : ''}`;
