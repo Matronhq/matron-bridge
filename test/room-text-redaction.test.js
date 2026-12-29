@@ -485,6 +485,21 @@ describe('room-text redaction', () => {
     }
     expect(room()(`${key}: "ordinary prose here"`)).toBe(`${key}: "ordinary prose here"`);
   });
+  it.each(['session', 'auth', 'cookie'])('checks %s YAML credentials after quote-only lines', (key) => {
+    for (const style of ['|', '>']) {
+      for (const quotes of ['"', "'", "\"'\n  \n  '\""]) {
+        const text = `${key}: ${style}\n  ${quotes}\n  FixtureToken12345\nnext: ordinary`;
+        const safe = room()(text);
+        expect(createPublishRedactor({ env: {} })(text)).not.toContain('FixtureToken12345');
+        expect(safe).not.toContain('FixtureToken12345');
+        expect(safe).toContain('next: ordinary');
+        const prose = text.replace('FixtureToken12345', 'ordinary prose');
+        expect(room()(prose)).toBe(prose);
+      }
+      const outside = `${key}: ${style}\n    "\n  FixtureToken12345`;
+      expect(room()(outside)).toBe(outside);
+    }
+  });
   it('scans nested prose blocks without repeatedly visiting their contents', () => {
     const text = Array.from({ length: 256 }, (_, depth) => `${' '.repeat(depth)}session: |`).join('\n')
       + `\n${' '.repeat(256)}password: |\n${' '.repeat(257)}FixtureSecret99\nordinary`;
