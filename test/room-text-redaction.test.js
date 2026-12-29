@@ -479,6 +479,24 @@ describe('room-text redaction', () => {
     expect(safe).toContain('ordinary');
     expect(scanned).toBeLessThan(text.length * 30);
   });
+  it.each([
+    ['quoted label', '"token:" ' + "\\'abcdefgh "],
+    ['next-line label', '"token:"\n' + "\\'x "],
+    ['ambiguous key', "auth: \\'abcdefgh1 "],
+  ])('bounds escaped-apostrophe searches after a repeated %s', (_name, unit) => {
+    const text = unit.repeat(Math.ceil(64 * 1024 / unit.length));
+    const exec = RegExp.prototype.exec;
+    let scanned = 0;
+    RegExp.prototype.exec = function (input) {
+      const result = exec.call(this, input);
+      scanned += result?.[0].length ?? 0;
+      return result;
+    };
+    let safe;
+    try { safe = room()(text); } finally { RegExp.prototype.exec = exec; }
+    expect(typeof safe).toBe('string');
+    expect(scanned).toBeLessThan(text.length * 30);
+  });
   it('keeps quoted passwords and structured data valid', () => {
     const text = '{"password":"made,up;pass}word","next":"ordinary"}';
     const safe = JSON.parse(room()(text));
