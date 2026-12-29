@@ -6,6 +6,7 @@ import { createRoomMetadataGuard, createRoomInviteGuard, ROOM_METADATA_BLOCKED, 
 import { formatInviteRequestNotice, formatAutoJoinedRequest, selectJoinBacklog } from '../lib/agent-invites.js';
 import { roomFrameDisposition, formatUserUnmuteAnnouncement } from '../lib/room-delivery.js';
 import { createTransferOutcomeNotify } from '../lib/transfer-outcome.js';
+import { createJournalInputConsumer } from '../lib/journal-input-router.js';
 
 // Run the actual delivery functions without booting the bridge. The mocks
 // stop at its external seams: notices, injected turns and journal calls.
@@ -46,6 +47,41 @@ function setup({ broken = false } = {}) {
 }
 
 describe('saved room metadata delivery', () => {
+  it('keeps a blocked Unmute card live and retries after policy recovery', () => {
+    const { env, session, room } = setup({ broken: true });
+    room.title = 'Fixture';
+    let muted = true;
+    const identity = { who: 'box-a', check: 'fixture-check' };
+    env.agentRooms.isMuted = () => muted;
+    env.agentRooms.muteIdentityFor = () => identity;
+    env.agentRooms.setMuted.mockImplementation(() => { muted = false; });
+    env.rearmPreReapHandoff = vi.fn();
+    env.journalPublisher.flushCursor = vi.fn();
+    vm.runInContext(extract('journalOnPromptReply'), env);
+    const consumer = createJournalInputConsumer({
+      isControlConvo: () => false, findSessionByConvoId: () => session,
+      routePromptReply: env.journalOnPromptReply, noticeRoomMuteIgnored: vi.fn(),
+    });
+    env.journalInputConsumer = consumer;
+    consumer.roomMuteCards.note('convo-a', { promptId: 'prompt-a', roomId: 'room-a', sessionKey: session.roomId });
+    const frame = { kind: 'journal', convo_id: 'convo-a', ts: 1000 };
+    consumer({ ...frame, seq: 91, sender: 'agent:box-a', type: 'prompt', payload: { kind: 'room_mute', prompt_id: 'prompt-a' } });
+    const tap = { ...frame, sender: 'user:alice', type: 'prompt_reply', payload: { target_seq: 91, choice: 'unmute:room-a' } };
+    consumer({ ...tap, seq: 92 });
+    expect(muted).toBe(true);
+    expect(env.agentRooms.setMuted).not.toHaveBeenCalled();
+    expect(env.journalPublisher.publishText).not.toHaveBeenCalled();
+    expect(consumer.roomMuteCards.classifyBySeq('convo-a', 91).state).toBe('live');
+    expect(env.agentRooms.muteIdentityFor()).toBe(identity);
+    env.guardRoomMetadata = createRoomMetadataGuard({ redact: createPublishRedactor({ env: {} }) });
+    consumer({ ...tap, seq: 93 });
+    expect(muted).toBe(false);
+    expect(env.journalPublisher.publishText).toHaveBeenCalledOnce();
+    expect(env.journalPublisher.publishText.mock.calls[0][1].body).toBe(formatUserUnmuteAnnouncement({ who: identity.who }));
+    expect(consumer.roomMuteCards.classifyBySeq('convo-a', 91).state).toBe('retired');
+    consumer({ ...tap, seq: 94 });
+    expect(env.journalPublisher.publishText).toHaveBeenCalledOnce();
+  });
   it.each([false, true])('checks the card-triggered unmute label before changing state (failure=%s)', (broken) => {
     const { env, room, session } = setup({ broken });
     room.guestSessionRoomId = 'session-b';

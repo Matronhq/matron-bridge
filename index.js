@@ -11732,8 +11732,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId, sen
   // picker branches, so a genuine answer that merely looks like `unmute:x` is
   // never dispatched as one.
   if (answer?.roomMute) {
-    resolveRoomMuteTap(session, answer.roomMute);
-    return;
+    return resolveRoomMuteTap(session, answer.roomMute);
   }
   // Picker taps (/model, /effort, /mode): the router is the single source of
   // truth for picker-vs-answer. It sets `answer.picker` ONLY when the reply's
@@ -13637,8 +13636,8 @@ function publishRoomMuteCard({ sessionKey, roomId, roomTitle, reason, agentName 
 }
 
 // The user tapped 🔊 Unmute. The router has already proven provenance (the
-// reply's target_seq named a card this bridge published) and retired the card,
-// so this only has to make the state match and say so in both places.
+// reply's target_seq named a card this bridge published). Return false when
+// blocked so the router keeps the card live for a later retry.
 function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   const convoId = journalConvoIdFor(session);
   const room = agentRooms.get(roomId);
@@ -13647,12 +13646,12 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   // that was not this tap's doing.
   if (!room || !agentRooms.isMuted(roomId, sessionKey)) {
     journalPublishNotice(convoId, 'That chat has already been unmuted — nothing to do.');
-    return;
+    return true;
   }
   const identity = agentRooms.muteIdentityFor?.(roomId, sessionKey);
   const metadata = guardRoomMetadata(room, '', { label: identity?.who || roomMuteAgentLabel(session),
     labelCheck: identity?.check, preserveLabel: !!identity?.who });
-  if (metadata.blocked) { journalPublishNotice(convoId, metadata.body); return; }
+  if (metadata.blocked) { journalPublishNotice(convoId, metadata.body); return false; }
   agentRooms.setMuted(roomId, sessionKey, false);
   const where = quotedField(metadata.title || roomId);
   // Both halves say what did NOT happen as well as what did: nothing is
@@ -13671,6 +13670,7 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
       try { console.warn(`[agent-chat] unmute local routing threw: ${e.message}`); } catch { /* logging must never throw */ }
     }
   }
+  return true;
 }
 
 // Which local session an inbound invite/join request is FOR — see
