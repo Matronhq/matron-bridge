@@ -126,3 +126,12 @@ it.each(['Authorization: "X" ', "Authorization: 'X' ", 'Authorization: X '])(
       expect(performance.now() - started).toBeLessThan(1000);
     }
   });
+
+it.each(['"', "'"])(
+  'bounds joined quoted header words %s', quote => {
+    const unit = `${quote}Authorization:x${quote}`;
+    const text = unit.repeat(Math.ceil(131072 / unit.length)) + '\nordinary tail';
+    const started = performance.now();
+    redactProtocolSecrets(text, () => 'fixture');
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
