@@ -92,6 +92,21 @@ export const quotedClassificationCases = [
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const boundaryRegressionCases = [
+  ...['Authorization', 'Cookie'].flatMap(first => ['"', "'"].map(quote => {
+    const other = quote === '"' ? "'" : '"';
+    const second = first === 'Cookie' ? 'Authorization' : 'Cookie';
+    return {
+      label: `overlapping real cookie header ${JSON.stringify([first, quote])}`,
+      text: `${first}: ${first === 'Cookie' ? 'sid=' : 'Bearer '}prefix${quote}unfinished\n${second}: ${other}${second === 'Cookie' ? 'sid=' : ''}prefix${quote}\n${STRUCTURED_SECRET}${other}\nordinary next line`,
+    };
+  })),
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].flatMap(quote => ['\n', ' '].map(separator => {
+    const other = quote === '"' ? "'" : '"';
+    return {
+      label: `overlapping header values ${JSON.stringify([header, quote, separator])}`,
+      text: `${header}: Bearer prefix${quote}unfinished${separator}${header}: ${other}prefix${quote}\n${STRUCTURED_SECRET}${other}\nordinary next line`,
+    };
+  }))),
   ...['', 'curl -H '].flatMap(lead => ['Authorization', 'Proxy-Authorization'].flatMap(header => ["'", '"'].flatMap(quote => ["header isn't set", "the user's token"].map(prefix => ({
     label: `contraction before a multiline header credential ${JSON.stringify([lead, header, quote, prefix])}`,
     text: `${lead}${header}: ${prefix} ${quote}p\n${STRUCTURED_SECRET}${quote}\nordinary next line`,

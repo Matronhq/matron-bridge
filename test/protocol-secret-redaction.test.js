@@ -66,6 +66,15 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
       expect(redact(text)).toContain(`\n${STRUCTURED_SECRET}`);
     }
   });
+  it.each(["'", '"'].flatMap(quote => [' ', '\t', ' \t '].map(gap => [quote, gap])))(
+    'keeps the next line after a completed %s value and %j', (quote, gap) => {
+      const later = `Result: ${quote}Task1234 completed${quote}\nlast line`;
+      const text = `Authorization: Bearer ${quote}X${quote}${gap}\n${later}`;
+      expect(redact(text)).toContain(`\n${later}`);
+      const json = JSON.parse(redact(JSON.stringify({ body: text, next: 'outer ordinary' })));
+      expect(json.body).toContain(`\n${later}`);
+      expect(json.next).toBe('outer ordinary');
+    });
   it.each([
     "The Authorization: header isn't set, so the call fails.",
     "Cookie: sid=abc; it's the session cookie",
@@ -106,4 +115,14 @@ it.each(['"Authorization:"', "'-H''Authorization:'", '"Cookie:"', 'Authorization
     const started = performance.now();
     redactProtocolSecrets(text, () => 'fixture');
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+it.each(['Authorization: "X" ', "Authorization: 'X' ", 'Authorization: X '])(
+  'bounds overlapping same-line header checks %s', unit => {
+    for (const padding of ['', ' '.repeat(32768)]) {
+      const text = unit.repeat(Math.ceil(65536 / unit.length)) + padding + '\nordinary tail';
+      const started = performance.now();
+      redactProtocolSecrets(text, () => 'fixture');
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
   });
