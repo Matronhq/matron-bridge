@@ -203,6 +203,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 import { parseTimerCommand, timerListLine, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
+import { classifyScreenCommand, runScreenCommand, typedByOwner } from './lib/screen-commands.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_TEXT_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
@@ -9863,6 +9864,10 @@ async function handleCommand(roomId, text, sendReply) {
         `  Messages are queued automatically\n` +
         `  Send "interrupt" to force interrupt\n` +
         `  !esc — cancel the current turn without killing the session\n\n` +
+        `When Claude shows a prompt the bridge cannot show (interactive mode):\n` +
+        `  !screen — show what the terminal shows now\n` +
+        `  !keys <keys> — press keys in it, e.g. !keys down enter\n` +
+        `  !type <text> — type text into it, without Enter\n\n` +
         `Send any other text to chat with the selected coding agent.\n` +
         `You can also send photos and documents (PDFs, images, text files).`;
 
@@ -10102,7 +10107,10 @@ async function handleCommand(roomId, text, sendReply) {
           // path: _accountFlowReturnToPrint stays whatever the flow that
           // created this iv session set it to.
           session._accountLogoutPending = cmdWord === 'logout';
-          if (previouslyParked === `/${cmdWord}`) {
+          if (previouslyParked === `/${cmdWord}` && (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt)) {
+            // Not "as soon as the session is ready": it waits on a prompt.
+            await sendReply(`/${cmdWord} is queued, but Claude is showing a prompt first. Send !screen to see it, or !esc to cancel it.`);
+          } else if (previouslyParked === `/${cmdWord}`) {
             await sendReply(`/${cmdWord} is already queued — it will run as soon as the session is ready.`);
           } else if (previouslyParked) {
             await sendReply(`Queued /${cmdWord} (replacing the queued ${previouslyParked}) — it will run as soon as the session is ready.`);
@@ -10651,6 +10659,30 @@ function armOperatorCompact(session, text) {
   return true;
 }
 
+// The session's interactive terminal as lib/screen-commands.js drives it, or
+// null when it has none (print mode, Codex, a session that has exited).
+function screenTerminalFor(session) {
+  const iv = session.iv;
+  if (!iv || !iv.alive || typeof iv.captureScreen !== 'function') return null;
+  return {
+    capture: () => iv.captureScreen(),
+    refusal: (keys) => {
+      const why = iv.manualInputRefusal(keys);
+      if (why === 'permission') return permissionDialogNotice(session);
+      return why ? ANSWER_GOING_IN_NOTICE : '';
+    },
+    // The prompt the chat held is answered or gone once the keys are in; what
+    // the screen shows after them is read afresh and shown like any other.
+    pressKeys: (keys) => iv.pressKeysManually(keys, {
+      beforeReread: () => {
+        session.pendingInteractivePrompt = null;
+        session.pendingUnclassifiedPrompt = false;
+      },
+    }),
+    typeText: (text) => iv.typeManually(text),
+  };
+}
+
 // Resolves false when the text went to the session directly and the session
 // refused it (for instance, it stopped meanwhile); any other path
 // (a dispatched command, an answered prompt, a busy queue) resolves to a
@@ -10666,6 +10698,23 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
   // self-restart queues flows through there, so a session would refresh its
   // own budget every time and the cap would never bind.
   if (!keepRestartBudget) session._agentRestartCount = 0;
+
+  // !screen, !keys and !type: look at an interactive session's terminal and
+  // act on it by hand (lib/screen-commands.js). Ahead of everything else, as
+  // they are for the times a prompt blocks every other reply.
+  const screenCommand = classifyScreenCommand(trimmed);
+  if (screenCommand) {
+    journalPublisher.flushCursor();
+    const reply = await runScreenCommand(screenCommand, {
+      owner: typedByOwner({ bridgeOrigin, causes }),
+      terminal: screenTerminalFor(session),
+      seen: session._screenSeen ||= { value: null },
+    });
+    await journalSessionCommandCtx(session).sendReply(reply);
+    // Handled here, never delivered to the agent as a message.
+    return false;
+  }
+
   if (session.codex?.transport === 'app-server' && await runCodexControl(session, trimmed)) return;
 
   // Bridge-intercepted !/ commands run FIRST, before any prompt/menu
