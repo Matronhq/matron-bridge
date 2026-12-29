@@ -96,6 +96,16 @@ describe('room-text redaction', () => {
   it.each(['token:\n "fixture-value"', 'password: "first-fixture" second-fixture', '--token="postgres://user:prefix,suffix@example.com/db"'])('keeps quoted and flag values covered while merging spans: %s', (text) => {
     expect(room()(text)).not.toMatch(/fixture|prefix|suffix/);
   });
+  it.each(['prefix"suffix', 'prefix@part"suffix', 'prefix",suffix'])('does not treat a quote in a raw URI password as a field boundary: %s', (password) => {
+    const text = `url="postgres://user:${password}@example.com/db"`;
+    expect(room()(text)).not.toMatch(/prefix|suffix/);
+  });
+  it('keeps valid JSON with escaped quotes in a URI password', () => {
+    const text = JSON.stringify({ url: 'postgres://user:prefix@part"suffix@example.com/db', next: 'ordinary' });
+    const safe = room()(text);
+    expect(safe).not.toMatch(/prefix|suffix/);
+    expect(JSON.parse(safe).next).toBe('ordinary');
+  });
   it.each(['"password"', "'password'"])('masks entire unquoted values after quoted keys: %s', (key) => {
     expect(room()(`${key}: made,up;pass}word`)).toMatch(/: \[REDACTED:[^\]]+\]$/);
   });
