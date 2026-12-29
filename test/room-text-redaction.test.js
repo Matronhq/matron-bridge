@@ -833,7 +833,7 @@ describe('room-text redaction', () => {
   });
   it.each(['session', 'auth', 'cookie'])('checks quoted %s YAML credentials across Unicode blank rows', (key) => {
     for (const style of ['|', '>']) {
-      for (const whitespace of ['\u00a0', '\u2003', '\u202f', '\ufeff', '\v', '\f']) {
+      for (const whitespace of ['\u00a0', '\u2003', '\u202f', '\u3000', '\ufeff', '\v', '\f']) {
         const text = `${key}: ${style}\n  "p4ss,\n${whitespace}\n  w0rd123"\nnext: ordinary`;
         expect(createPublishRedactor({ env: {} })(text)).not.toContain('w0rd123');
         const safe = room()(text);
