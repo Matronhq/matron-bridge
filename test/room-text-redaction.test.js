@@ -400,7 +400,7 @@ describe('room-text redaction', () => {
       }
     }
   });
-  it.each(['C:\\FixtureFolder99\\fixture-tail', './FixtureFolder99/fixture-tail'])('preserves genuine quoted paths: %s', (value) => {
+  it.each(['C:\\FixtureFolder99\\fixture-tail', './FixtureFolder99/fixture-tail', 'C:\\temp99', 'folder\\temp99'])('preserves genuine quoted paths: %s', (value) => {
     const guard = outboundRedaction(createOutboundRedactor({ env: {} }));
     expect(guard.value({ session: value })).toEqual({ session: value });
     for (const prefix of ['session: ', '"session:" ', '--session=']) {
@@ -411,6 +411,22 @@ describe('room-text redaction', () => {
     for (let depth = 0; depth < 3; depth++) {
       text = JSON.stringify(text);
       expect(room()(text)).toBe(text);
+    }
+  });
+  it.each(['session', 'auth', 'cookie'])('interprets JSON control escapes in quoted %s credentials', (key) => {
+    for (const control of ['\n', '\r', '\t', '\b', '\f']) {
+      const value = `FixtureSecret99${control}fixture-tail`;
+      const text = JSON.stringify({ [key]: value, next: 'ordinary' });
+      expect(createPublishRedactor({ env: {} })(text)).not.toContain('FixtureSecret99');
+      const safe = JSON.parse(room()(text));
+      expect(safe[key]).not.toMatch(/FixtureSecret99|fixture-tail/);
+      expect(safe.next).toBe('ordinary');
+      const guard = outboundRedaction(room());
+      expect(guard.value({ [key]: value, next: 'ordinary' })[key]).not.toMatch(/FixtureSecret99|fixture-tail/);
+      expect(guard.masked).toBe(true);
+      const label = JSON.stringify({ body: `${key}: "${value}"`, next: 'ordinary' });
+      expect(room()(label)).not.toMatch(/FixtureSecret99|fixture-tail/);
+      expect(JSON.parse(room()(label)).next).toBe('ordinary');
     }
   });
   it.each(['"', "'"])('masks multiline %s values following quoted labels', (quote) => {

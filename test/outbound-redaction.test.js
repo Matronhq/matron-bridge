@@ -111,6 +111,7 @@ describe('room egress', () => {
     'session: |\n  "\n  FixtureSecret99',
     '**Auth:**\\n"p4ss,w0rd;x}y"',
     'auth: |\n  "p4ss,w0rd;x}y"\nnext: ordinary',
+    JSON.stringify({ auth: 'FixtureSecret99\nfixture-tail', next: 'ordinary' }),
   ])('masks complete credentials before both room deliveries: %s', async (message) => {
     const f = roomFixture({ local: true, useDefaultRedactor: true });
     const result = await f.handlers.chatSend({ roomId: 'session-a', room_id: 'room-a', message });
