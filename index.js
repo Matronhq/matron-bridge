@@ -154,7 +154,7 @@ import { computeEditDiff } from './lib/edit-diff.js';
 import { resolveShareTarget } from './lib/share-target.js';
 import { createInteractiveSession } from './lib/interactive-session.js';
 import { projectDirFor, transcriptPathFor, findTranscriptBySessionId } from './lib/transcript-dir.js';
-import { isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, screenUrlList, isCutOf } from './lib/prompt-detector.js';
+import { isLoginSelectPrompt, isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, screenUrlList, isCutOf } from './lib/prompt-detector.js';
 import { DESIGN_LOGIN_COMMAND, DESIGN_LOGIN_CODE_REFUSED_MESSAGE, classifyDesignLoginOutput, showsSignInScreen, designLoginCodeRefused, designLoginOutcomeMessage, ownsDesignLoginFinish, signInDialogHoldsInput, designLoginEndsPhantomTurn } from './lib/design-login-flow.js';
 import { formatTuiCueMessage } from './lib/tui-cue-message.js';
 import {
@@ -4871,6 +4871,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // A real structured prompt supersedes any best-effort unclassified-prompt
     // notice we may have surfaced for an earlier render of this screen.
     session.pendingUnclassifiedPrompt = false;
+    dropParkedLoginFor(session, prompt);
     // Arm a pending /effort write against its "Change effort level?"
     // confirmation BEFORE the idle activity below: that idle transition would
     // otherwise settle the very write this menu is asking about.
@@ -5161,6 +5162,20 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   postSkippedExtrasNotice(roomId, ivMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
   return session;
+}
+
+// A session whose login has expired opens Claude's sign-in picker by itself
+// as it starts. A /login parked until the session is ready (the '!login' case
+// in handleCommand) is that same picker: typed once the sign-in is done, it
+// would open it a second time. So the parked command is dropped when the
+// picker shows up, or when a sign-in is seen to finish. The switch back to
+// print mode that the flow owes stays armed. `prompt` null: a sign-in finished.
+function dropParkedLoginFor(session, prompt = null) {
+  if (session._postReadySlashCommand !== '/login') return false;
+  if (prompt && !isLoginSelectPrompt(prompt)) return false;
+  session._postReadySlashCommand = null;
+  debug(`dropped the parked /login: ${prompt ? 'Claude opened its sign-in picker itself' : 'a sign-in finished'}`);
+  return true;
 }
 
 // Surface a detected TUI prompt to the user as a multiple-choice question.
@@ -5485,6 +5500,7 @@ function handleInteractiveScreenUpdate(session, update) {
   // small confirmation note.
   if (autoEnter) {
     console.log('[IV-DEBUG] Auto-pressing Enter for "Press Enter to continue" cue');
+    if (loginSuccessNearAutoEnterCue(unwrappedScreen)) dropParkedLoginFor(session);
     // Close the /login-from-print loop: the bridge forced this session into
     // interactive mode only so /login (or /logout → /login) could run.
     // Login success is the natural end of that flow — switch back to print
@@ -10093,6 +10109,13 @@ async function handleCommand(roomId, text, sendReply) {
       // nothing. A dead PTY makes sendText return false, which produces the
       // explicit /restart hint instead.
       if (session.iv) {
+        // Claude's own sign-in picker is up already (a session whose login
+        // expired opens it as it starts): typing /login now would go into
+        // that menu.
+        if (cmdWord === 'login' && session.iv.alive && isLoginSelectPrompt(session.pendingInteractivePrompt)) {
+          await sendReply('Claude is already asking how to sign in. Answer that question to log in.');
+          break;
+        }
         // Mid-resume hold: the TUI is still loading, so typing now would be
         // dropped (the same window planModeSwitch refuses /mode in). Park
         // the command instead — startResumeReadyWatcher types it the moment
