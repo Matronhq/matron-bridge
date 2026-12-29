@@ -33,6 +33,10 @@ export const protocolRedactionCases = [
     label: `${header} quoted prefix ${quote} before a credential`,
     text: `${header}: ${quote}X${quote} ${STRUCTURED_SECRET}`,
   }))),
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ["'", '"'].flatMap(prefixQuote => ["'", '"'].map(valueQuote => ({
+    label: `${header} attached multiline quoted value ${JSON.stringify([prefixQuote, valueQuote])}`,
+    text: `${header}: ${prefixQuote}X${prefixQuote}${valueQuote}prefix\n${STRUCTURED_SECRET}${valueQuote}\nordinary next line`,
+  })))),
   ...['Cookie', 'Set-Cookie'].flatMap(header => ["'", '"'].map(quote => ({
     label: `${header} quoted prefix ${quote} before another pair`,
     text: `${header}: ${quote}a${quote}; sid=${STRUCTURED_SECRET}`,

@@ -8,6 +8,7 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
   it.each(protocolRedactionCases)('checks $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
     const safe = redact(text);
     for (const value of secrets) expect(safe).not.toContain(value);
+    if (!text.startsWith('{') && text.includes('ordinary next line')) expect(safe).toContain('ordinary next line');
     if (text.startsWith('{')) expect(JSON.parse(safe).next).toBe('outer ordinary');
     const command = text.startsWith('{') ? JSON.parse(text).body : text;
     if (command.startsWith('curl ')) {
