@@ -13649,7 +13649,9 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
     journalPublishNotice(convoId, 'That chat has already been unmuted — nothing to do.');
     return;
   }
-  const metadata = guardRoomMetadata(room, '', { label: roomMuteAgentLabel(session) });
+  const identity = agentRooms.muteIdentityFor?.(roomId, sessionKey);
+  const metadata = guardRoomMetadata(room, '', { label: identity?.who || roomMuteAgentLabel(session),
+    labelCheck: identity?.check, preserveLabel: !!identity?.who });
   if (metadata.blocked) { journalPublishNotice(convoId, metadata.body); return; }
   agentRooms.setMuted(roomId, sessionKey, false);
   const where = quotedField(metadata.title || roomId);

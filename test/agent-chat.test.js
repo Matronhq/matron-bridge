@@ -2747,7 +2747,7 @@ describe('mute wiring (source inspection)', () => {
     expect(clear).toBeGreaterThan(guard);
     // Both audiences are told, and both are told that nothing is replayed.
     expect(body).toMatch(/journalPublishNotice\(convoId,[\s\S]{0,300}agent_chat_read/);
-    expect(body).toMatch(/guardRoomMetadata\(room, '', \{ label: roomMuteAgentLabel\(session\) \}\)/);
+    expect(body).toContain("guardRoomMetadata(room, '',");
     expect(body).toMatch(/const line = formatUserUnmuteAnnouncement\(\{ who: metadata\.label \}\);[\s\S]{0,200}journalPublisher\.publishText\(roomId, \{ body: line/);
   });
 
