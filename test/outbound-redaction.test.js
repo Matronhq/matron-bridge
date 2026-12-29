@@ -100,6 +100,19 @@ describe('room egress', () => {
     expect(result.body.note).toContain(OUTBOUND_MASKED);
     expect(JSON.stringify(f.sent)).not.toContain(uuid);
   });
+  it.each([
+    '"token:" "FixtureSecret99\\"fixture-tail"',
+    'TOKEN=fixturetoken PASSWORD=FixtureSecret99,fixture-tail',
+  ])('masks complete quoted or overlapping values before both room deliveries: %s', async (message) => {
+    const f = roomFixture({ local: true, useDefaultRedactor: true });
+    const result = await f.handlers.chatSend({ roomId: 'session-a', room_id: 'room-a', message });
+    expect(result.status).toBe(200);
+    expect(result.body.redacted).toBe(true);
+    expect(result.body.note).toContain(OUTBOUND_MASKED);
+    const published = f.sent.find((s) => s.route === 'publish').args[1].body;
+    expect(published).not.toMatch(/FixtureSecret99|fixture-tail/);
+    expect(f.sent.find((s) => s.route === 'localMessage').args[2]).toBe(published);
+  });
   it.each(roomCases)('masks %s and tells the caller', async (_label, method, args, options) => {
     const f = roomFixture(options);
     if (options.mute) f.rooms.setMuted('room-a', 'session-a', true);

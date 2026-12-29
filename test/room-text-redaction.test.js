@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
-import { createOutboundRedactor, protectOutboundHandlers } from '../lib/outbound-redaction.js';
+import { createOutboundRedactor, outboundRedaction, protectOutboundHandlers } from '../lib/outbound-redaction.js';
 
 const room = () => createPublishRedactor({ env: {}, roomText: true, throwOnOversize: true });
 const prose = [
@@ -296,9 +296,35 @@ describe('room-text redaction', () => {
     }
   });
   it.each([0, 1, 2, 3])('keeps escaped quotes inside label values covered through %s JSON encodings', (depth) => {
-    let text = '"token:" "FixtureSecret99,first\\"fixture-tail"';
-    for (let level = 0; level < depth; level++) text = JSON.stringify(text);
-    expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
+    for (const prefix of ['', ',first']) {
+      for (const quote of ['"', "'"]) {
+        let text = `${quote}token:${quote} ${quote}FixtureSecret99${prefix}\\${quote}fixture-tail${quote}`;
+        for (let level = 0; level < depth; level++) text = JSON.stringify(text);
+        expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
+      }
+    }
+  });
+  it.each(['session', 'auth', 'cookie'])('interprets quoted %s values before classifying them', (key) => {
+    const value = 'FixtureSecret99"fixture-tail';
+    const guard = outboundRedaction(createOutboundRedactor({ env: {} }));
+    expect(JSON.stringify(guard.value({ [key]: value }))).not.toMatch(/FixtureSecret99|fixture-tail/);
+    expect(guard.masked).toBe(true);
+    for (const text of [`${key}: ${JSON.stringify(value)}`, `"${key}:" ${JSON.stringify(value)}`, `--${key}=${JSON.stringify(value)}`]) {
+      expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
+    }
+  });
+  it.each(['C:\\FixtureFolder99\\fixture-tail', './FixtureFolder99/fixture-tail'])('preserves genuine quoted paths: %s', (value) => {
+    const guard = outboundRedaction(createOutboundRedactor({ env: {} }));
+    expect(guard.value({ session: value })).toEqual({ session: value });
+    for (const prefix of ['session: ', '"session:" ', '--session=']) {
+      const text = prefix + JSON.stringify(value);
+      expect(room()(text)).toBe(text);
+    }
+    let text = '"session:" ' + JSON.stringify(value);
+    for (let depth = 0; depth < 3; depth++) {
+      text = JSON.stringify(text);
+      expect(room()(text)).toBe(text);
+    }
   });
   it.each(['"', "'"])('masks multiline %s values following quoted labels', (quote) => {
     const text = `"token:" ${quote}FixtureSecret99,\nfixture-tail${quote}`;
