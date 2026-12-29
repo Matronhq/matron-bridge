@@ -279,6 +279,11 @@ describe('room-text redaction', () => {
       }
     }
   });
+  it('masks an exported password assignment split across lines', () => {
+    const text = 'export PASSWORD="first-fixture\nfixture-tail"';
+    expect(room()(text)).not.toMatch(/first-fixture|fixture-tail/);
+    expect(createPublishRedactor({ env: {} })(text)).not.toMatch(/first-fixture|fixture-tail/);
+  });
   it.each(['', ',', ';', '}'])('masks complete quoted values after labels with %s inside', (punctuation) => {
     for (const quote of ['"', "'"]) {
       const text = `"token:" ${quote}FixtureSecret99${punctuation}fixture-tail${quote}`;
