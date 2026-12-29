@@ -35,6 +35,43 @@ describe('room-text redaction', () => {
     expect(room()(`session: ${uuid}`)).not.toContain(uuid);
     expect(room()('session: 14:30 to 15:30 UTC')).toBe('session: 14:30 to 15:30 UTC');
   });
+  it.each([
+    '**Auth:** Bearer abc.def.ghi123',
+    '**Auth:** ghp_' + 'Ab3'.repeat(12),
+    '`session:` ghp_' + 'Ab3'.repeat(12),
+    '__auth:__ ghp_' + 'Ab3'.repeat(12),
+    '**Cookie:** sid=abc123def456',
+  ])('checks values after Markdown label formatting: %s', (text) => {
+    expect(room()(text)).not.toMatch(/abc\.def\.ghi123|ghp_|abc123def456/);
+    if (!text.startsWith('__')) expect(createPublishRedactor({ env: {} })(text)).not.toMatch(/abc\.def\.ghi123|ghp_|abc123def456/);
+  });
+  it('preserves prose after a Markdown label', () => {
+    const text = '**Session:** the alice one, on bob';
+    expect(room()(text)).toBe(text);
+  });
+  it.each(['{ ', '{"a":1, ', '- ', 'The value of ', ''])('checks next-line quoted values after a quoted label with prefix %s', (prefix) => {
+    for (const newline of ['\n', '\r\n', '\r']) {
+      const text = `${prefix}"token:"${newline}"ghp_${'Ab3'.repeat(12)}"${prefix.startsWith('{') ? ' }' : ''}`;
+      expect(room()(text)).not.toContain('ghp_');
+      let encoded = text;
+      for (let depth = 0; depth < 3; depth++) {
+        encoded = JSON.stringify(encoded);
+        expect(room()(encoded)).not.toContain('ghp_');
+      }
+      const safe = JSON.parse(room()(JSON.stringify({ body: text, next: 'ordinary' })));
+      expect(safe.body).not.toContain('ghp_');
+      expect(safe.next).toBe('ordinary');
+    }
+  });
+  it.each(['auth', 'session', 'cookie'])('classifies the complete quoted value of %s', (key) => {
+    const value = 'p4ss,w0rd;x}y';
+    for (const text of [`${key}: "${value}"`, `"${key}:" "${value}"`, `--${key}="${value}"`]) {
+      expect(room()(text)).not.toMatch(/p4ss|w0rd|x\}y/);
+    }
+    expect(createPublishRedactor({ env: {} })(`${key}: "${value}"`)).not.toMatch(/p4ss|w0rd|x\}y/);
+    expect(outboundRedaction(createOutboundRedactor({ env: {} })).value({ [key]: value, next: 'ordinary' }))
+      .toEqual({ [key]: expect.stringMatching(/^\[REDACTED:/), next: 'ordinary' });
+  });
   it.each(['password', 'secret', 'token', 'apikey', 'bearer', 'authorization', 'service_key'])('keeps %s strict even for a single word', (key) => {
     const text = `${key}: word`;
     expect(room()(text)).toMatch(/: \[REDACTED:[^\]]+\]$/);
