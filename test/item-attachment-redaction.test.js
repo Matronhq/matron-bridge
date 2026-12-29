@@ -64,4 +64,14 @@ describe.each(['create', 'comment'])('item %s attachment names', (method) => {
     expect(f.publisher.uploadMedia).not.toHaveBeenCalled();
     expect(f.writes).toEqual([]);
   });
+
+  it('rejects a body expanded past the limit by masking before uploading a listed file', async () => {
+    const f = fixture();
+    const body = 'x'.repeat(32749) + '\npassword=abc';
+    expect(body.length).toBeLessThanOrEqual(32768);
+    const result = await f.h[method]({ ...base, body, attachments: ['plain.png'] });
+    expect(result.status).toBe(400);
+    expect(f.publisher.uploadMedia).not.toHaveBeenCalled();
+    expect(f.writes).toEqual([]);
+  });
 });
