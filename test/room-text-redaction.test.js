@@ -239,6 +239,28 @@ describe('room-text redaction', () => {
   it('does not add a credential marker when an assignment has no value', () => {
     for (const text of ['token:', 'password:', '{"token":"","password":""}']) expect(room()(text)).toBe(text);
   });
+  it.each([
+    ['"token:"', 'ghp_' + 'Ab3'.repeat(12)],
+    ['"password:"', 'FixtureSecret99'],
+    ['"api_key:"', 'sk_live_' + 'Ab3'.repeat(8)],
+    ["'token:'", 'ghp_' + 'Ab3'.repeat(12)],
+    ['"secret:"', 'ghp_' + 'Ab3'.repeat(12)],
+  ])('checks credential-looking values after quoted label %s', (label, value) => {
+    const text = `${label} ${value}`;
+    expect(room()(text)).not.toContain(value);
+    expect(createPublishRedactor({ env: {} })(text)).not.toContain(value);
+    const json = JSON.stringify({ body: text, next: 'ordinary' });
+    const safe = JSON.parse(room()(json));
+    expect(safe.body).not.toContain(value);
+    expect(safe.next).toBe('ordinary');
+  });
+  it.each([
+    'Labels like "token:" and "password:" stay strict.\nThe 5" screen is fine.',
+    'Use "token:" as the label.\nLater, a "quoted" word.\nAnd a stray " here.',
+  ])('keeps later unmatched quotes from consuming earlier prose: %s', (text) => {
+    expect(room()(text)).toBe(text);
+    expect(room()(JSON.stringify({ body: text }))).toBe(JSON.stringify({ body: text }));
+  });
   it('keeps configured patterns active on prose that the room mode allows', () => {
     const redact = createPublishRedactor({ env: {}, roomText: true, configPath: '/fixture-policy',
       readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: fixturephrase\n',
