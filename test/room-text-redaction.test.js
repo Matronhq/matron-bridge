@@ -365,6 +365,23 @@ describe('room-text redaction', () => {
     }
     expect(room()(`${key}: "ordinary prose here"`)).toBe(`${key}: "ordinary prose here"`);
   });
+  it('scans nested prose blocks without repeatedly visiting their contents', () => {
+    const text = Array.from({ length: 256 }, (_, depth) => `${' '.repeat(depth)}session: |`).join('\n')
+      + `\n${' '.repeat(256)}password: |\n${' '.repeat(257)}FixtureSecret99\nordinary`;
+    const exec = RegExp.prototype.exec;
+    let scanned = 0;
+    const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (input) {
+      const result = exec.call(this, input);
+      scanned += result?.[0].length ?? 0;
+      return result;
+    });
+    let safe;
+    try { safe = room()(text); } finally { spy.mockRestore(); }
+    expect(safe).not.toContain('FixtureSecret99');
+    expect(safe).toContain('session: |');
+    expect(safe).toContain('ordinary');
+    expect(scanned).toBeLessThan(text.length * 30);
+  });
   it('keeps quoted passwords and structured data valid', () => {
     const text = '{"password":"made,up;pass}word","next":"ordinary"}';
     const safe = JSON.parse(room()(text));
