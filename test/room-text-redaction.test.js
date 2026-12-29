@@ -47,6 +47,15 @@ describe('room-text redaction', () => {
   it.each(['[fixture](value)', 'made,up [fixture](value)'])('masks Markdown-shaped password values: %s', (value) => {
     expect(room()(`password: ${value}`)).toMatch(/^password: \[REDACTED:[^\]]+\]$/);
   });
+  it.each(['made@up', 'made/up', 'made?up', 'made#up'])('masks raw URI password punctuation: %s', (value) => {
+    expect(room()(`postgres://user:${value}@example.com/db`)).toMatch(/^postgres:\/\/\[REDACTED:[^\]]+\]@example\.com\/db$/);
+  });
+  it.each(['https://example.com/path/user@example.com', 'https://example.com/?user=alice@example.com'])('keeps URLs without userinfo unchanged: %s', (url) => {
+    expect(room()(url)).toBe(url);
+  });
+  it.each(['"password"', "'password'"])('masks entire unquoted values after quoted keys: %s', (key) => {
+    expect(room()(`${key}: made,up;pass}word`)).toMatch(/: \[REDACTED:[^\]]+\]$/);
+  });
   it('keeps configured patterns active on prose that the room mode allows', () => {
     const redact = createPublishRedactor({ env: {}, roomText: true, configPath: '/fixture-policy',
       readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: fixturephrase\n',
