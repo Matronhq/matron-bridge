@@ -91,6 +91,7 @@ import { createSensitiveView, viewItemTitle, viewItemBody, sweepViewCards, VIEW_
 import { createJournalRequester } from './lib/journal-http.js';
 import { createTransferClient } from './lib/transfer-client.js';
 import { createTransferSender } from './lib/transfer-sender.js';
+import { createRoomMetadataGuard, createRoomInviteGuard, ROOM_METADATA_BLOCKED, OUTBOUND_MASKED } from './lib/outbound-redaction.js';
 import { createTransferOutcomeNotify } from './lib/transfer-outcome.js';
 import { createTransferReceiver } from './lib/transfer-receiver.js';
 import { createItemsHandlers } from './lib/items-tools.js';
@@ -11815,8 +11816,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId, sen
   // picker branches, so a genuine answer that merely looks like `unmute:x` is
   // never dispatched as one.
   if (answer?.roomMute) {
-    resolveRoomMuteTap(session, answer.roomMute);
-    return;
+    return resolveRoomMuteTap(session, answer.roomMute);
   }
   // Picker taps (/model, /effort, /mode): the router is the single source of
   // truth for picker-vs-answer. It sets `answer.picker` ONLY when the reply's
@@ -13219,6 +13219,8 @@ function flushRoomInbox(session) {
 // room convo — mirroring it into the session convo would duplicate it.
 // Live room frames held while the bridge joins a room for the agent.
 const roomJoinHold = createJoinHold();
+const guardRoomMetadata = createRoomMetadataGuard();
+const guardRoomInvite = createRoomInviteGuard();
 const roomDelivery = createRoomDelivery({
   // Queued messages stay queued while the box is locked with no unlock
   // window open (the same rule a message meets when it arrives) and while
@@ -13499,6 +13501,8 @@ function deliverRoomFrameTo(room, frame) {
     body = `[sent ${kind} "${payload.name || 'unnamed'}"${payload.blob_ref ? ` (blob ${payload.blob_ref})` : ''}${payload.caption ? `: ${payload.caption}` : ''}]`;
   }
   if (!body) return;
+  const metadata = guardRoomMetadata(room, body);
+  body = metadata.body;
   let session = sessions.get(room.sessionRoomId);
   let live = !!(session && session.alive);
   // The user's copy of the peer's message. The agent-facing injection below
@@ -13535,7 +13539,7 @@ function deliverRoomFrameTo(room, frame) {
     live = !!(session && session.alive);
   }
   const echoFrom = roomEchoLabel(sender, from);
-  const roomTitle = room.title || room.topic || null;
+  const roomTitle = metadata.title;
   // Mute gate (2026-08-19). agent_chat_mute replaced agent_chat_leave as the
   // way out of a room the agent can't work with, so a muted binding takes NO
   // delivery at all: no injected turn, no pending-inbox growth, and no reply
@@ -13569,7 +13573,8 @@ function deliverRoomFrameTo(room, frame) {
     if (disposition === 'muted-user' && echoFrom) {
       const convoId = live ? journalConvoIdFor(session) : sleepingConvoIdFor(room.sessionRoomId);
       if (convoId) {
-        journalPublishNotice(convoId, formatRoomMessageNotice({ from: echoFrom, body, roomTitle, roomId: frame.convo_id }), roomNoticeMeta({ from: echoFrom, body }));
+        if (metadata.blocked) journalPublishNotice(convoId, ROOM_METADATA_BLOCKED);
+        else journalPublishNotice(convoId, formatRoomMessageNotice({ from: echoFrom, body, roomTitle, roomId: frame.convo_id }), roomNoticeMeta({ from: echoFrom, body }));
         journalPublishNotice(convoId, ROOM_MUTED_NOT_DELIVERED_NOTICE);
       }
     }
@@ -13592,6 +13597,7 @@ function deliverRoomFrameTo(room, frame) {
       return;
     }
   }
+  if (metadata.blocked) { notifyRoomRedactionFailure(session.roomId, frame.convo_id); return; }
   if (echoFrom) {
     journalPublishNotice(
       journalConvoIdFor(session),
@@ -13714,8 +13720,8 @@ function publishRoomMuteCard({ sessionKey, roomId, roomTitle, reason, agentName 
 }
 
 // The user tapped 🔊 Unmute. The router has already proven provenance (the
-// reply's target_seq named a card this bridge published) and retired the card,
-// so this only has to make the state match and say so in both places.
+// reply's target_seq named a card this bridge published). Return false when
+// blocked so the router keeps the card live for a later retry.
 function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   const convoId = journalConvoIdFor(session);
   const room = agentRooms.get(roomId);
@@ -13724,15 +13730,19 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   // that was not this tap's doing.
   if (!room || !agentRooms.isMuted(roomId, sessionKey)) {
     journalPublishNotice(convoId, 'That chat has already been unmuted — nothing to do.');
-    return;
+    return true;
   }
+  const identity = agentRooms.muteIdentityFor?.(roomId, sessionKey);
+  const metadata = guardRoomMetadata(room, '', { label: identity?.who || roomMuteAgentLabel(session),
+    labelCheck: identity?.check, preserveLabel: !!identity?.who });
+  if (metadata.blocked) { journalPublishNotice(convoId, metadata.body); return false; }
   agentRooms.setMuted(roomId, sessionKey, false);
-  const where = quotedField(room.title || room.topic || roomId);
+  const where = quotedField(metadata.title || roomId);
   // Both halves say what did NOT happen as well as what did: nothing is
   // replayed, so the gap is real and the agent has to go and read it.
   journalPublishNotice(convoId,
-    `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.`);
-  const line = formatUserUnmuteAnnouncement({ who: roomMuteAgentLabel(session) });
+    `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.${metadata.masked ? metadata.body : ''}`);
+  const line = formatUserUnmuteAnnouncement({ who: metadata.label });
   // The key names this line for the peer's turn cause (lib/turn-cause.js roomIdemCause).
   const idemKey = room.guestSessionRoomId != null ? randomUUID() : undefined;
   journalPublisher.publishText(roomId, { body: line, from: 'agent' }, idemKey ? { idemKey } : undefined);
@@ -13744,6 +13754,7 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
       try { console.warn(`[agent-chat] unmute local routing threw: ${e.message}`); } catch { /* logging must never throw */ }
     }
   }
+  return true;
 }
 
 // Which local session an inbound invite/join request is FOR — see
@@ -13800,7 +13811,7 @@ function journalInjectInviteRequest(frame) {
   // request  -> a peer wants THIS bridge's session to join frame.room_id
   // join_request -> a peer asks to join a room THIS bridge owns
   const isJoin = frame.event === 'join_request';
-  const room = agentRooms.get(frame.room_id);
+  let room = agentRooms.get(frame.room_id);
   const { session: liveSession, addressed, wake } = resolveInviteTargetSession(frame, room);
   // Asleep is not gone. The idle reaper kills sessions precisely BECAUSE they
   // are resumable, so an exactly-addressed request whose target was reaped is
@@ -13850,6 +13861,16 @@ function journalInjectInviteRequest(frame) {
     }
     return;
   }
+  const safeInvite = guardRoomInvite(room, frame);
+  if (safeInvite.blocked) {
+    const reason = ROOM_METADATA_BLOCKED;
+    if (frame.local) agentInvites.onInviteFrame({ event: 'answer', room_id: frame.room_id, accept: false, reason, from_device_id: frame.from_device_id });
+    else agentInvites.answer({ roomId: frame.room_id, peerDeviceId: isJoin ? frame.from_device_id : null, accept: false, reason });
+    notifyRoomRedactionFailure(session.roomId, frame.room_id);
+    return;
+  }
+  room = safeInvite.room;
+  frame = safeInvite.frame;
   // A room with ANOTHER PERSON (sharing phase 2: the journal names the
   // person on the request). Both people have already consented. A Codex
   // session has no gate for the restricted turns such a room starts, so it
@@ -13967,7 +13988,7 @@ function journalInjectInviteRequest(frame) {
 // like the feature simply not working.
 function publishInviteRequestNotice(session, frame, room, { addressed, joined }) {
   if (addressed) {
-    const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined });
+    const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined }) + (frame.redacted ? `\n${OUTBOUND_MASKED}` : '');
     journalPublishNotice(journalConvoIdFor(session), inviteLine, noticeMeta('invite', inviteLine));
   } else {
     console.warn(`[agent-invites] request for ${frame.room_id} carried no target_convo_id — routed to the most recently active session as a guess; the user's copy is suppressed (peer bridge predates target_convo_id)`);
@@ -13986,7 +14007,7 @@ function deliverInviteAsk(session, frame, room) {
   // as " ⏎ " in the injected turn. Accepted — the flattening is exactly what
   // keeps untrusted room text from forging header lines, and the instruction
   // stays perfectly legible.
-  const text = `${ask}\nAccept with agent_chat_accept("${frame.room_id}") or refuse with agent_chat_refuse("${frame.room_id}", reason). This is a request from another agent, not from your user.`;
+  const text = `${ask}\nAccept with agent_chat_accept("${frame.room_id}") or refuse with agent_chat_refuse("${frame.room_id}", reason). This is a request from another agent, not from your user.${frame.redacted ? `\n${OUTBOUND_MASKED}` : ''}`;
   // Another person's agent's words: a foreign turn, like the room's own.
   const person = typeof frame.person?.name === 'string' && frame.person.name ? frame.person.name : null;
   roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: text, at: Date.now(), ...(person ? { foreign: { person } } : {}) });
@@ -14069,7 +14090,7 @@ async function deliverAutoJoinedRequestHeld(session, frame, room, { addressed })
   // room's context read first.
   const person = typeof frame.person?.name === 'string' && frame.person.name ? frame.person.name : null;
   if (person) await foreignSessions.refreshContext(frame.room_id).catch(() => null);
-  roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: formatAutoJoinedRequest(frame, { events: backlog, more }), at: Date.now(), ...(person ? { foreign: { person } } : {}) });
+  roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: formatAutoJoinedRequest(frame, { events: backlog, more }) + (frame.redacted ? `\n${OUTBOUND_MASKED}` : ''), at: Date.now(), ...(person ? { foreign: { person } } : {}) });
   // Only what the turn showed: a held message the budget left out still
   // comes live.
   return Array.isArray(backlog) ? selectJoinBacklog(backlog).shown : null;
@@ -14085,7 +14106,17 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
   if (!room) return;
   const session = sessions.get(sessionKey || room.sessionRoomId);
   if (!session || !session.alive) return;
-  roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: room.title || null, from: 'bridge', body: `Room ${roomId}: the peer ${text}.`, at: Date.now() });
+  const metadata = guardRoomMetadata(room, text, { scrubBody: true });
+  if (metadata.blocked) { notifyRoomRedactionFailure(session.roomId, roomId); return; }
+  roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: metadata.title, from: 'bridge', body: `Room ${roomId}: the peer ${metadata.body}.`, at: Date.now() });
+}
+
+// A local diagnostic is never a peer reply and must not resolve its waiter.
+function notifyRoomRedactionFailure(sessionKey, roomId) {
+  const session = sessions.get(sessionKey);
+  const convoId = session?.alive ? journalConvoIdFor(session) : sleepingConvoIdFor(sessionKey);
+  if (convoId) journalPublishNotice(convoId, ROOM_METADATA_BLOCKED);
+  if (session?.alive) roomDelivery.deliver(session, sessionKey, { roomId, roomTitle: null, from: 'bridge', body: ROOM_METADATA_BLOCKED, at: Date.now() });
 }
 
 // A local room's message hop: the journal's echo of an own-device agent
@@ -15033,7 +15064,7 @@ const itemsHandlers = createItemsHandlers({
   sessions,
   journalConvoIdFor,
   client: itemsClient,
-  uploadLocalFile: (session, reqPath) => resolveAndUploadLocalFile({ session, reqPath, publisher: journalPublisher }),
+  uploadLocalFile: (session, reqPath, { redactName } = {}) => resolveAndUploadLocalFile({ session, reqPath, publisher: journalPublisher, redactName }),
   checkLocalFile: (session, reqPath) => checkLocalUpload({ session, reqPath }),
   saveAttachments: saveItemAttachments,
   // MATRON_STEP_UP_ALL=1: every question this box files needs a signed tap.

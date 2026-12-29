@@ -87,6 +87,17 @@ function makeFixture(overrides = {}) {
 }
 
 describe('createAgentChatHandlers', () => {
+  it('redacts a room message before publishing or delivering it to a local peer', async () => {
+    const f = makeFixture();
+    f.rooms.record('room-safe', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!peer' });
+    const result = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-safe', message: 'password=fixture-only-value' });
+    const published = f.calls.find((c) => c.call === 'publishText').payload.body;
+    expect(published).not.toContain('fixture-only-value');
+    expect(published).toContain('[REDACTED:');
+    expect(f.routeLocalRoomMessage.mock.calls[0][2]).toBe(published);
+    expect(result.body.note).toMatch(/redact|mask/i);
+  });
+
   describe('caller-session gate (all handlers)', () => {
     it('rejects a missing or non-string roomId with 400', async () => {
       const { handlers } = makeFixture();
@@ -1748,7 +1759,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     const nStart = indexSrc.indexOf('function publishInviteRequestNotice(session, frame, room, { addressed, joined }) {');
     expect(nStart).toBeGreaterThan(-1);
     const noticeFn = indexSrc.slice(nStart, indexSrc.indexOf('\nfunction ', nStart + 1));
-    expect(noticeFn).toContain('const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined });');
+    expect(noticeFn).toContain('const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined })');
     expect(noticeFn).toContain("journalPublishNotice(journalConvoIdFor(session), inviteLine, noticeMeta('invite', inviteLine))");
     expect((noticeFn.match(/journalPublishNotice\(/g) || [])).toHaveLength(1);
     // Comments stripped: the ones in these functions NAME the forbidden path
@@ -2736,7 +2747,8 @@ describe('mute wiring (source inspection)', () => {
     expect(clear).toBeGreaterThan(guard);
     // Both audiences are told, and both are told that nothing is replayed.
     expect(body).toMatch(/journalPublishNotice\(convoId,[\s\S]{0,300}agent_chat_read/);
-    expect(body).toMatch(/const line = formatUserUnmuteAnnouncement\(\{ who: roomMuteAgentLabel\(session\) \}\);[\s\S]{0,200}journalPublisher\.publishText\(roomId, \{ body: line/);
+    expect(body).toContain("guardRoomMetadata(room, '',");
+    expect(body).toMatch(/const line = formatUserUnmuteAnnouncement\(\{ who: metadata\.label \}\);[\s\S]{0,200}journalPublisher\.publishText\(roomId, \{ body: line/);
   });
 
   it('routes a verified tap through the roomMute flag, never by value shape', () => {
