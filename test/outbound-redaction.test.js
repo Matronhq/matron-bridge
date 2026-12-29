@@ -14,6 +14,7 @@ import { createAgentSpawnHandlers } from '../lib/agent-spawn.js';
 import { createForeignSessions } from '../lib/foreign-session.js';
 import { reviewTurnFor, REVIEW_MISSING_COMMENT } from '../lib/foreign-turn.js';
 import { createSendAttachmentHandler } from '../lib/send-attachment.js';
+import { createTransferSender } from '../lib/transfer-sender.js';
 
 // Synthetic values only: these exercise the same policy as session output.
 const VALUE = 'fixture-only-value';
@@ -337,6 +338,34 @@ describe('foreign notices, reviews and requests', () => {
 const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 describe('room file metadata', () => {
+  it('returns the same masked filename used by the transfer and its outcome after a restart', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'outbound-fixture-'));
+    dirs.push(dir);
+    const name = `${SECRET}.txt`;
+    writeFileSync(path.join(dir, name), 'ordinary fixture content');
+    const rooms = createAgentRooms();
+    rooms.record('room-a', { role: 'owner', state: 'joined', sessionRoomId: 'session-a' });
+    const client = {
+      create: vi.fn(async () => ({ ok: true, body: { transfer_id: 'tr-a', chunk_bytes: 1024, chunks: 1, item_id: 'it_a' } })),
+      status: vi.fn(async () => ({ ok: true, body: { phase: 'open', upload: 'uploading', received: [] } })),
+      putChunk: vi.fn(async () => ({ ok: true })), complete: vi.fn(async () => ({ ok: true })),
+    };
+    const stateFile = path.join(dir, 'state.json');
+    const onCreated = vi.fn();
+    const sender = createTransferSender({ client, stateFile, onCreated, chunkBytes: 1024, scan: async () => ({ verdict: 'clean', findings: [] }) });
+    const handler = createSendAttachmentHandler({ sessions: new Map([['session-a', { workdir: dir }]]), rooms,
+      journalConvoIdFor: () => 'convo-a', sender });
+    const result = await handler({ roomId: 'session-a', chat_room_id: 'room-a', path: name, caption: SECRET });
+    await sender.idle();
+    expect(result.status).toBe(200);
+    expect(client.create.mock.calls[0][0].name).toBe(result.body.name);
+    expect(onCreated.mock.calls[0][0].name).toBe(result.body.name);
+    const notify = vi.fn();
+    const restarted = createTransferSender({ client, stateFile, notify });
+    restarted.onFrame({ kind: 'transfer', transfer_id: 'tr-a', event: 'declined' });
+    expect(notify.mock.calls[0][0].name).toBe(result.body.name);
+    expect(notify.mock.calls[0][0].text).toContain('declined');
+  });
   async function fileFixture(redactor, name, caption) {
     const dir = mkdtempSync(path.join(tmpdir(), 'outbound-fixture-'));
     dirs.push(dir);

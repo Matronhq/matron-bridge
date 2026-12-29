@@ -53,6 +53,17 @@ describe('transfer sender', () => {
     await sender.idle();
     expect(client.create).toHaveBeenCalledTimes(1);
   });
+  it('rejects a new job before persisting or uploading when metadata checking fails', async () => {
+    const fx = fixture();
+    const client = fakeClient();
+    const sender = createTransferSender({ client, stateFile: fx.stateFile, log: silent,
+      redact: () => { throw new Error('fixture policy failure'); } });
+    expect(() => sender.start(startArgs(fx))).toThrow('Nothing sent: secret redaction is unavailable.');
+    await sender.idle();
+    expect(sender.active()).toBe(0);
+    expect(existsSync(fx.stateFile)).toBe(false);
+    expect(client.create).not.toHaveBeenCalled();
+  });
 
   it('hashes, scans, creates with the caption as the reason, uploads every chunk and completes', async () => {
     const fx = fixture();
