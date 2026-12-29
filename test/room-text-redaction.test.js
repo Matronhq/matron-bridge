@@ -190,10 +190,20 @@ describe('room-text redaction', () => {
       expect(room()(input)).not.toContain('fixtureword');
     },
   );
-  it.each([2, 4, 6])('recognizes a closing quote after %s backslashes', (count) => {
-    const slash = '\\'.repeat(count);
-    const input = `"ordinary${slash}"token:${slash}"fixtureword"`;
-    expect(room()(input)).not.toContain('fixtureword');
+  it.each([0, 1, 2, 3])('checks closing quotes through %s JSON encodings', (depth) => {
+    for (const quote of ['"', "'"]) {
+      for (const count of [0, 2, 4, 6]) {
+        const slash = '\\'.repeat(count);
+        let input = `${quote}ordinary${slash}${quote}token:${slash}${quote}fixtureword${quote}`;
+        for (let level = 0; level < depth; level++) input = JSON.stringify(input);
+        expect(room()(input)).not.toContain('fixtureword');
+      }
+    }
+  });
+  it.each([1, 2, 3])('preserves quoted labels through %s JSON encodings', (depth) => {
+    let input = '"ordinary" then "token:"\n\n"password:" and later "ordinary word"';
+    for (let level = 0; level < depth; level++) input = JSON.stringify(input);
+    expect(room()(input)).toBe(input);
   });
   it.each(['"', "'"])('keeps assignments to colon-bearing %s keys strict in prose', (quote) => {
     expect(room()(`${quote}password:${quote} = ${quote}fixture,leftpart${quote}`)).not.toMatch(/fixture|leftpart/);
