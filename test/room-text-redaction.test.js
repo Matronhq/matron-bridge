@@ -83,6 +83,19 @@ describe('room-text redaction', () => {
     expect(safe).not.toMatch(/firstword|left|right/);
     expect(JSON.parse(safe)).toMatchObject({ token: expect.stringMatching(/^\[REDACTED:/) });
   });
+  it.each([',', ';', '}'])('masks URI password tails inside secret assignments containing %s', (separator) => {
+    for (const key of ['token', 'service_key']) {
+      const text = `${key}=postgres://user:prefix${separator}suffix@example.com/db`;
+      expect(room()(text)).not.toMatch(/prefix|suffix/);
+    }
+  });
+  it.each(['token', 'password'])('checks original URI userinfo when its password contains a %s assignment', (key) => {
+    const text = `postgres://user:prefix?${key}=suffix@example.com/db`;
+    expect(room()(text)).not.toMatch(/prefix|suffix/);
+  });
+  it.each(['token:\n "fixture-value"', 'password: "first-fixture" second-fixture', '--token="postgres://user:prefix,suffix@example.com/db"'])('keeps quoted and flag values covered while merging spans: %s', (text) => {
+    expect(room()(text)).not.toMatch(/fixture|prefix|suffix/);
+  });
   it.each(['"password"', "'password'"])('masks entire unquoted values after quoted keys: %s', (key) => {
     expect(room()(`${key}: made,up;pass}word`)).toMatch(/: \[REDACTED:[^\]]+\]$/);
   });
