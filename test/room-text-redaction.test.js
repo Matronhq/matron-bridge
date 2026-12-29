@@ -831,6 +831,17 @@ describe('room-text redaction', () => {
     expect(safe).not.toMatch(/p4ss|w0rd123/);
     expect(scanned).toBeLessThan(text.length * 30);
   });
+  it.each(['session', 'auth', 'cookie'])('checks quoted %s YAML credentials across Unicode blank rows', (key) => {
+    for (const style of ['|', '>']) {
+      for (const whitespace of ['\u00a0', '\u2003', '\u202f', '\ufeff', '\v', '\f']) {
+        const text = `${key}: ${style}\n  "p4ss,\n${whitespace}\n  w0rd123"\nnext: ordinary`;
+        expect(createPublishRedactor({ env: {} })(text)).not.toContain('w0rd123');
+        const safe = room()(text);
+        expect(safe).not.toMatch(/p4ss|w0rd123/);
+        expect(safe).toContain('next: ordinary');
+      }
+    }
+  });
   it('scans nested prose blocks without repeatedly visiting their contents', () => {
     const text = Array.from({ length: 256 }, (_, depth) => `${' '.repeat(depth)}session: |`).join('\n')
       + `\n${' '.repeat(256)}password: |\n${' '.repeat(257)}FixtureSecret99\nordinary`;

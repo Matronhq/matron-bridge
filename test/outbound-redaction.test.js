@@ -114,6 +114,7 @@ describe('room egress', () => {
     'auth: |\n  "p4ss,\n  w0rd123"\nnext: ordinary',
     `session: |\n  "p4ss,\n${' '.repeat(200)}w0rd123"\nnext: ordinary`,
     `session: >\n${' '.repeat(200)}"p4ss,\n${'\n'.repeat(200)}${' '.repeat(200)}w0rd123"\nnext: ordinary`,
+    'session: |\n  "p4ss,\n\u00a0\n  w0rd123"\nnext: ordinary',
     'auth: CORP\\svc:FixtureSecret99',
     "auth: 'CORP\\svc:FixtureSecret99'",
     "run --auth 'CORP\\svc:FixtureSecret99'",
