@@ -106,6 +106,22 @@ describe('room-text redaction', () => {
     expect(safe).not.toMatch(/prefix|suffix/);
     expect(JSON.parse(safe).next).toBe('ordinary');
   });
+  it.each(['https', 'postgres'])('checks the complete %s URL when the password begins with a quote', (scheme) => {
+    const safe = room()(`${scheme}://app:"fixtureword@example.com/db`);
+    expect(safe).not.toContain('fixtureword');
+    expect(safe).toContain('[REDACTED:');
+  });
+  it.each(['array', 'nested-array', 'spaced-key'])('bounds every JSON string in %s values', (shape) => {
+    const uri = 'https://app:fixtureword@example.com/';
+    const other = 'https://example.com/?email=alice@example.com';
+    const input = shape === 'array' ? [uri, other]
+      : shape === 'nested-array' ? { values: [uri, other] } : { 'connection URL': uri, other };
+    const safe = JSON.parse(room()(JSON.stringify(input)));
+    const values = shape === 'array' ? safe : shape === 'nested-array' ? safe.values : Object.values(safe);
+    expect(values).toHaveLength(2);
+    expect(values[0]).not.toContain('fixtureword');
+    expect(values[1]).toBe(other);
+  });
   it.each(['"password"', "'password'"])('masks entire unquoted values after quoted keys: %s', (key) => {
     expect(room()(`${key}: made,up;pass}word`)).toMatch(/: \[REDACTED:[^\]]+\]$/);
   });
