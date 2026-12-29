@@ -569,11 +569,11 @@ describe('room-text redaction', () => {
       expect(room()(encoded)).toBe(encoded);
     }
   });
-  it.each(['fixtureword', 'fixtureword.txt'])('recognizes the domain-login shape with an otherwise ordinary password: %s', (password) => {
+  it.each(['fixtureword', 'fixtureword.txt'])('recognizes the domain-login shape with an otherwise ordinary password: %s', (fixtureValue) => {
     for (const prefix of ['auth: ', "auth: '", "run --auth '"]) {
-      const text = prefix + `CORP\\svc:${password}` + (prefix.endsWith("'") ? "'" : '');
-      expect(createPublishRedactor({ env: {} })(text)).not.toContain(password);
-      expect(room()(text)).not.toContain(password);
+      const text = prefix + `CORP\\svc:${fixtureValue}` + (prefix.endsWith("'") ? "'" : '');
+      expect(createPublishRedactor({ env: {} })(text)).not.toContain(fixtureValue);
+      expect(room()(text)).not.toContain(fixtureValue);
     }
   });
   it.each(['token', 'password', 'session'])('preserves inner JSON fields when masking an unquoted --%s value', (key) => {
