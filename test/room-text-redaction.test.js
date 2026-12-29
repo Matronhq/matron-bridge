@@ -431,6 +431,19 @@ describe('room-text redaction', () => {
       expect(JSON.parse(room()(label)).next).toBe('ordinary');
     }
   });
+  it.each(['session', 'auth', 'cookie'])('interprets control escapes in JSON-contained bare %s values', (key) => {
+    for (const prefix of [`${key}: `, `tool --${key}=`]) {
+      for (const control of ['\n', '\r', '\t']) {
+        const input = { body: `${prefix}FixtureSecret99${control}fixture-tail`, next: 'ordinary' };
+        const safe = JSON.parse(room()(JSON.stringify(input)));
+        expect(safe.body).not.toMatch(/FixtureSecret99|fixture-tail/);
+        expect(safe.next).toBe('ordinary');
+        expect(outboundRedaction(room()).value(input).body).not.toMatch(/FixtureSecret99|fixture-tail/);
+        const path = JSON.stringify({ body: `${prefix}C:\\temp99`, next: 'ordinary' });
+        expect(room()(path)).toBe(path);
+      }
+    }
+  });
   it.each(['session', 'auth', 'cookie'])('checks encoded quoted --%s values within their JSON field', (key) => {
     for (const quote of ['"', "'"]) {
       for (const separator of ['=', ' ']) {
