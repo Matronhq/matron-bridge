@@ -400,7 +400,7 @@ describe('room-text redaction', () => {
       }
     }
   });
-  it.each(['C:\\FixtureFolder99\\fixture-tail', './FixtureFolder99/fixture-tail', 'C:\\temp99', 'folder\\temp99', 'C:\\u0061'])('preserves genuine quoted paths: %s', (value) => {
+  it.each(['C:\\FixtureFolder99\\fixture-tail', './FixtureFolder99/fixture-tail', 'C:\\temp99', 'folder\\nested\\temp99', 'C:\\u0061'])('preserves genuine quoted paths: %s', (value) => {
     const guard = outboundRedaction(createOutboundRedactor({ env: {} }));
     expect(guard.value({ session: value })).toEqual({ session: value });
     for (const prefix of ['session: ', '"session:" ', '--session=']) {
@@ -533,12 +533,47 @@ describe('room-text redaction', () => {
     }
   });
   it.each(['session', 'auth', 'cookie'])('preserves quoted --%s paths and prose through nested JSON layers', (key) => {
-    for (const value of ['C:\\temp99', 'folder\\temp99', 'ordinary prose']) {
+    for (const value of ['C:\\temp99', 'folder\\nested\\temp99', 'ordinary prose']) {
       let text = `tool --${key}='${value}'`;
       for (let depth = 0; depth < 4; depth++) {
         text = JSON.stringify({ body: text, next: 'ordinary' });
         expect(room()(text)).toBe(text);
       }
+    }
+  });
+  it.each(['auth', 'session', 'cookie'])('checks single-backslash domain logins after %s labels and flags', (key) => {
+    const value = 'CORP\\svc:FixtureSecret99';
+    for (const prefix of [`${key}: `, `${key}: '`, `run --${key} `, `run --${key} '`]) {
+      let text = prefix + value + (prefix.endsWith("'") ? "'" : '');
+      for (let depth = 0; depth < 5; depth++) {
+        if (depth === 0 || prefix.startsWith('run ')) {
+          expect(createPublishRedactor({ env: {} })(text)).not.toContain('FixtureSecret99');
+        }
+        const safe = room()(text);
+        expect(safe).not.toContain('FixtureSecret99');
+        let inner = safe;
+        for (let layer = 0; layer < depth; layer++) {
+          const parsed = JSON.parse(inner);
+          expect(parsed.next).toBe('ordinary');
+          inner = parsed.body;
+        }
+        text = JSON.stringify({ body: text, next: 'ordinary' });
+      }
+    }
+  });
+  it.each(['C:\\Users\\fixture\\x.txt', '\\\\example.com\\share\\x.txt', '.\\FixtureFolder99', '..\\FixtureFolder99', 'src\\lib\\x.js'])('preserves recognizable Windows paths: %s', (value) => {
+    for (const prefix of ['auth: ', "auth: '", 'run --auth ', "run --auth '"]) {
+      const text = prefix + value + (prefix.endsWith("'") ? "'" : '');
+      expect(room()(text)).toBe(text);
+      const encoded = JSON.stringify({ body: text, next: 'ordinary' });
+      expect(room()(encoded)).toBe(encoded);
+    }
+  });
+  it.each(['fixtureword', 'fixtureword.txt'])('recognizes the domain-login shape with an otherwise ordinary password: %s', (password) => {
+    for (const prefix of ['auth: ', "auth: '", "run --auth '"]) {
+      const text = prefix + `CORP\\svc:${password}` + (prefix.endsWith("'") ? "'" : '');
+      expect(createPublishRedactor({ env: {} })(text)).not.toContain(password);
+      expect(room()(text)).not.toContain(password);
     }
   });
   it.each(['token', 'password', 'session'])('preserves inner JSON fields when masking an unquoted --%s value', (key) => {
@@ -752,6 +787,37 @@ describe('room-text redaction', () => {
   });
   it('bounds scans of repeated padded quoted YAML blocks', () => {
     const unit = `session: |\n  "p4ss,\n${' '.repeat(200)}w0rd123"\nnext: ordinary\n`;
+    const text = unit.repeat(Math.ceil(64 * 1024 / unit.length));
+    const exec = RegExp.prototype.exec;
+    let scanned = 0;
+    const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (input) {
+      const result = exec.call(this, input);
+      scanned += result?.[0].length ?? 0;
+      return result;
+    });
+    let safe;
+    try { safe = room()(text); } finally { spy.mockRestore(); }
+    expect(safe).not.toMatch(/p4ss|w0rd123/);
+    expect(scanned).toBeLessThan(text.length * 30);
+  });
+  it.each(['session', 'auth', 'cookie'])('checks deeply indented and blank-padded quoted %s YAML blocks', (key) => {
+    for (const style of ['|', '>']) {
+      for (const quote of ['"', "'"]) {
+        for (const gap of ['', '\n'.repeat(130), '  \n'.repeat(512)]) {
+          const indent = ' '.repeat(200);
+          const text = `${key}: ${style}\n${indent}${quote}p4ss,\n${gap}${indent}w0rd123${quote}\nnext: ordinary`;
+          expect(createPublishRedactor({ env: {} })(text)).not.toContain('w0rd123');
+          const safe = room()(text);
+          expect(safe).not.toMatch(/p4ss|w0rd123/);
+          expect(safe).toContain('next: ordinary');
+          const prose = text.replace('p4ss,', 'ordinary').replace('w0rd123', 'prose');
+          expect(room()(prose)).toBe(prose);
+        }
+      }
+    }
+  });
+  it('bounds scans through repeated blank-padded YAML credentials', () => {
+    const unit = `session: |\n  "p4ss,\n${'\n'.repeat(200)}  w0rd123"\nnext: ordinary\n`;
     const text = unit.repeat(Math.ceil(64 * 1024 / unit.length));
     const exec = RegExp.prototype.exec;
     let scanned = 0;
