@@ -92,4 +92,12 @@ describe('wiring', () => {
     expect(guard).toBeLessThan(login.indexOf('session.iv.sendText(`/${cmdWord}`)'));
     expect(guard).toBeLessThan(login.indexOf('session._postReadySlashCommand = `/${cmdWord}`'));
   });
+
+  it('no account command is typed into a prompt the bridge could not read', () => {
+    const login = source.slice(source.indexOf("case '!login':"), source.indexOf("case '!effort':"));
+    const guard = login.indexOf('if (session.iv.alive && session.pendingUnclassifiedPrompt) {');
+    expect(guard).toBeGreaterThan(0);
+    expect(guard).toBeLessThan(login.indexOf('session.iv.sendText(`/${cmdWord}`)'));
+    expect(guard).toBeLessThan(login.indexOf('session._postReadySlashCommand = `/${cmdWord}`'));
+  });
 });

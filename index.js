@@ -10116,6 +10116,13 @@ async function handleCommand(roomId, text, sendReply) {
           await sendReply('Claude is already asking how to sign in. Answer that question to log in.');
           break;
         }
+        // A prompt the bridge could not read may be that picker too, and
+        // whatever it is, the command would be typed into it. An Esc that
+        // Claude has not confirmed yet counts the same.
+        if (session.iv.alive && session.pendingUnclassifiedPrompt) {
+          await sendReply(`Claude is showing a prompt, so /${cmdWord} was not typed. Send !screen to see it, or !esc to cancel it, then send /${cmdWord} again.`);
+          break;
+        }
         // Mid-resume hold: the TUI is still loading, so typing now would be
         // dropped (the same window planModeSwitch refuses /mode in). Park
         // the command instead — startResumeReadyWatcher types it the moment
