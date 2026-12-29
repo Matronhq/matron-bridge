@@ -71,4 +71,12 @@ export const labelContinuationCases = [
   { label: 'emphasized auth in chat', text: `__auth:__ ${STRUCTURED_SECRET}` },
 ];
 
-export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases];
+export const quotedClassificationCases = [
+  ['escaped domain', 'CORP\\\\alice:fixtureletters', 'fixtureletters'],
+  ['escaped opaque value', 'AbCdEf\\\\GhIjKlMn', 'GhIjKlMn'],
+  ['mixed-case list', 'note, MixedCaseValue', 'MixedCaseValue'],
+  ['long list', 'note, '.repeat(25) + STRUCTURED_SECRET, STRUCTURED_SECRET],
+].map(([label, value, protectedPart]) => ({ label: `quoted ${label}`, text: `"auth:" '${value}'`, secrets: [protectedPart] }))
+  .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
+
+export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases, ...quotedClassificationCases];

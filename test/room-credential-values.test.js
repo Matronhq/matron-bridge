@@ -22,4 +22,18 @@ describe('credential values and ordinary filenames', () => {
       }
     }
   });
+  it.each([
+    ['escaped domain login', 'CORP\\\\alice:fixtureletters', 'fixtureletters'],
+    ['escaped opaque value', 'AbCdEf\\\\GhIjKlMn', 'GhIjKlMn'],
+    ['mixed-case comma component', 'note, MixedCaseValue', 'MixedCaseValue'],
+    ['later comma component', 'note, '.repeat(25) + 'FixtureSecret99', 'FixtureSecret99'],
+  ])('checks complete quoted %s', (_label, value, protectedPart) => {
+    for (const key of ['session', 'auth', 'cookie']) {
+      for (const text of [`${key}: '${value}'`, `"${key}:" '${value}'`, `tool --${key} '${value}'`]) {
+        for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+          expect(redact(input)).not.toContain(protectedPart);
+        }
+      }
+    }
+  });
 });
