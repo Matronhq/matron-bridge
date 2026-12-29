@@ -68,6 +68,26 @@ it.each(['token', 'password', 'secret'])('keeps chat strict for a quoted %s pass
   }
 });
 
+it.each(["'", '"'])('bounds a quoted-label chat tail at its own line %s', quote => {
+  const redact = createPublishRedactor({ env: {} });
+  const text = `${quote}Authorization:${quote} ${quote}Bearer${quote} ${STRUCTURED_SECRET}\nordinary next line`;
+  const safe = redact(text);
+  expect(safe).not.toContain(STRUCTURED_SECRET);
+  expect(safe).toContain('\nordinary next line');
+});
+
+it('keeps a complete quoted chat value separate from the next line', () => {
+  const text = `"password:" "${STRUCTURED_SECRET}" \t\nordinary next line`;
+  const safe = createPublishRedactor({ env: {} })(text);
+  expect(safe).not.toContain(STRUCTURED_SECRET);
+  expect(safe).toContain('\nordinary next line');
+});
+
+it('keeps room prose after an ordinary quoted session label value', () => {
+  const text = '"session:" "planning" notes follow';
+  expect(createPublishRedactor({ env: {}, roomText: true })(text)).toBe(text);
+});
+
 it.each(['session', 'auth', 'cookie'])('preserves an ordinary attached path after quoted %s prose', key => {
   const redact = createPublishRedactor({ env: {}, roomText: true });
   const text = `"${key}:" "prefix"src${'\\'.repeat(4)}lib${'\\'.repeat(4)}file.js`;

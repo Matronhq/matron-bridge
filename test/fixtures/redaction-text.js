@@ -118,9 +118,15 @@ export const boundaryRegressionCases = [
   })),
 ].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
-export const chatStrictLabelCases = ['token', 'password', 'secret'].flatMap(key => ['', '"'].map(quote => ({
-  label: `chat quoted ${key} label and ${quote ? 'quoted' : 'bare'} passphrase`, text: `"${key}:" ${quote}ordinary fixture phrase${quote}`, secrets: ['ordinary fixture phrase'],
-}))).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
+export const chatStrictLabelCases = [
+  ...['token', 'password', 'secret'].flatMap(key => ['', '"'].map(quote => ({
+    label: `chat quoted ${key} label and ${quote ? 'quoted' : 'bare'} passphrase`, text: `"${key}:" ${quote}ordinary fixture phrase${quote}`, secrets: ['ordinary fixture phrase'],
+  }))),
+  ...['Authorization', 'password', 'token', 'secret', 'session', 'auth', 'cookie'].flatMap(key => ["'", '"'].flatMap(labelQuote => ['', ' '].flatMap(gap => ["'", '"'].flatMap(valueQuote => ['', 'Bearer'].map(prefix => ({
+    label: `chat quoted label before a same-line tail ${JSON.stringify([key, labelQuote, gap, valueQuote, prefix])}`,
+    text: `${labelQuote}${key}:${labelQuote}${gap}${valueQuote}${prefix}${valueQuote} ${STRUCTURED_SECRET}`,
+  })))))),
+].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const publicationRedactionCases = [...boundaryRegressionCases, ...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases, ...quotedClassificationCases];
 
