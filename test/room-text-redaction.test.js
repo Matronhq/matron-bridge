@@ -53,6 +53,17 @@ describe('room-text redaction', () => {
   it.each(['https://example.com/path/user@example.com', 'https://example.com/?user=alice@example.com'])('keeps URLs without userinfo unchanged: %s', (url) => {
     expect(room()(url)).toBe(url);
   });
+  it.each(['https://example.com:8443/path/alice@example.com', 'https://example.com:443/?email=alice@example.com', 'https://example.com:443/#alice@example.com'])('keeps ported URLs without userinfo unchanged: %s', (url) => {
+    expect(room()(url)).toBe(url);
+  });
+  it('preserves an email after actual URI userinfo', () => {
+    expect(room()('https://user:fixtureword@example.com:443/path/alice@example.com')).toMatch(/^https:\/\/\[REDACTED:[^\]]+\]@example\.com:443\/path\/alice@example\.com$/);
+  });
+  it.each(['https://example.com:443/?next=', 'https://user:firstword@example.com:443/?next='])('checks nested credentialed URLs after %s', (prefix) => {
+    const safe = room()(`${prefix}postgres://user:secondword@example.com/db`);
+    expect(safe).not.toMatch(/firstword|secondword/);
+    expect(safe).toContain('postgres://[REDACTED:');
+  });
   it.each(['"password"', "'password'"])('masks entire unquoted values after quoted keys: %s', (key) => {
     expect(room()(`${key}: made,up;pass}word`)).toMatch(/: \[REDACTED:[^\]]+\]$/);
   });
