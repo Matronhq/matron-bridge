@@ -10711,8 +10711,8 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       seen: session._screenSeen ||= { value: null },
     });
     await journalSessionCommandCtx(session).sendReply(reply);
-    // Handled here, never delivered to the agent as a message.
-    return false;
+    // Handled here like a bridge command: never sent on to the agent.
+    return;
   }
 
   if (session.codex?.transport === 'app-server' && await runCodexControl(session, trimmed)) return;
