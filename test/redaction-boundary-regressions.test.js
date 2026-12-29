@@ -23,7 +23,8 @@ describe.each([false, true])('credential boundaries (room %s)', roomText => {
     });
   it.each(["Here's a command: ", "A stray ' before\n", 'A stray " before\n'])(
     'checks adjacent header values after %s', prefix => {
-      for (const option of ['-H ', '-H', '--header=', '--header   ']) {
+      for (const option of ['-H ', '-H', '--header=', '--header   ', "'-H' ", '"--header" ',
+        "'-''H' ", '-sSH', '-H\n', '--header\r\n', '-H \\\n  ', "'--header='"]) {
         const text = `${prefix}curl ${option}'Authorization:'fixtureletters https://example.com/`;
         const safe = redact(text);
         expect(safe).not.toContain('fixtureletters');

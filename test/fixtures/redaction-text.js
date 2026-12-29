@@ -85,6 +85,11 @@ export const boundaryRegressionCases = [
   { label: 'adjacent shell header segments', text: "curl -H 'Authorization: Bearer 'FixtureSecret99 https://example.com/" },
   { label: 'encoded key inside a quoted assignment fragment', text: 'password: "prefix {"note":{},"to\\u006ben":"FixtureSecret99"}' },
   { label: 'header after a prose apostrophe', text: "Here's the command:\ncurl -H 'Authorization: Bearer 'FixtureSecret99 https://example.com/" },
+  ...["'-H' ", '"--header" ', '-H\n', "'--header='"].map(option => ({
+    label: `adjacent credential after header option ${JSON.stringify(option)}`,
+    text: `curl ${option}'Authorization:'fixtureletters https://example.com/`,
+    secrets: ['fixtureletters'],
+  })),
 ].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const chatStrictLabelCases = ['token', 'password', 'secret'].flatMap(key => ['', '"'].map(quote => ({
