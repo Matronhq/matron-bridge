@@ -704,6 +704,36 @@ describe('room-text redaction', () => {
       }
     }
   });
+  it.each(['session', 'auth', 'cookie'])('checks padded continuation lines in quoted %s YAML credentials', (key) => {
+    for (const style of ['|', '>']) {
+      for (const quote of ['"', "'"]) {
+        for (const padding of [' '.repeat(200), ' '.repeat(4096), '\t'.repeat(200)]) {
+          const text = `${key}: ${style}\n  ${quote}p4ss,\n${padding}w0rd123${quote}\nnext: ordinary`;
+          expect(createPublishRedactor({ env: {} })(text)).not.toContain('w0rd123');
+          const safe = room()(text);
+          expect(safe).not.toMatch(/p4ss|w0rd123/);
+          expect(safe).toContain('next: ordinary');
+          const prose = text.replace('p4ss,', 'ordinary').replace('w0rd123', 'prose');
+          expect(room()(prose)).toBe(prose);
+        }
+      }
+    }
+  });
+  it('bounds scans of repeated padded quoted YAML blocks', () => {
+    const unit = `session: |\n  "p4ss,\n${' '.repeat(200)}w0rd123"\nnext: ordinary\n`;
+    const text = unit.repeat(Math.ceil(64 * 1024 / unit.length));
+    const exec = RegExp.prototype.exec;
+    let scanned = 0;
+    const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (input) {
+      const result = exec.call(this, input);
+      scanned += result?.[0].length ?? 0;
+      return result;
+    });
+    let safe;
+    try { safe = room()(text); } finally { spy.mockRestore(); }
+    expect(safe).not.toMatch(/p4ss|w0rd123/);
+    expect(scanned).toBeLessThan(text.length * 30);
+  });
   it('scans nested prose blocks without repeatedly visiting their contents', () => {
     const text = Array.from({ length: 256 }, (_, depth) => `${' '.repeat(depth)}session: |`).join('\n')
       + `\n${' '.repeat(256)}password: |\n${' '.repeat(257)}FixtureSecret99\nordinary`;

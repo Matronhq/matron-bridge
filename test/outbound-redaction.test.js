@@ -112,6 +112,7 @@ describe('room egress', () => {
     '**Auth:**\\n"p4ss,w0rd;x}y"',
     'auth: |\n  "p4ss,w0rd;x}y"\nnext: ordinary',
     'auth: |\n  "p4ss,\n  w0rd123"\nnext: ordinary',
+    `session: |\n  "p4ss,\n${' '.repeat(200)}w0rd123"\nnext: ordinary`,
     JSON.stringify({ auth: 'FixtureSecret99\nfixture-tail', next: 'ordinary' }),
     JSON.stringify({ body: 'tool --session="FixtureSecret99,fixture-tail"', next: 'ordinary' }),
     JSON.stringify({ body: 'tool --password=FixtureSecret99', next: 'ordinary' }),
