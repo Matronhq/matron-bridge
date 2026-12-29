@@ -190,6 +190,11 @@ describe('room-text redaction', () => {
       expect(room()(input)).not.toContain('fixtureword');
     },
   );
+  it.each([2, 4, 6])('recognizes a closing quote after %s backslashes', (count) => {
+    const slash = '\\'.repeat(count);
+    const input = `"ordinary${slash}"token:${slash}"fixtureword"`;
+    expect(room()(input)).not.toContain('fixtureword');
+  });
   it.each(['"', "'"])('keeps assignments to colon-bearing %s keys strict in prose', (quote) => {
     expect(room()(`${quote}password:${quote} = ${quote}fixture,leftpart${quote}`)).not.toMatch(/fixture|leftpart/);
   });
