@@ -7,6 +7,7 @@ import {
 } from '../lib/turn-cause.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { createAgentChatHandlers } from '../lib/agent-chat.js';
+import { createAgentSpawnHandlers } from '../lib/agent-spawn.js';
 
 // A relayed answer is tagged with the user's request it answers
 // (`payload.relayed_for`) so a client can show it there. The tag is for
@@ -331,6 +332,54 @@ describe('a relayed answer is tagged with the request it answers', () => {
   });
 });
 
+// A session started for the user's message with a room to report in: the
+// room was opened for that message, so what the child reports is relayed
+// for it.
+describe('a linked spawn\'s room is remembered for the request that asked for it', () => {
+  async function spawn(causes) {
+    const sent = [];
+    const rooms = createAgentRooms({ log: { warn: () => {} } });
+    const session = { roomId: KEY };
+    beginTurn(session, causes);
+    const handlers = createAgentSpawnHandlers({
+      sessions: new Map([[KEY, session]]),
+      publisher: { identity: () => ({ device_id: 1 }), sendRoomOp: (frame) => { sent.push(frame); return true; } },
+      rooms,
+      journalConvoIdFor: () => CONVO,
+      notifyParent: () => {},
+      targetsTimeoutMs: 20,
+      pendingTimeoutMs: 20,
+      log: { warn: () => {} },
+    });
+    const p = handlers.sessionStart({ roomId: KEY, device_id: 2, workdir: '/w', task: 'look into it', link: true });
+    handlers.onSpawnFrame({ kind: 'spawn', event: 'pending', request_id: sent[0].request_id, spawn_id: 'row-1' });
+    expect((await p).status).toBe(200);
+    endTurn(session);
+    handlers.onSpawnFrame({ kind: 'spawn', event: 'outcome', request_id: 'row-1', outcome: 'started', room_id: 'room-9', child_convo_id: 'child-1' });
+    return { rooms, session, sent };
+  }
+
+  it('the child\'s report is tagged with the user\'s message', async () => {
+    const f = await spawn([userMessageCause(CONVO, 5)]);
+    expect(f.rooms.requestsFor('room-9', KEY)).toEqual([`${CONVO}:5`]);
+    beginTurn(f.session, [roomMessageCause('room-9', 3)]);
+    expect(replyRelayedFor(f.session, { convoId: CONVO, requestsFor: (id) => f.rooms.requestsFor(id, KEY) })).toEqual([`${CONVO}:5`]);
+    expect(isUsersOwn(causesForAsk(f.session))).toBe(false);
+  });
+
+  it('a spawn nothing of the user\'s asked for is not', async () => {
+    const f = await spawn([plainCause('reminder')]);
+    expect(f.rooms.requestsFor('room-9', KEY)).toEqual([]);
+  });
+
+  it('the spawn request itself carries the turn\'s causes and no refs field', async () => {
+    const f = await spawn([roomMessageCause('room-1', 2)]);
+    expect(f.sent[0].causes.map((c) => c.kind)).toEqual(['room_message']);
+    expect(Object.keys(f.sent[0])).not.toContain('requestRefs');
+    expect(JSON.stringify(f.sent[0])).not.toMatch(/relayed|requestRefs/);
+  });
+});
+
 // The rule this field exists under: it must never be, or count as, a
 // `user_message` cause. The journal lets some actions through only in a turn
 // the user started, so a room's turn that read as the user's own would pass
@@ -418,12 +467,12 @@ describe('the refs are wired to the reply event and nowhere else', () => {
   const root = new URL('../', import.meta.url);
   const read = (rel) => readFileSync(new URL(rel, root), 'utf8');
   const index = read('index.js');
-  const NAMES = /relayed_for|[rR]elayedFor|requestsFor|noteRequest|noteRoomRequest|noteAnswered|turnRequestRefs|askedFor|causeRoomIds?\b/;
+  const NAMES = /relayed_for|[rR]elayedFor|requestsFor|requestRefs|noteRequest|noteRoomRequest|noteAnswered|turnRequestRefs|askedFor|causeRoomIds?\b/;
 
   it('only the reply flush, the room tools, the registry and the helpers mention them', () => {
     const files = ['index.js', ...readdirSync(new URL('lib/', root)).filter((f) => f.endsWith('.js')).map((f) => `lib/${f}`)];
     const users = files.filter((f) => NAMES.test(read(f))).sort();
-    expect(users).toEqual(['index.js', 'lib/agent-chat.js', 'lib/agent-rooms.js', 'lib/turn-cause.js']);
+    expect(users).toEqual(['index.js', 'lib/agent-chat.js', 'lib/agent-rooms.js', 'lib/agent-spawn.js', 'lib/turn-cause.js']);
   });
 
   it('index.js puts them on the reply\'s payload and passes them nowhere else', () => {
@@ -450,6 +499,15 @@ describe('the refs are wired to the reply event and nowhere else', () => {
     // Never assigned to a session, a turn, a provenance or an invite.
     for (const l of lines) expect(l).not.toMatch(/provenance|currentTurn|causes\s*[:=]|invite\(/);
     expect(lines.filter((l) => l.startsWith('noteRoomRequest(')).length).toBe(4);
+  });
+
+  it('the spawn tool keeps the refs to itself: its request frame is built without them', () => {
+    const spawn = read('lib/agent-spawn.js');
+    const frame = spawn.slice(spawn.indexOf("op: 'spawn_request',"), spawn.indexOf('if (!publisher.sendRoomOp(frame))'));
+    expect(frame.length).toBeGreaterThan(50);
+    expect(frame).not.toMatch(NAMES);
+    const lines = spawn.split('\n').filter((l) => NAMES.test(l) && !/^\s*\/\//.test(l));
+    expect(lines).toHaveLength(3);
   });
 
   it('the helpers build no cause and write to no turn', () => {
