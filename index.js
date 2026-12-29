@@ -7978,8 +7978,9 @@ function startResumeReadyWatcher(session) {
   const onHardCap = () => {
     if (settled) return;
     // If the user still hasn't answered a surfaced prompt, don't dump the
-    // held message into it — give them another window.
-    if (session.pendingInteractivePrompt) {
+    // held message into it — give them another window. The same for a prompt
+    // the bridge could not read: a parked command's Enter would answer it.
+    if (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt) {
       hardCap = setTimeout(onHardCap, RESUME_READY_HARDCAP_MS);
       if (typeof hardCap.unref === 'function') hardCap.unref();
       return;

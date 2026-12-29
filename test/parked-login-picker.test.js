@@ -101,6 +101,11 @@ describe('wiring', () => {
     expect(guard).toBeLessThan(login.indexOf('session._postReadySlashCommand = `/${cmdWord}`'));
   });
 
+  it('the resume hold does not time out into a prompt, read or not', () => {
+    const watcher = sourceOf('startResumeReadyWatcher');
+    expect(watcher).toContain('if (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt) {\n      hardCap = setTimeout(onHardCap, RESUME_READY_HARDCAP_MS);');
+  });
+
   it('a /login already parked behind a prompt says it is queued, not to send it again', () => {
     const login = source.slice(source.indexOf("case '!login':"), source.indexOf("case '!effort':"));
     expect(login).toContain('is queued, but Claude is showing a prompt first. Send !screen to see it, or !esc to cancel it.');
