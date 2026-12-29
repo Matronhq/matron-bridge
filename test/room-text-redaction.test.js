@@ -71,6 +71,18 @@ describe('room-text redaction', () => {
       expect(safe).toContain('postgres://[REDACTED:');
     }
   });
+  it.each(['password', 'token', 'service_key'])('masks an entire later %s value before rewriting URI userinfo', (key) => {
+    for (const value of ['left@right', '"left@right"']) {
+      const text = `https://user:firstword@example.com/?${key}=${value}`;
+      expect(room()(text)).not.toMatch(/firstword|left|right/);
+    }
+  });
+  it('preserves JSON while masking userinfo and a later credential containing @', () => {
+    const text = JSON.stringify({ url: 'https://user:firstword@example.com/', token: 'left@right' });
+    const safe = room()(text);
+    expect(safe).not.toMatch(/firstword|left|right/);
+    expect(JSON.parse(safe)).toMatchObject({ token: expect.stringMatching(/^\[REDACTED:/) });
+  });
   it.each(['"password"', "'password'"])('masks entire unquoted values after quoted keys: %s', (key) => {
     expect(room()(`${key}: made,up;pass}word`)).toMatch(/: \[REDACTED:[^\]]+\]$/);
   });
