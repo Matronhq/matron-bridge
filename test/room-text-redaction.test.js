@@ -514,6 +514,21 @@ describe('room-text redaction', () => {
       expect(room()(outside)).toBe(outside);
     }
   });
+  it.each(['session', 'auth', 'cookie'])('classifies complete quoted %s YAML credentials', (key) => {
+    for (const style of ['|', '>']) {
+      for (const quote of ['"', "'"]) {
+        for (const prefix of ['', `${quote}\n  `]) {
+          const text = `${key}: ${style}\n  ${prefix}${quote}p4ss,w0rd;x}y${quote}\nnext: ordinary`;
+          expect(createPublishRedactor({ env: {} })(text)).not.toContain('p4ss');
+          const safe = room()(text);
+          expect(safe).not.toMatch(/p4ss|w0rd|x\}y/);
+          expect(safe).toContain('next: ordinary');
+          const prose = text.replace('p4ss,w0rd;x}y', 'ordinary prose');
+          expect(room()(prose)).toBe(prose);
+        }
+      }
+    }
+  });
   it('scans nested prose blocks without repeatedly visiting their contents', () => {
     const text = Array.from({ length: 256 }, (_, depth) => `${' '.repeat(depth)}session: |`).join('\n')
       + `\n${' '.repeat(256)}password: |\n${' '.repeat(257)}FixtureSecret99\nordinary`;
