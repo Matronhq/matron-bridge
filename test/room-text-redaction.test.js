@@ -205,6 +205,16 @@ describe('room-text redaction', () => {
     for (let level = 0; level < depth; level++) input = JSON.stringify(input);
     expect(room()(input)).toBe(input);
   });
+  it.each([0, 1, 2, 3])('keeps assignments strict after an unmatched quote through %s JSON encodings', (depth) => {
+    for (const quote of ['"', "'"]) {
+      for (const count of [0, 2, 4]) {
+        const slash = '\\'.repeat(count);
+        let input = `${quote}unmatched ${quote}ordinary ${slash}${quote}token:${slash}${quote}fixtureword${quote}`;
+        for (let level = 0; level < depth; level++) input = JSON.stringify(input);
+        expect(room()(input)).not.toContain('fixtureword');
+      }
+    }
+  });
   it.each(['"', "'"])('keeps assignments to colon-bearing %s keys strict in prose', (quote) => {
     expect(room()(`${quote}password:${quote} = ${quote}fixture,leftpart${quote}`)).not.toMatch(/fixture|leftpart/);
   });
