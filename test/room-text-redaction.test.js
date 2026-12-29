@@ -49,6 +49,29 @@ describe('room-text redaction', () => {
     const text = '**Session:** the alice one, on bob';
     expect(room()(text)).toBe(text);
   });
+  it.each(['auth', 'session', 'cookie'])('checks complete quoted %s values after Markdown markers', (key) => {
+    for (const marker of ['**', '__', '`']) {
+      for (const quote of ['"', "'"]) {
+        const value = 'p4ss,w0rd;x}y';
+        const text = `${marker}${key}:${marker} ${quote}${value}${quote}`;
+        if (marker !== '__') expect(createPublishRedactor({ env: {} })(text)).not.toContain('p4ss');
+        for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+          const safe = room()(input);
+          expect(safe).not.toMatch(/p4ss|w0rd|x\}y/);
+          if (input !== text) expect(JSON.parse(safe).next).toBe('ordinary');
+        }
+      }
+    }
+  });
+  it.each(['\\n', '\\r\\n', '\\r'])('checks quoted credentials after an encoded %s outside JSON fields', (newline) => {
+    const value = 'FixtureToken12345';
+    const text = `"token:"${newline}"${value}"`;
+    expect(createPublishRedactor({ env: {} })(text)).not.toContain(value);
+    expect(room()(text)).not.toContain(value);
+    expect(room()(`Fragment: ${text}`)).not.toContain(value);
+    const prose = `Fragment: "token:"${newline}"ordinary prose"`;
+    expect(room()(prose)).toBe(prose);
+  });
   it.each(['{ ', '{"a":1, ', '- ', 'The value of ', ''])('checks next-line quoted values after a quoted label with prefix %s', (prefix) => {
     for (const newline of ['\n', '\r\n', '\r']) {
       const text = `${prefix}"token:"${newline}"ghp_${'Ab3'.repeat(12)}"${prefix.startsWith('{') ? ' }' : ''}`;
