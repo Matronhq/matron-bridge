@@ -324,6 +324,17 @@ describe('room-text redaction', () => {
     expect(safe[1]).toBe('ordinary');
     expect(safe).toHaveLength(2);
   });
+  it.each(["token: 'FixtureFirst99", "note: 'token: 'FixtureFirst99"])('keeps quoted matches within their JSON string: %s', (body) => {
+    const safe = JSON.parse(room()(JSON.stringify([body, "ordinary'"])));
+    expect(safe[0]).not.toContain('FixtureFirst99');
+    expect(safe[1]).toBe("ordinary'");
+    expect(safe).toHaveLength(2);
+  });
+  it('checks a later JSON credential after clipping an earlier quoted match', () => {
+    const safe = room()(JSON.stringify(["token: 'FixtureFirst99", "password: 'FixtureSecond99'"]));
+    expect(safe).not.toMatch(/FixtureFirst99|FixtureSecond99/);
+    expect(JSON.parse(safe)).toHaveLength(2);
+  });
   it('leaves non-secret quoted labels and their values unchanged', () => {
     const text = '"count:" 12345678 "items"';
     expect(room()(text)).toBe(text);
