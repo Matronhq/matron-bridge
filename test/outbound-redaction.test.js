@@ -115,6 +115,8 @@ describe('room egress', () => {
     JSON.stringify({ body: 'tool --session="FixtureSecret99,fixture-tail"', next: 'ordinary' }),
     JSON.stringify({ body: 'tool --password=FixtureSecret99', next: 'ordinary' }),
     JSON.stringify({ body: 'tool --session=FixtureSecret99\nfixture-tail', next: 'ordinary' }),
+    JSON.stringify({ body: 'tool --session=note\nFixtureSecret99', next: 'ordinary' }),
+    JSON.stringify({ body: '"token:" note\tFixtureSecret99', next: 'ordinary' }),
   ])('masks complete credentials before both room deliveries: %s', async (message) => {
     const f = roomFixture({ local: true, useDefaultRedactor: true });
     const result = await f.handlers.chatSend({ roomId: 'session-a', room_id: 'room-a', message });

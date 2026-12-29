@@ -454,6 +454,30 @@ describe('room-text redaction', () => {
       }
     }
   });
+  it.each(['session', 'auth', 'cookie'])('checks credential tails after decoded whitespace in bare --%s values', (key) => {
+    for (const control of ['\n', '\r', '\t', '\b', '\f']) {
+      const input = { body: `tool --${key}=note${control}FixtureSecret99`, next: 'ordinary' };
+      const text = JSON.stringify(input);
+      const unicode = text.replace(JSON.stringify(control).slice(1, -1), `\\u${control.charCodeAt(0).toString(16).padStart(4, '0')}`);
+      for (const encoded of [text, unicode]) {
+        expect(createPublishRedactor({ env: {} })(encoded)).not.toContain('FixtureSecret99');
+        const safe = JSON.parse(room()(encoded));
+        expect(safe.body).not.toContain('FixtureSecret99');
+        expect(safe.next).toBe('ordinary');
+      }
+      const guard = outboundRedaction(room());
+      expect(guard.value(input).body).not.toContain('FixtureSecret99');
+      expect(guard.masked).toBe(true);
+    }
+  });
+  it.each(['session', 'auth', 'cookie', 'token'])('checks decoded credential tails after a quoted %s label', (key) => {
+    for (const control of ['\n', '\r', '\t', '\b', '\f']) {
+      const text = JSON.stringify({ body: `"${key}:" note${control}FixtureSecret99`, next: 'ordinary' });
+      const safe = JSON.parse(room()(text));
+      expect(safe.body).not.toContain('FixtureSecret99');
+      expect(safe.next).toBe('ordinary');
+    }
+  });
   it.each(['session', 'auth', 'cookie'])('checks encoded quoted --%s values within their JSON field', (key) => {
     for (const quote of ['"', "'"]) {
       for (const separator of ['=', ' ']) {
