@@ -10689,6 +10689,7 @@ function screenTerminalFor(session) {
   if (!iv || !iv.alive || typeof iv.captureScreen !== 'function') return null;
   return {
     capture: () => iv.captureScreen(),
+    alive: () => iv.alive,
     refusal: (keys) => {
       const why = iv.manualInputRefusal(keys);
       if (why === 'permission') return permissionDialogNotice(session);

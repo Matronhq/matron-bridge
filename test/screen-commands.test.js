@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   classifyScreenCommand, describeKeys, runScreenCommand, typedByOwner,
   KEYS_USAGE, TYPE_USAGE, NOT_OWNER_NOTICE, NO_TERMINAL_NOTICE, SCREEN_CHANGED_NOTICE, SCREEN_UNAVAILABLE_NOTICE,
-  STILL_RUNNING_NOTICE,
+  STILL_RUNNING_NOTICE, SESSION_ENDED_NOTICE,
   MAX_KEYS,
 } from '../lib/screen-commands.js';
 import { keystroke } from '../lib/pty-input.js';
@@ -211,6 +211,18 @@ describe('runScreenCommand', () => {
     terminal.refusal = () => (asked++ ? 'Answer the permission card first.' : '');
     terminal.pressKeys = async () => false;
     expect(await run('!keys enter', { terminal, seen })).toBe('Answer the permission card first.');
+  });
+
+  it('says the session ended when keys ended it, not that the emulator is missing', async () => {
+    const terminal = fakeTerminal();
+    const seen = { value: null };
+    await run('!screen', { terminal, seen });
+    // "No, exit": Claude quits on the Enter.
+    let alive = true;
+    terminal.alive = () => alive;
+    terminal.pressKeys = async () => { alive = false; terminal.capture = async () => null; return true; };
+    expect(await run('!keys enter', { terminal, seen })).toBe(`Pressed Enter. ${SESSION_ENDED_NOTICE}`);
+    expect(await run('!screen', { terminal, seen })).toBe(SESSION_ENDED_NOTICE);
   });
 
   it('answers a malformed command with its usage', async () => {
