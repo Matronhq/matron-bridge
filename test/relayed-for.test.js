@@ -1,9 +1,9 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   beginTurn, endTurn, causesForAsk, replyTurnCauses, isUsersOwn, inTurnNotUsersOwn, mergeCauses, queueCauses, tagCauses,
   userMessageCause, roomMessageCause, roomIdemCause, plainCause, CAUSE_KINDS,
-  causeRoomId, causeRoomIds, turnRequestRefs, replyRelayedFor, RELAYED_FOR_MAX,
+  causeRoomId, causeRoomIds, turnRequestRefs, replyRelayedFor, RELAYED_FOR_MAX, RELAYED_AWAIT_MS, RELAYED_FOLLOW_UP_MS,
 } from '../lib/turn-cause.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { createAgentChatHandlers } from '../lib/agent-chat.js';
@@ -16,6 +16,12 @@ import { createAgentSpawnHandlers } from '../lib/agent-spawn.js';
 
 const CONVO = 'convo-sess';
 const KEY = '!sess';
+const HOUR = 60 * 60 * 1000;
+// One remembered request: the ref and when the user's message came.
+const q = (ref, at = Date.now()) => ({ ref, at });
+const refsOf = (list) => list.map((x) => x.ref);
+
+afterEach(() => { vi.useRealTimers(); });
 
 describe('causeRoomId', () => {
   it('reads the room out of every shape of room cause', () => {
@@ -35,13 +41,15 @@ describe('causeRoomId', () => {
 });
 
 describe('turnRequestRefs', () => {
-  it('is the user messages that started the turn', () => {
-    expect(turnRequestRefs([userMessageCause(CONVO, 5), userMessageCause(CONVO, 6)], { convoId: CONVO })).toEqual([`${CONVO}:5`, `${CONVO}:6`]);
+  it('is the user messages that started the turn, with when they came', () => {
+    const a = userMessageCause(CONVO, 5);
+    const b = userMessageCause(CONVO, 6);
+    expect(turnRequestRefs([a, b], { convoId: CONVO })).toEqual([{ ref: `${CONVO}:5`, at: a.at }, { ref: `${CONVO}:6`, at: b.at }]);
   });
 
-  it('adds what was asked of a room whose message started the turn', () => {
-    const requestsFor = (id) => (id === 'r1' ? [`${CONVO}:5`] : []);
-    expect(turnRequestRefs([roomMessageCause('r1', 7)], { convoId: CONVO, requestsFor })).toEqual([`${CONVO}:5`]);
+  it('adds what was asked of a room whose message started the turn, keeping its time', () => {
+    const requestsFor = (id) => (id === 'r1' ? [q(`${CONVO}:5`, 1000)] : []);
+    expect(turnRequestRefs([roomMessageCause('r1', 7)], { convoId: CONVO, requestsFor })).toEqual([{ ref: `${CONVO}:5`, at: 1000 }]);
     expect(turnRequestRefs([roomMessageCause('r2', 7)], { convoId: CONVO, requestsFor })).toEqual([]);
   });
 
@@ -51,21 +59,21 @@ describe('turnRequestRefs', () => {
     expect(turnRequestRefs([userMessageCause(CONVO, 5)], {})).toEqual([]);
   });
 
-  it('drops refs of another conversation and anything that is not a ref', () => {
-    const requestsFor = () => ['other:9', 'not a ref', 42, `${CONVO}:0`, `${CONVO}:8`];
-    expect(turnRequestRefs([userMessageCause('other', 5), roomMessageCause('r1', 1)], { convoId: CONVO, requestsFor })).toEqual([`${CONVO}:8`]);
+  it('drops refs of another conversation and anything that is not a request', () => {
+    const requestsFor = () => [q('other:9'), q('not a ref'), 42, `${CONVO}:7`, q(`${CONVO}:0`), { ref: `${CONVO}:6` }, q(`${CONVO}:8`)];
+    expect(refsOf(turnRequestRefs([userMessageCause('other', 5), roomMessageCause('r1', 1)], { convoId: CONVO, requestsFor }))).toEqual([`${CONVO}:8`]);
   });
 
-  it('keeps the newest refs when there are too many', () => {
-    const many = Array.from({ length: RELAYED_FOR_MAX + 3 }, (_, i) => `${CONVO}:${i + 1}`);
+  it('keeps the newest when there are too many', () => {
+    const many = Array.from({ length: RELAYED_FOR_MAX + 3 }, (_, i) => q(`${CONVO}:${i + 1}`));
     const got = turnRequestRefs([roomMessageCause('r1', 1)], { convoId: CONVO, requestsFor: () => many });
     expect(got).toHaveLength(RELAYED_FOR_MAX);
-    expect(got.at(-1)).toBe(`${CONVO}:${RELAYED_FOR_MAX + 3}`);
+    expect(got.at(-1).ref).toBe(`${CONVO}:${RELAYED_FOR_MAX + 3}`);
   });
 });
 
 describe('replyRelayedFor', () => {
-  const opts = (map, answered = null) => ({ convoId: CONVO, requestsFor: (id) => map[id] ?? [], answered });
+  const opts = (map, answered = null) => ({ convoId: CONVO, requestsFor: (id) => (map[id] ?? []).map((r) => q(r)), answered });
 
   it('names the request a room was asked about, on a reply to that room\'s message', () => {
     const session = {};
@@ -124,20 +132,22 @@ describe('the rooms registry remembers what a session asked a room about', () =>
     return { rooms, save };
   };
   const joined = (rooms, id = 'r1') => rooms.record(id, { role: 'owner', state: 'joined', sessionRoomId: KEY });
+  const held = (rooms, key = KEY) => refsOf(rooms.requestsFor('r1', key));
 
-  it('remembers the refs and gives them back', () => {
+  it('remembers the requests and gives them back with their times', () => {
     const { rooms } = make();
     joined(rooms);
     expect(rooms.requestsFor('r1', KEY)).toEqual([]);
-    expect(rooms.noteRequest('r1', KEY, ['c:5'])).toBe(true);
-    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5']);
+    expect(rooms.noteRequest('r1', KEY, [q('c:5', Date.now() - 1000)])).toBe(true);
+    expect(rooms.requestsFor('r1', KEY)).toEqual([{ ref: 'c:5', at: expect.any(Number) }]);
   });
 
-  it('ignores a room or session it does not know', () => {
+  it('ignores a room or session it does not know, and a request with no time', () => {
     const { rooms } = make();
     joined(rooms);
-    expect(rooms.noteRequest('nope', KEY, ['c:5'])).toBe(false);
-    expect(rooms.noteRequest('r1', '!other', ['c:5'])).toBe(false);
+    expect(rooms.noteRequest('nope', KEY, [q('c:5')])).toBe(false);
+    expect(rooms.noteRequest('r1', '!other', [q('c:5')])).toBe(false);
+    expect(rooms.noteRequest('r1', KEY, ['c:5', { ref: 'c:6' }])).toBe(false);
     expect(rooms.requestsFor('r1', '!other')).toEqual([]);
     expect(rooms.requestsFor('nope', KEY)).toEqual([]);
     expect(rooms.noteAnswered('nope', KEY)).toBe(false);
@@ -147,40 +157,97 @@ describe('the rooms registry remembers what a session asked a room about', () =>
   it('two requests asked about before the room answers both stay', () => {
     const { rooms } = make();
     joined(rooms);
-    rooms.noteRequest('r1', KEY, ['c:5']);
-    rooms.noteRequest('r1', KEY, ['c:8']);
-    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5', 'c:8']);
+    rooms.noteRequest('r1', KEY, [q('c:5')]);
+    rooms.noteRequest('r1', KEY, [q('c:8')]);
+    expect(held(rooms)).toEqual(['c:5', 'c:8']);
   });
 
-  it('after an answer the next question starts a new list', () => {
+  it('a second request after an answer replaces the first', () => {
     const { rooms } = make();
     joined(rooms);
-    rooms.noteRequest('r1', KEY, ['c:5']);
+    rooms.noteRequest('r1', KEY, [q('c:10')]);
     expect(rooms.noteAnswered('r1', KEY)).toBe(true);
     expect(rooms.noteAnswered('r1', KEY)).toBe(false);
     // Still there: an answer can come in several messages.
-    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5']);
-    rooms.noteRequest('r1', KEY, ['c:8']);
-    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:8']);
+    expect(held(rooms)).toEqual(['c:10']);
+    rooms.noteRequest('r1', KEY, [q('c:20')]);
+    expect(held(rooms)).toEqual(['c:20']);
   });
 
-  it('a message about no request clears an answered list and leaves an awaited one', () => {
+  it('a follow-up about an answered request does not make it wait again', () => {
+    const { rooms, save } = make();
+    joined(rooms);
+    rooms.noteRequest('r1', KEY, [q('c:10')]);
+    rooms.noteAnswered('r1', KEY);
+    const writes = save.mock.calls.length;
+    // The session writes back into the room while relaying: nothing changes,
+    // and nothing is written.
+    for (let i = 0; i < 6; i++) expect(rooms.noteRequest('r1', KEY, rooms.requestsFor('r1', KEY))).toBe(false);
+    expect(save.mock.calls.length).toBe(writes);
+    // So the next request still replaces it instead of joining it.
+    rooms.noteRequest('r1', KEY, [q('c:20')]);
+    expect(held(rooms)).toEqual(['c:20']);
+  });
+
+  it('a message about no request clears answered requests and leaves waiting ones', () => {
     const { rooms } = make();
     joined(rooms);
-    rooms.noteRequest('r1', KEY, ['c:5']);
+    rooms.noteRequest('r1', KEY, [q('c:5')]);
     expect(rooms.noteRequest('r1', KEY, [])).toBe(false);
-    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5']);
+    expect(held(rooms)).toEqual(['c:5']);
     rooms.noteAnswered('r1', KEY);
     expect(rooms.noteRequest('r1', KEY, [])).toBe(true);
-    expect(rooms.requestsFor('r1', KEY)).toEqual([]);
+    expect(held(rooms)).toEqual([]);
     expect(rooms.noteRequest('r1', KEY, [])).toBe(false);
   });
 
-  it('keeps the newest refs when a room is asked about too many', () => {
+  it('an answered request stops counting a few hours after the user\'s message', () => {
+    vi.useFakeTimers();
     const { rooms } = make();
     joined(rooms);
-    for (let i = 1; i <= RELAYED_FOR_MAX + 2; i++) rooms.noteRequest('r1', KEY, [`c:${i}`]);
-    const refs = rooms.requestsFor('r1', KEY);
+    rooms.noteRequest('r1', KEY, [q('c:5')]);
+    rooms.noteAnswered('r1', KEY);
+    vi.advanceTimersByTime(RELAYED_FOLLOW_UP_MS - 1000);
+    expect(held(rooms)).toEqual(['c:5']);
+    vi.advanceTimersByTime(2000);
+    expect(held(rooms)).toEqual([]);
+  });
+
+  it('a request still waiting counts for longer, then stops too', () => {
+    vi.useFakeTimers();
+    const { rooms } = make();
+    joined(rooms);
+    rooms.noteRequest('r1', KEY, [q('c:5')]);
+    vi.advanceTimersByTime(RELAYED_FOLLOW_UP_MS + HOUR);
+    expect(held(rooms)).toEqual(['c:5']);
+    // Its late answer is relayed for it once; after that it is past its time.
+    rooms.noteAnswered('r1', KEY);
+    expect(held(rooms)).toEqual([]);
+    rooms.noteRequest('r1', KEY, [q('c:6')]);
+    vi.advanceTimersByTime(RELAYED_AWAIT_MS + 1000);
+    expect(held(rooms)).toEqual([]);
+  });
+
+  it('the time is the user message\'s, not the last time the session wrote', () => {
+    vi.useFakeTimers();
+    const { rooms } = make();
+    joined(rooms);
+    rooms.noteRequest('r1', KEY, [q('c:5')]);
+    rooms.noteAnswered('r1', KEY);
+    for (let h = 0; h < 5; h++) {
+      vi.advanceTimersByTime(HOUR);
+      rooms.noteRequest('r1', KEY, rooms.requestsFor('r1', KEY));
+    }
+    expect(held(rooms)).toEqual(['c:5']);
+    vi.advanceTimersByTime(HOUR + 1000);
+    expect(held(rooms)).toEqual([]);
+  });
+
+  it('keeps the newest when a room is asked about too many', () => {
+    const { rooms } = make();
+    joined(rooms);
+    for (let i = 1; i <= RELAYED_FOR_MAX + 2; i++) rooms.noteRequest('r1', KEY, [q(`c:${i}`)]);
+    const refs = held(rooms);
     expect(refs).toHaveLength(RELAYED_FOR_MAX);
     expect(refs[0]).toBe('c:3');
   });
@@ -188,24 +255,25 @@ describe('the rooms registry remembers what a session asked a room about', () =>
   it('the two ends of a same-bridge room keep their own lists', () => {
     const { rooms } = make();
     rooms.record('r1', { role: 'owner', state: 'joined', sessionRoomId: KEY, guestSessionRoomId: '!peer', guestState: 'joined' });
-    rooms.noteRequest('r1', KEY, ['c:5']);
-    rooms.noteRequest('r1', '!peer', ['d:2']);
+    rooms.noteRequest('r1', KEY, [q('c:5')]);
+    rooms.noteRequest('r1', '!peer', [q('d:2')]);
     rooms.noteAnswered('r1', KEY);
-    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5']);
-    expect(rooms.requestsFor('r1', '!peer')).toEqual(['d:2']);
-    rooms.noteRequest('r1', '!peer', ['d:3']);
-    expect(rooms.requestsFor('r1', '!peer')).toEqual(['d:2', 'd:3']);
+    expect(held(rooms)).toEqual(['c:5']);
+    rooms.noteRequest('r1', '!peer', [q('d:3')]);
+    expect(held(rooms, '!peer')).toEqual(['d:2', 'd:3']);
+    rooms.noteRequest('r1', KEY, [q('c:6')]);
+    expect(held(rooms)).toEqual(['c:6']);
   });
 
   it('survives a restart and a later re-record of the room', () => {
     const { rooms, save } = make();
     joined(rooms);
-    rooms.noteRequest('r1', KEY, ['c:5']);
+    rooms.noteRequest('r1', KEY, [q('c:5')]);
     const reloaded = make(JSON.parse(JSON.stringify(save.mock.calls.at(-1)[0]))).rooms;
-    expect(reloaded.requestsFor('r1', KEY)).toEqual(['c:5']);
+    expect(held(reloaded)).toEqual(['c:5']);
     reloaded.record('r1', { peerName: 'box-b' });
     reloaded.setState('r1', 'joined');
-    expect(reloaded.requestsFor('r1', KEY)).toEqual(['c:5']);
+    expect(held(reloaded)).toEqual(['c:5']);
   });
 });
 
@@ -307,6 +375,47 @@ describe('a relayed answer is tagged with the request it answers', () => {
     expect(f.relayed()).toEqual([`${CONVO}:5`]);
   });
 
+  it('ordinary back-and-forth after an answer does not keep the request for good', async () => {
+    vi.useFakeTimers();
+    const f = makeChat();
+    beginTurn(f.session, [userMessageCause(CONVO, 10)]);
+    await f.send('what is the status?');
+    endTurn(f.session);
+    // The room answers, and the two carry on: every relayed turn the
+    // session writes back into the room.
+    const tags = [];
+    for (let i = 0; i < 6; i++) {
+      vi.advanceTimersByTime(2 * HOUR);
+      beginTurn(f.session, [roomMessageCause('room-1', 12 + i)]);
+      tags.push(f.relayed());
+      await f.send('thanks, noted');
+      endTurn(f.session);
+    }
+    // Inside the follow-up time the replies belong to the request; past it
+    // they are the room's own traffic.
+    expect(tags.slice(0, 2)).toEqual([[`${CONVO}:10`], [`${CONVO}:10`]]);
+    expect(tags.slice(2)).toEqual([null, null, null, null]);
+    expect(f.rooms.requestsFor('room-1', KEY)).toEqual([]);
+  });
+
+  it('a second request in the same room is tagged with itself alone', async () => {
+    const f = makeChat();
+    beginTurn(f.session, [userMessageCause(CONVO, 10)]);
+    await f.send('what is the status?');
+    endTurn(f.session);
+    for (let i = 0; i < 3; i++) {
+      beginTurn(f.session, [roomMessageCause('room-1', 12 + i)]);
+      expect(f.relayed()).toEqual([`${CONVO}:10`]);
+      await f.send('thanks, noted');
+      endTurn(f.session);
+    }
+    beginTurn(f.session, [userMessageCause(CONVO, 20)]);
+    await f.send('and what about the other thing?');
+    endTurn(f.session);
+    beginTurn(f.session, [roomMessageCause('room-1', 30)]);
+    expect(f.relayed()).toEqual([`${CONVO}:20`]);
+  });
+
   it('a room asked in a turn no request started is not tagged', async () => {
     const f = makeChat();
     beginTurn(f.session, [plainCause('reminder')]);
@@ -361,7 +470,7 @@ describe('a linked spawn\'s room is remembered for the request that asked for it
 
   it('the child\'s report is tagged with the user\'s message', async () => {
     const f = await spawn([userMessageCause(CONVO, 5)]);
-    expect(f.rooms.requestsFor('room-9', KEY)).toEqual([`${CONVO}:5`]);
+    expect(refsOf(f.rooms.requestsFor('room-9', KEY))).toEqual([`${CONVO}:5`]);
     beginTurn(f.session, [roomMessageCause('room-9', 3)]);
     expect(replyRelayedFor(f.session, { convoId: CONVO, requestsFor: (id) => f.rooms.requestsFor(id, KEY) })).toEqual([`${CONVO}:5`]);
     expect(isUsersOwn(causesForAsk(f.session))).toBe(false);
