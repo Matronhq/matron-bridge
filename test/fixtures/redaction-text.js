@@ -14,3 +14,10 @@ export const structuredRedactionCases = [
     text: JSON.stringify({ body: `auth: |\n  ${STRUCTURED_SECRET}\nnext: ordinary`, next: 'outer ordinary' }),
   },
 ];
+
+export const embeddedJsonCases = ['password', 'token', 'auth', 'session', 'api_key'].map(key => ({
+  label: `curl body with nested ${key}`,
+  text: `curl -d '${JSON.stringify({ body: JSON.stringify({ [key]: STRUCTURED_SECRET, next: 'inner ordinary' }), next: 'outer ordinary' })}' https://example.com/`,
+}));
+
+export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases];

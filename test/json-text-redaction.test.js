@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactJsonText } from '../lib/json-text-redaction.js';
+import { embeddedJsonCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('structured redaction (room mode %s)', (roomText) => {
   const redact = createPublishRedactor({ env: {}, roomText });
@@ -32,6 +33,14 @@ describe.each([false, true])('structured redaction (room mode %s)', (roomText) =
   it('keeps ordinary JSON byte for byte', () => {
     const text = '{"text":"ordinary prose\\nnext line", "items":[false, null, 123]}';
     expect(redact(text)).toBe(text);
+  });
+  it.each(embeddedJsonCases)('checks $label', ({ text }) => {
+    const safe = redact(text);
+    expect(safe).not.toContain('FixtureSecret99');
+    expect(safe).toContain('https://example.com/');
+    const outer = JSON.parse(safe.slice(safe.indexOf("'") + 1, safe.lastIndexOf("'")));
+    expect(outer.next).toBe('outer ordinary');
+    expect(JSON.parse(outer.body).next).toBe('inner ordinary');
   });
 });
 

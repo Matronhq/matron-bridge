@@ -10,7 +10,7 @@ import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib
 import { computeEditDiff } from '../lib/edit-diff.js';
 import { openOwnLiveLog } from '../lib/live-log-dir.js';
 import { armReplyRef, settleReplyRef, streamRefFor } from '../lib/journal-stream.js';
-import { structuredRedactionCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
+import { publicationRedactionCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
 
 const fixture = 'SENTINEL_PRIVATE';
 const policy = "patterns:\n  - name: fixture\n    regex: 'SENTINEL_[A-Z]+'";
@@ -63,7 +63,7 @@ it('redacts complete multiline values before an assistant message is split', () 
   expect(received.join('')).not.toMatch(/first-line|fixture-data|last-line/);
 });
 
-it.each(structuredRedactionCases)('redacts structured assistant output before publication: $label', ({ text }) => {
+it.each(publicationRedactionCases)('redacts structured assistant output before publication: $label', ({ text }) => {
   const received = [];
   const session = { responseBuffer: text, sendCallback: body => received.push(body) };
   const context = vm.createContext({ claudePublish: createClaudePublishGuard({ redact: createPublishRedactor({ env: {} }) }),
@@ -75,7 +75,7 @@ it.each(structuredRedactionCases)('redacts structured assistant output before pu
   expect(received).toHaveLength(1);
   expect(received[0]).not.toContain(STRUCTURED_SECRET);
   expect(received[0]).toContain('[REDACTED:');
-  expect(JSON.parse(received[0]).next).toBe('outer ordinary');
+  if (text.startsWith('{')) expect(JSON.parse(received[0]).next).toBe('outer ordinary');
 });
 
 it('never publishes a partial assistant prefix', () => {
