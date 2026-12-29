@@ -154,7 +154,7 @@ import { computeEditDiff } from './lib/edit-diff.js';
 import { resolveShareTarget } from './lib/share-target.js';
 import { createInteractiveSession } from './lib/interactive-session.js';
 import { projectDirFor, transcriptPathFor, findTranscriptBySessionId } from './lib/transcript-dir.js';
-import { isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, screenUrlList, isCutOf } from './lib/prompt-detector.js';
+import { isLoginSelectPrompt, isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, screenUrlList, isCutOf } from './lib/prompt-detector.js';
 import { DESIGN_LOGIN_COMMAND, DESIGN_LOGIN_CODE_REFUSED_MESSAGE, classifyDesignLoginOutput, showsSignInScreen, designLoginCodeRefused, designLoginOutcomeMessage, ownsDesignLoginFinish, signInDialogHoldsInput, designLoginEndsPhantomTurn } from './lib/design-login-flow.js';
 import { formatTuiCueMessage } from './lib/tui-cue-message.js';
 import {
@@ -203,6 +203,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 import { parseTimerCommand, timerListLine, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
+import { classifyScreenCommand, runScreenCommand, typedByOwner } from './lib/screen-commands.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_TEXT_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
@@ -4870,6 +4871,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // A real structured prompt supersedes any best-effort unclassified-prompt
     // notice we may have surfaced for an earlier render of this screen.
     session.pendingUnclassifiedPrompt = false;
+    dropParkedLoginFor(session, prompt);
     // Arm a pending /effort write against its "Change effort level?"
     // confirmation BEFORE the idle activity below: that idle transition would
     // otherwise settle the very write this menu is asking about.
@@ -5160,6 +5162,20 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   postSkippedExtrasNotice(roomId, ivMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
   return session;
+}
+
+// A session whose login has expired opens Claude's sign-in picker by itself
+// as it starts. A /login parked until the session is ready (the '!login' case
+// in handleCommand) is that same picker: typed once the sign-in is done, it
+// would open it a second time. So the parked command is dropped when the
+// picker shows up, or when a sign-in is seen to finish. The switch back to
+// print mode that the flow owes stays armed. `prompt` null: a sign-in finished.
+function dropParkedLoginFor(session, prompt = null) {
+  if (session._postReadySlashCommand !== '/login') return false;
+  if (prompt && !isLoginSelectPrompt(prompt)) return false;
+  session._postReadySlashCommand = null;
+  debug(`dropped the parked /login: ${prompt ? 'Claude opened its sign-in picker itself' : 'a sign-in finished'}`);
+  return true;
 }
 
 // Surface a detected TUI prompt to the user as a multiple-choice question.
@@ -5484,6 +5500,7 @@ function handleInteractiveScreenUpdate(session, update) {
   // small confirmation note.
   if (autoEnter) {
     console.log('[IV-DEBUG] Auto-pressing Enter for "Press Enter to continue" cue');
+    if (loginSuccessNearAutoEnterCue(unwrappedScreen)) dropParkedLoginFor(session);
     // Close the /login-from-print loop: the bridge forced this session into
     // interactive mode only so /login (or /logout → /login) could run.
     // Login success is the natural end of that flow — switch back to print
@@ -7961,8 +7978,9 @@ function startResumeReadyWatcher(session) {
   const onHardCap = () => {
     if (settled) return;
     // If the user still hasn't answered a surfaced prompt, don't dump the
-    // held message into it — give them another window.
-    if (session.pendingInteractivePrompt) {
+    // held message into it — give them another window. The same for a prompt
+    // the bridge could not read: a parked command's Enter would answer it.
+    if (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt) {
       hardCap = setTimeout(onHardCap, RESUME_READY_HARDCAP_MS);
       if (typeof hardCap.unref === 'function') hardCap.unref();
       return;
@@ -9863,6 +9881,10 @@ async function handleCommand(roomId, text, sendReply) {
         `  Messages are queued automatically\n` +
         `  Send "interrupt" to force interrupt\n` +
         `  !esc — cancel the current turn without killing the session\n\n` +
+        `When Claude shows a prompt the bridge cannot show (interactive mode):\n` +
+        `  !screen — show what the terminal shows now\n` +
+        `  !keys <keys> — press keys in it, e.g. !keys down enter\n` +
+        `  !type <text> — type text into it, without Enter\n\n` +
         `Send any other text to chat with the selected coding agent.\n` +
         `You can also send photos and documents (PDFs, images, text files).`;
 
@@ -10088,6 +10110,22 @@ async function handleCommand(roomId, text, sendReply) {
       // nothing. A dead PTY makes sendText return false, which produces the
       // explicit /restart hint instead.
       if (session.iv) {
+        // Claude's own sign-in picker is up already (a session whose login
+        // expired opens it as it starts): typing /login now would go into
+        // that menu.
+        if (cmdWord === 'login' && session.iv.alive && isLoginSelectPrompt(session.pendingInteractivePrompt)) {
+          await sendReply('Claude is already asking how to sign in. Answer that question to log in.');
+          break;
+        }
+        // A prompt the bridge could not read may be that picker too, and
+        // whatever it is, the command would be typed into it. An Esc that
+        // Claude has not confirmed yet counts the same.
+        // (Mid-resume the command is parked below, and typed only once the
+        // screen is idle.)
+        if (session.iv.alive && session.pendingUnclassifiedPrompt && !session._awaitingInputReady) {
+          await sendReply(`Claude is showing a prompt, so /${cmdWord} was not typed. Send !screen to see it, or !esc to cancel it, then send /${cmdWord} again.`);
+          break;
+        }
         // Mid-resume hold: the TUI is still loading, so typing now would be
         // dropped (the same window planModeSwitch refuses /mode in). Park
         // the command instead — startResumeReadyWatcher types it the moment
@@ -10102,7 +10140,10 @@ async function handleCommand(roomId, text, sendReply) {
           // path: _accountFlowReturnToPrint stays whatever the flow that
           // created this iv session set it to.
           session._accountLogoutPending = cmdWord === 'logout';
-          if (previouslyParked === `/${cmdWord}`) {
+          if (previouslyParked === `/${cmdWord}` && (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt)) {
+            // Not "as soon as the session is ready": it waits on a prompt.
+            await sendReply(`/${cmdWord} is queued, but Claude is showing a prompt first. Send !screen to see it, or !esc to cancel it.`);
+          } else if (previouslyParked === `/${cmdWord}`) {
             await sendReply(`/${cmdWord} is already queued — it will run as soon as the session is ready.`);
           } else if (previouslyParked) {
             await sendReply(`Queued /${cmdWord} (replacing the queued ${previouslyParked}) — it will run as soon as the session is ready.`);
@@ -10651,6 +10692,32 @@ function armOperatorCompact(session, text) {
   return true;
 }
 
+// The session's interactive terminal as lib/screen-commands.js drives it, or
+// null when it has none (print mode, Codex, a session that has exited).
+function screenTerminalFor(session) {
+  const iv = session.iv;
+  if (!iv || !iv.alive || typeof iv.captureScreen !== 'function') return null;
+  return {
+    capture: () => iv.captureScreen(),
+    alive: () => iv.alive,
+    refusal: (keys) => {
+      const why = iv.manualInputRefusal(keys);
+      if (why === 'permission') return permissionDialogNotice(session);
+      if (why === 'withheld') return TEXT_AWAITS_ENTER_NOTICE;
+      return why ? ANSWER_GOING_IN_NOTICE : '';
+    },
+    // The prompt the chat held is answered or gone once the keys are in; what
+    // the screen shows after them is read afresh and shown like any other.
+    pressKeys: (keys) => iv.pressKeysManually(keys, {
+      beforeReread: () => {
+        session.pendingInteractivePrompt = null;
+        session.pendingUnclassifiedPrompt = false;
+      },
+    }),
+    typeText: (text) => iv.typeManually(text),
+  };
+}
+
 // Resolves false when the text went to the session directly and the session
 // refused it (for instance, it stopped meanwhile); any other path
 // (a dispatched command, an answered prompt, a busy queue) resolves to a
@@ -10666,6 +10733,23 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
   // self-restart queues flows through there, so a session would refresh its
   // own budget every time and the cap would never bind.
   if (!keepRestartBudget) session._agentRestartCount = 0;
+
+  // !screen, !keys and !type: look at an interactive session's terminal and
+  // act on it by hand (lib/screen-commands.js). Ahead of everything else, as
+  // they are for the times a prompt blocks every other reply.
+  const screenCommand = classifyScreenCommand(trimmed);
+  if (screenCommand) {
+    journalPublisher.flushCursor();
+    await runScreenCommand(screenCommand, {
+      owner: typedByOwner({ bridgeOrigin, causes }),
+      terminal: screenTerminalFor(session),
+      seen: session._screenSeen ||= { value: null, busy: false },
+      send: (reply) => journalSessionCommandCtx(session).sendReply(reply),
+    });
+    // Handled here like a bridge command: never sent on to the agent.
+    return;
+  }
+
   if (session.codex?.transport === 'app-server' && await runCodexControl(session, trimmed)) return;
 
   // Bridge-intercepted !/ commands run FIRST, before any prompt/menu
@@ -14710,6 +14794,7 @@ function accountCommandNotTypedNotice(session, cmdWord) {
   return `Could not reach the session TUI — try /restart, then /${cmdWord} again.`;
 }
 const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
+const TEXT_AWAITS_ENTER_NOTICE = "Nothing was typed: text of yours is in Claude's input box, waiting for its Enter. Send !enter to submit it or !esc to drop it first.";
 const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
 const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
 const SUBMIT_NOT_PRESSED_NOTICE = "Nothing was submitted: the bridge could not see Claude's cursor on Submit with the rest of the question unchanged. If Claude still needs your answer, the question will show up here again.";
