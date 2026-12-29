@@ -120,6 +120,17 @@ describe('pressKeysManually', () => {
     expect(iv.manualInputRefusal(['enter'])).toBe('');
   });
 
+  it('leaves text whose Enter was held back to !enter, which records it; Esc may drop it', async () => {
+    const { iv, writes, draw } = makeTerminal();
+    await draw(IDLE);
+    iv._withheldAnswerEnd = () => {};
+    expect(iv.manualInputRefusal(['enter'])).toBe('withheld');
+    expect(iv.manualInputRefusal(null)).toBe('withheld');
+    expect(iv.manualInputRefusal(['esc'])).toBe('');
+    expect(await iv.pressKeysManually(['enter'])).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
   it('presses nothing in a session that has ended', async () => {
     const { iv, writes } = makeTerminal();
     iv.alive = false;
@@ -213,5 +224,12 @@ describe('wiring', () => {
     expect(terminal).toContain('permissionDialogNotice(session)');
     expect(terminal).toContain('ANSWER_GOING_IN_NOTICE');
     expect(terminal).toContain('session.pendingUnclassifiedPrompt = false');
+    expect(terminal).toContain('TEXT_AWAITS_ENTER_NOTICE');
+  });
+
+  it('a screen counts as seen only after its reply was sent', () => {
+    const sent = route.indexOf('await journalSessionCommandCtx(session).sendReply(reply);');
+    expect(sent).toBeGreaterThan(0);
+    expect(route.indexOf('if (shown) seen.value = shown;')).toBeGreaterThan(sent);
   });
 });

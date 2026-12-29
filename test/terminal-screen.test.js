@@ -43,8 +43,42 @@ describe('screenTextForChat', () => {
   });
 
   it('leaves out a row that looks like it holds a secret', () => {
-    const text = screenTextForChat(['token:', `ghp_${'a'.repeat(36)}`, 'done']);
-    expect(text).toBe('token:\n[row hidden: it looks like it holds a secret]\ndone');
+    const text = screenTextForChat(['Created', `ghp_${'a'.repeat(36)}`, 'done']);
+    expect(text).toBe('Created\n[row hidden: it looks like it holds a secret]\ndone');
+  });
+});
+
+describe('screenTextForChat, harder cases', () => {
+  it('leaves out both halves of a secret the terminal width cut in two, and its rest', () => {
+    const token = `ghp_${'a1B2'.repeat(20)}`;
+    const text = screenTextForChat(['export TOKEN=' + token.slice(0, 20), token.slice(20, 60), token.slice(60), 'next command']);
+    expect(text).not.toContain('a1B2');
+    expect(text.split('\n').at(-1)).toBe('next command');
+  });
+
+  it('keeps ordinary rows that only sit next to each other', () => {
+    const rows = ['  1. Claude account with subscription', '  2. Anthropic Console account', '', '  esc to cancel'];
+    expect(screenTextForChat(rows)).toBe(rows.join('\n'));
+  });
+
+  it('removes marks that change the direction of text', () => {
+    expect(screenTextForChat(['rm \u202Egnp.exe'])).toBe('rm gnp.exe');
+  });
+});
+
+describe('TerminalScreen and a session that ends', () => {
+  it('a capture waiting on the emulator ends with nothing when it is disposed of', async () => {
+    const waiting = [];
+    class Slow {
+      constructor() { this.rows = 2; this.buffer = { active: { baseY: 0, getLine: () => null } }; }
+      write(_data, done) { if (done) waiting.push(done); }
+      dispose() {}
+    }
+    const screen = new TerminalScreen({ TerminalImpl: Slow });
+    const rows = screen.rows();
+    screen.dispose();
+    expect(await rows).toBeNull();
+    expect(waiting).toHaveLength(1);
   });
 });
 

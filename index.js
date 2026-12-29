@@ -10692,6 +10692,7 @@ function screenTerminalFor(session) {
     refusal: (keys) => {
       const why = iv.manualInputRefusal(keys);
       if (why === 'permission') return permissionDialogNotice(session);
+      if (why === 'withheld') return TEXT_AWAITS_ENTER_NOTICE;
       return why ? ANSWER_GOING_IN_NOTICE : '';
     },
     // The prompt the chat held is answered or gone once the keys are in; what
@@ -10728,12 +10729,15 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
   const screenCommand = classifyScreenCommand(trimmed);
   if (screenCommand) {
     journalPublisher.flushCursor();
-    const reply = await runScreenCommand(screenCommand, {
+    const seen = session._screenSeen ||= { value: null, busy: false };
+    const { reply, shown } = await runScreenCommand(screenCommand, {
       owner: typedByOwner({ bridgeOrigin, causes }),
       terminal: screenTerminalFor(session),
-      seen: session._screenSeen ||= { value: null },
+      seen,
     });
     await journalSessionCommandCtx(session).sendReply(reply);
+    // Seen only now that the chat has it: keys are pressed on that screen alone.
+    if (shown) seen.value = shown;
     // Handled here like a bridge command: never sent on to the agent.
     return;
   }
@@ -14782,6 +14786,7 @@ function accountCommandNotTypedNotice(session, cmdWord) {
   return `Could not reach the session TUI — try /restart, then /${cmdWord} again.`;
 }
 const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
+const TEXT_AWAITS_ENTER_NOTICE = "Nothing was typed: text of yours is in Claude's input box, waiting for its Enter. Send !enter to submit it or !esc to drop it first.";
 const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
 const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
 const SUBMIT_NOT_PRESSED_NOTICE = "Nothing was submitted: the bridge could not see Claude's cursor on Submit with the rest of the question unchanged. If Claude still needs your answer, the question will show up here again.";

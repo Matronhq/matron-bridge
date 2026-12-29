@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   classifyScreenCommand, describeKeys, runScreenCommand, typedByOwner,
   KEYS_USAGE, TYPE_USAGE, NOT_OWNER_NOTICE, NO_TERMINAL_NOTICE, SCREEN_CHANGED_NOTICE, SCREEN_UNAVAILABLE_NOTICE,
+  STILL_RUNNING_NOTICE,
   MAX_KEYS,
 } from '../lib/screen-commands.js';
 import { keystroke } from '../lib/pty-input.js';
@@ -70,7 +71,14 @@ function fakeTerminal({ rows = ['Pick:', '❯ 1. Yes', '  2. No'], next = ['done
   return t;
 }
 const acted = (t) => t.log.filter(([what]) => what !== 'refusal?');
-const run = (text, opts) => runScreenCommand(classifyScreenCommand(text), { owner: true, seen: { value: null }, ...opts });
+// As the bridge runs one: the reply is sent, then the screen it showed counts
+// as seen.
+const run = async (text, opts) => {
+  const seen = opts.seen || { value: null };
+  const { reply, shown } = await runScreenCommand(classifyScreenCommand(text), { owner: true, ...opts, seen });
+  if (shown) seen.value = shown;
+  return reply;
+};
 
 describe('runScreenCommand', () => {
   it('shows the screen in a code block', async () => {
@@ -160,6 +168,49 @@ describe('runScreenCommand', () => {
     await run('!screen', { terminal, seen });
     expect(await run('!keys enter', { terminal, seen })).toMatch(/Nothing was pressed/);
     expect(await run('!type hi', { terminal, seen })).toMatch(/Nothing was typed/);
+  });
+
+  it('counts a screen as seen only once its reply has been sent', async () => {
+    const terminal = fakeTerminal();
+    const seen = { value: null };
+    // The reply was never sent: nothing is recorded.
+    const { shown } = await runScreenCommand(classifyScreenCommand('!screen'), { owner: true, terminal, seen });
+    expect(shown).toMatch(/^[0-9a-f]{64}$/);
+    expect(seen.value).toBeNull();
+    expect(await run('!keys enter', { terminal, seen })).toContain(SCREEN_CHANGED_NOTICE);
+    expect(acted(terminal)).toEqual([]);
+  });
+
+  it('runs one at a time: a second command sent before the first reply does nothing', async () => {
+    const terminal = fakeTerminal({ next: ['Allow this?', '❯ 1. Yes'] });
+    const seen = { value: null };
+    await run('!screen', { terminal, seen });
+    let release;
+    const press = terminal.pressKeys;
+    terminal.pressKeys = async (keys) => { await new Promise((r) => { release = r; }); return press(keys); };
+    const first = run('!keys enter', { terminal, seen });
+    await new Promise((r) => setTimeout(r, 0));
+    for (const text of ['!keys enter', '!type y', '!screen']) {
+      expect(await run(text, { terminal, seen })).toBe(STILL_RUNNING_NOTICE);
+    }
+    release();
+    expect(await first).toContain('Allow this?');
+    expect(acted(terminal)).toEqual([['keys', ['enter']]]);
+    // And it is free again afterwards, also after a command that threw.
+    terminal.capture = async () => { throw new Error('boom'); };
+    await expect(run('!screen', { terminal, seen })).rejects.toThrow('boom');
+    expect(seen.busy).toBe(false);
+  });
+
+  it('says what came up when nothing went in, not that the session ended', async () => {
+    const terminal = fakeTerminal();
+    const seen = { value: null };
+    await run('!screen', { terminal, seen });
+    // A permission dialog appears between the look and the keys.
+    let asked = 0;
+    terminal.refusal = () => (asked++ ? 'Answer the permission card first.' : '');
+    terminal.pressKeys = async () => false;
+    expect(await run('!keys enter', { terminal, seen })).toBe('Answer the permission card first.');
   });
 
   it('answers a malformed command with its usage', async () => {
