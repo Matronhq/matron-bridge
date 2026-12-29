@@ -245,6 +245,8 @@ describe('room-text redaction', () => {
     ['"api_key:"', 'sk_live_' + 'Ab3'.repeat(8)],
     ["'token:'", 'ghp_' + 'Ab3'.repeat(12)],
     ['"secret:"', 'ghp_' + 'Ab3'.repeat(12)],
+    ['"token:"', 'ghp_' + 'x'.repeat(36)],
+    ['"api_key:"', 'sk_live_' + 'x'.repeat(24)],
   ])('checks credential-looking values after quoted label %s', (label, value) => {
     const text = `${label} ${value}`;
     expect(room()(text)).not.toContain(value);
