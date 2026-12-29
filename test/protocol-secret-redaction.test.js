@@ -8,6 +8,7 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
   it.each(protocolRedactionCases)('checks $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
     const safe = redact(text);
     for (const value of secrets) expect(safe).not.toContain(value);
+    if (text.startsWith('{')) expect(JSON.parse(safe).next).toBe('outer ordinary');
     const command = text.startsWith('{') ? JSON.parse(text).body : text;
     if (command.startsWith('curl ')) {
       const checkedCommand = text.startsWith('{') ? JSON.parse(safe).body : safe;
@@ -39,6 +40,24 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
   it('preserves unrelated commands', () => {
     const text = 'id -u\nprogram --user alice\ncurl -I https://example.com/';
     expect(redact(text)).toBe(text);
+  });
+  it.each(["'", '"'])('bounds complete quoted header values using %s', quote => {
+    for (const text of [
+      `Authorization: ${quote}${STRUCTURED_SECRET}${quote} \t\nordinary next line`,
+      `curl -H ${quote}Authorization: ${STRUCTURED_SECRET}${quote} https://example.com/`,
+      `curl -H Authorization:${quote}${STRUCTURED_SECRET}${quote} https://example.com/`,
+    ]) {
+      const safe = redact(text);
+      expect(safe).not.toContain(STRUCTURED_SECRET);
+      if (text.startsWith('curl')) expect(safe).toContain(' https://example.com/');
+      else expect(safe).toContain('\nordinary next line');
+    }
+  });
+  it.each(["'", '"'])('checks trailing content after a multiline quoted prefix %s', quote => {
+    const text = `Authorization: ${quote}X\nY${quote} ${STRUCTURED_SECRET}\nordinary next line`;
+    const safe = redact(text);
+    expect(safe).not.toContain(STRUCTURED_SECRET);
+    expect(safe).toContain('\nordinary next line');
   });
   it('does not let a marker from another header exempt a quoted label', () => {
     const header = 'Authorization: FixtureHeader99';

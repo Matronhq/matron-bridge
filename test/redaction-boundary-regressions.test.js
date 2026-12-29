@@ -20,6 +20,12 @@ describe.each([false, true])('credential boundaries (room %s)', roomText => {
     expect(safe).not.toContain(STRUCTURED_SECRET);
     expect(safe).toContain(' ordinary trailing prose');
   });
+  it('preserves prose after a complete attached quoted suffix', () => {
+    const text = `"password:" "prefix"'Fixture Secret99' ordinary trailing prose`;
+    const safe = redact(text);
+    expect(safe).not.toContain('Secret99');
+    expect(safe).toContain(' ordinary trailing prose');
+  });
   it.each(['"prefix ', "'prefix "])(
     'retains nested field checks inside an enclosing quoted assignment %s', prefix => {
       const text = `password: ${prefix}[{"note":{}},{"to\\u006ben":"FixtureSecret99"}]`;

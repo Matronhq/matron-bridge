@@ -29,6 +29,14 @@ export const protocolRedactionCases = [
   { label: 'Set-Cookie', text: `Set-Cookie: sid=${STRUCTURED_SECRET}; Path=/; HttpOnly` },
   { label: 'Digest parameters', text: `Authorization: Digest username="alice", response="${STRUCTURED_SECRET}", nonce="${STRUCTURED_SECRET}"` },
   { label: 'AWS parameters', text: `Authorization: AWS4-HMAC-SHA256 Credential=example, SignedHeaders=host, Signature=${STRUCTURED_SECRET}` },
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ["'", '"'].map(quote => ({
+    label: `${header} quoted prefix ${quote} before a credential`,
+    text: `${header}: ${quote}X${quote} ${STRUCTURED_SECRET}`,
+  }))),
+  ...['Cookie', 'Set-Cookie'].flatMap(header => ["'", '"'].map(quote => ({
+    label: `${header} quoted prefix ${quote} before another pair`,
+    text: `${header}: ${quote}a${quote}; sid=${STRUCTURED_SECRET}`,
+  }))),
   { label: 'Bearer in a curl header', text: `curl -H 'Authorization: Bearer ${STRUCTURED_SECRET}' https://example.com/` },
   { label: 'Digest in a curl header', text: `curl -H 'Authorization: Digest username="alice", response="${STRUCTURED_SECRET}"' https://example.com/` },
   ...['-u', '--user', '-sSu', '--ntlm -u'].map(option => ({
@@ -88,6 +96,11 @@ export const boundaryRegressionCases = [
     label: `attached suffix after a quoted ${key} label value ${quote}`,
     text: `"${key}:" ${quote}prefix${quote}${STRUCTURED_SECRET}`,
   }))),
+  ...['password', 'token', 'secret'].flatMap(key => ['', ' '].flatMap(separator => ["'", '"'].flatMap(prefixQuote => ["'", '"'].map(suffixQuote => ({
+    label: `attached quoted suffix with spaces ${JSON.stringify([key, separator, prefixQuote, suffixQuote])}`,
+    text: `"${key}:"${separator}${prefixQuote}prefix${prefixQuote}${suffixQuote}Fixture Secret99${suffixQuote}`,
+    secrets: ['Secret99'],
+  }))))),
   { label: 'quoted credential before an attached path suffix', text: '"auth:" "FixtureSecret99"\\src\\file.js' },
   ...['session', 'auth', 'cookie'].flatMap(key => ["'", '"'].map(quote => ({
     label: `credential and encoded path attached to quoted ${key} value ${quote}`,
