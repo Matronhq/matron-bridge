@@ -75,6 +75,19 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
       expect(json.body).toContain(`\n${later}`);
       expect(json.next).toBe('outer ordinary');
     });
+  it.each(['Authorization: Bearer ', 'Proxy-Authorization: Bearer ', 'Cookie: sid=']
+    .flatMap(prefix => ["'", '"'].flatMap(quote => [' ', '\t', '  ']
+      .flatMap(gap => ['\n', '\r\n'].flatMap(newline => [
+        'Task1234 completed, ', 'Build1234 finished, ', 'Request99 returned normally, ',
+      ].map(prose => ({ prefix, quote, gap, newline, prose })))))))(
+    'keeps independent ID-like prose after a completed header: %j', ({ prefix, quote, gap, newline, prose }) => {
+      const later = `${prose}${quote}ordinary${quote}${newline}last line`;
+      const text = `${prefix}${quote}X${quote}${gap}${newline}${later}`;
+      expect(redact(text)).toContain(`${newline}${later}`);
+      const json = JSON.parse(redact(JSON.stringify({ body: text, next: 'outer ordinary' })));
+      expect(json.body).toContain(`${newline}${later}`);
+      expect(json.next).toBe('outer ordinary');
+    });
   it.each([
     "The Authorization: header isn't set, so the call fails.",
     "Cookie: sid=abc; it's the session cookie",
