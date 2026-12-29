@@ -56,4 +56,11 @@ export const yamlContinuationCases = ['session', 'auth', 'cookie', '_session', '
   text: `${key}: |\n  ${first}\n  ${STRUCTURED_SECRET}\nnext: ordinary`,
 })));
 
-export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases];
+export const labelContinuationCases = [
+  ...['token', 'password', 'session', 'auth', 'cookie'].map(key => ({ label: `multiline quoted ${key} label`, text: `"${key}:"\n'ab\n${STRUCTURED_SECRET}'` })),
+  ...['session', 'auth'].map(key => ({ label: `bare ${key} comma value`, text: `${key}: svc,${STRUCTURED_SECRET}` })),
+  { label: 'cookie argument after a word', text: `tool --cookie a ${STRUCTURED_SECRET}` },
+  { label: 'emphasized auth in chat', text: `__auth:__ ${STRUCTURED_SECRET}` },
+];
+
+export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases];

@@ -14,6 +14,16 @@ describe.each([false, true])('YAML continuation (room mode %s)', roomText => {
     expect(safe).not.toMatch(/p4ss|w0rd123/);
     expect(safe).toContain('next: ordinary');
   });
+  it.each(["p4''ss,", "p4ss\\''"])('checks doubled single quotes after %s', first => {
+    const safe = redact(`auth: |\n  '${first}\n  w0rd123'\nnext: ordinary`);
+    expect(safe).not.toContain('w0rd123');
+    expect(safe).toContain('next: ordinary');
+  });
+});
+
+it.each(['rollout version 2', 'next week at 14:30', '1 step remains'])('keeps comma-continued prose followed by %s', next => {
+  const text = `session: |\n  ordinary introduction,\n  ${next}\nnext: ordinary`;
+  expect(createPublishRedactor({ env: {}, roomText: true })(text)).toBe(text);
 });
 
 it('does not classify later prose as part of a closed quoted value', () => {
