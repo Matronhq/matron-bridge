@@ -263,6 +263,44 @@ describe('room-text redaction', () => {
     expect(room()(text)).toBe(text);
     expect(room()(JSON.stringify({ body: text }))).toBe(JSON.stringify({ body: text }));
   });
+  it.each(['token', 'password', 'secret'])('masks inline multiline quoted %s assignments', (key) => {
+    for (const quote of ['"', "'"]) {
+      for (const prefix of ['Details: ', '"ordinary"']) {
+        const text = `${prefix}${key}: ${quote}FixtureFirst99\nfixture-tail${quote}`;
+        expect(room()(text)).not.toMatch(/FixtureFirst99|fixture-tail/);
+      }
+    }
+  });
+  it.each([',', ';', '}'])('masks complete quoted values after labels with %s inside', (punctuation) => {
+    for (const quote of ['"', "'"]) {
+      const text = `"token:" ${quote}FixtureSecret99${punctuation}fixture-tail${quote}`;
+      expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
+      for (const input of [text, { body: text, next: 'ordinary' }]) {
+        const safe = room()(JSON.stringify(input));
+        expect(safe).not.toMatch(/FixtureSecret99|fixture-tail/);
+        expect(() => JSON.parse(safe)).not.toThrow();
+      }
+    }
+  });
+  it.each([0, 1, 2, 3])('keeps escaped quotes inside label values covered through %s JSON encodings', (depth) => {
+    let text = '"token:" "FixtureSecret99,first\\"fixture-tail"';
+    for (let level = 0; level < depth; level++) text = JSON.stringify(text);
+    expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
+  });
+  it.each(['"', "'"])('masks multiline %s values following quoted labels', (quote) => {
+    const text = `"token:" ${quote}FixtureSecret99,\nfixture-tail${quote}`;
+    expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
+    for (const input of [text, { body: text, next: 'ordinary' }]) {
+      const safe = room()(JSON.stringify(input));
+      expect(safe).not.toMatch(/FixtureSecret99|fixture-tail/);
+      expect(() => JSON.parse(safe)).not.toThrow();
+    }
+  });
+  it('preserves ordinary quoted words after labels', () => {
+    const text = 'Use "token:" "as a label" and "password:" "as another label".';
+    expect(room()(text)).toBe(text);
+    expect(room()(JSON.stringify({ body: text }))).toBe(JSON.stringify({ body: text }));
+  });
   it('keeps configured patterns active on prose that the room mode allows', () => {
     const redact = createPublishRedactor({ env: {}, roomText: true, configPath: '/fixture-policy',
       readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: fixturephrase\n',
