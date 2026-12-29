@@ -265,13 +265,13 @@ describe('room-text redaction', () => {
   });
   it.each(['token', 'password', 'secret'])('masks inline multiline quoted %s assignments', (key) => {
     for (const quote of ['"', "'"]) {
-      for (const prefix of ['Details: ', '"ordinary"']) {
+      for (const prefix of ['Details: ', '"ordinary"', 'export ']) {
         const text = `${prefix}${key}: ${quote}FixtureFirst99\nfixture-tail${quote}`;
         expect(room()(text)).not.toMatch(/FixtureFirst99|fixture-tail/);
       }
     }
   });
-  it.each([',', ';', '}'])('masks complete quoted values after labels with %s inside', (punctuation) => {
+  it.each(['', ',', ';', '}'])('masks complete quoted values after labels with %s inside', (punctuation) => {
     for (const quote of ['"', "'"]) {
       const text = `"token:" ${quote}FixtureSecret99${punctuation}fixture-tail${quote}`;
       expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
@@ -300,6 +300,31 @@ describe('room-text redaction', () => {
     const text = 'Use "token:" "as a label" and "password:" "as another label".';
     expect(room()(text)).toBe(text);
     expect(room()(JSON.stringify({ body: text }))).toBe(JSON.stringify({ body: text }));
+  });
+  it.each(['Details: token: "FixtureFirst99', '"token:" "FixtureFirst99'])('checks overlapping multiline assignments after %s', (prefix) => {
+    const text = `${prefix}\npassword: "second-part\nfixture-tail"`;
+    expect(room()(text)).not.toMatch(/FixtureFirst99|second-part|fixture-tail/);
+  });
+  it.each(['password: FixtureSecret99', 'note password: FixtureSecret99'])('preserves JSON boundaries around %s', (body) => {
+    const safe = JSON.parse(room()(JSON.stringify([body, 'ordinary'])));
+    expect(safe[0]).not.toContain('FixtureSecret99');
+    expect(safe[1]).toBe('ordinary');
+    expect(safe).toHaveLength(2);
+  });
+  it('leaves non-secret quoted labels and their values unchanged', () => {
+    const text = '"count:" 12345678 "items"';
+    expect(room()(text)).toBe(text);
+    expect(room()(JSON.stringify({ body: text }))).toBe(JSON.stringify({ body: text }));
+  });
+  it.each(['=', ':'])('keeps escaped colon-bearing keys strict with %s assignments', (separator) => {
+    for (const quote of ['"', "'"]) {
+      const text = `${quote}password:${quote} ${separator} short`;
+      for (const input of [text, { body: text, next: 'ordinary' }]) {
+        const safe = room()(JSON.stringify(input));
+        expect(safe).not.toContain('short');
+        expect(() => JSON.parse(safe)).not.toThrow();
+      }
+    }
   });
   it('keeps configured patterns active on prose that the room mode allows', () => {
     const redact = createPublishRedactor({ env: {}, roomText: true, configPath: '/fixture-policy',
