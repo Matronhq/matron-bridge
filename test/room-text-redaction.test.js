@@ -350,6 +350,19 @@ describe('room-text redaction', () => {
       expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
     }
   });
+  it.each(['label', 'assignment', 'flag'])('checks %s credentials inside nested serialized objects and arrays', (form) => {
+    const text = form === 'label' ? "'token:' 'FixtureSecret99,first\\'fixture-tail'"
+      : form === 'assignment' ? "session: 'FixtureSecret99\\'fixture-tail'"
+        : "tool --session='FixtureSecret99\"fixture-tail'";
+    for (const wrap of [(value) => ({ body: value }), (value) => [value]]) {
+      let encoded = text;
+      for (let depth = 0; depth < 3; depth++) {
+        encoded = JSON.stringify(wrap(encoded));
+        expect(room()(encoded)).not.toMatch(/FixtureSecret99|fixture-tail/);
+        expect(() => JSON.parse(room()(encoded))).not.toThrow();
+      }
+    }
+  });
   it.each(['C:\\FixtureFolder99\\fixture-tail', './FixtureFolder99/fixture-tail'])('preserves genuine quoted paths: %s', (value) => {
     const guard = outboundRedaction(createOutboundRedactor({ env: {} }));
     expect(guard.value({ session: value })).toEqual({ session: value });
