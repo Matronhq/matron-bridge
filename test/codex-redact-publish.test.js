@@ -66,7 +66,7 @@ function commandEvent(command, output = 'ok') {
 }
 
 describe('publish-side Codex redaction', () => {
-  it.each(publicationRedactionCases)('redacts structured final answers before publication: $label', ({ text }) => {
+  it.each(publicationRedactionCases)('redacts structured final answers before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
     const publisher = makePublisher();
     const ctx = { publisher, convoId: 'convo-a', runId: RUN_ID, meta: { schemaVersion: SCHEMA_VERSION },
       state: {}, redact: createPublishRedactor({ env: {} }) };
@@ -74,7 +74,7 @@ describe('publish-side Codex redaction', () => {
     redactAndRoute({ type: 'turn.completed' }, ctx);
     const published = publisher.calls.filter(call => call.method === 'publishText');
     expect(published).toHaveLength(1);
-    expect(published[0].payload.body).not.toContain(STRUCTURED_SECRET);
+    for (const value of secrets) expect(published[0].payload.body).not.toContain(value);
     expect(published[0].payload.body).toContain('[REDACTED:');
     if (text.startsWith('{')) expect(JSON.parse(published[0].payload.body).next).toBe('outer ordinary');
   });
@@ -156,17 +156,15 @@ describe('publish-side Codex redaction', () => {
     // key=) on top of the built-in belt, with the hashed replacement format.
     const policy = [
       'patterns:',
-      '  - name: aws-access-key-id',
-      "    regex: 'AKIA[0-9A-Z]{16}'",
-      '  - name: github-token',
-      "    regex: 'ghp_[A-Za-z0-9]{36}'",
+      '  - name: fixture-format',
+      "    regex: 'FIXTURE_[0-9]{12}'",
     ].join('\n');
     const redact = createPublishRedactor({
       configPath: '/test/redactor.yaml',
       readFileSyncFn: () => policy,
     });
-    expect(redact('AKIAIOSFODNN7EXAMPLE')).toMatch(/^\[REDACTED:aws-access-key-id:[0-9a-f]{8}\]$/);
-    expect(redact(`ghp_${'c'.repeat(36)}`)).toMatch(/^\[REDACTED:github-token:[0-9a-f]{8}\]$/);
+    expect(redact('FIXTURE_123456789012')).toMatch(/^\[REDACTED:fixture-format:[0-9a-f]{8}\]$/);
+    expect(redact(`ghp_${'c'.repeat(36)}`)).toMatch(/^\[REDACTED:known-token:[0-9a-f]{8}\]$/);
     // The built-in belt still fires alongside the extra patterns.
     expect(redact('API_KEY=unstructured-value')).not.toContain('unstructured-value');
   });

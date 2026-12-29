@@ -84,14 +84,14 @@ const roomCases = [
   ['session title on opening', 'chatStart', { target_convo_id: 'convo-b', justification: 'Discuss', message: 'Hello' }, { known: false, sessionTitle: SECRET }],
 ];
 describe('room egress', () => {
-  it.each(publicationRedactionCases)('redacts structured text before both room deliveries: $label', async ({ text }) => {
+  it.each(publicationRedactionCases)('redacts structured text before both room deliveries: $label', async ({ text, secrets = [STRUCTURED_SECRET] }) => {
     const f = roomFixture({ local: true, useDefaultRedactor: true });
     const result = await f.handlers.chatSend({ roomId: 'session-a', room_id: 'room-a', message: text });
     expect(result.status).toBe(200);
     expect(result.body.redacted).toBe(true);
     expect(result.body.note).toContain(OUTBOUND_MASKED);
     const published = f.sent.find(s => s.route === 'publish').args[1].body;
-    expect(published).not.toContain(STRUCTURED_SECRET);
+    for (const value of secrets) expect(published).not.toContain(value);
     if (text.startsWith('{')) expect(JSON.parse(published).next).toBe('outer ordinary');
     expect(f.sent.find(s => s.route === 'localMessage').args[2]).toBe(published);
   });

@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest';
+import { createPublishRedactor } from '../lib/redact.js';
+import { protocolRedactionCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
+
+describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
+  const redact = createPublishRedactor({ env: {}, roomText });
+  it.each(protocolRedactionCases)('checks $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
+    const safe = redact(text);
+    for (const value of secrets) expect(safe).not.toContain(value);
+    if (text.includes('https://example.com/')) expect(safe).toContain('https://example.com/');
+  });
+  it.each(['Authorization', 'Proxy-Authorization', 'Cookie', 'Set-Cookie'])('checks a JSON %s property', header => {
+    const text = JSON.stringify({ [header]: `sid=${STRUCTURED_SECRET}; other=${STRUCTURED_SECRET}`, next: 'ordinary' });
+    const safe = redact(text);
+    expect(safe).not.toContain(STRUCTURED_SECRET);
+    expect(JSON.parse(safe).next).toBe('ordinary');
+  });
+  it('preserves a command and JSON fields around an embedded header', () => {
+    const body = { message: `log Authorization: Digest response="${STRUCTURED_SECRET}"`, next: 'ordinary' };
+    const safe = redact(`curl -d '${JSON.stringify(body)}' https://example.com/`);
+    expect(safe).not.toContain(STRUCTURED_SECRET);
+    const parsed = JSON.parse(safe.slice(safe.indexOf("'") + 1, safe.lastIndexOf("'")));
+    expect(parsed.next).toBe('ordinary');
+    expect(safe).toContain('https://example.com/');
+  });
+  it('keeps a secret assignment around a JSON fragment protected', () => {
+    const safe = redact('password: {"ordinary":"fixtureletters"}');
+    expect(safe).not.toContain('fixtureletters');
+  });
+  it('handles line-continuation curl options', () => {
+    const text = `curl \\\n  --ntlm \\\n  --user 'CORP\\alice:${STRUCTURED_SECRET}' https://example.com/`;
+    expect(redact(text)).not.toContain(STRUCTURED_SECRET);
+  });
+  it('preserves unrelated commands', () => {
+    const text = 'id -u\nprogram --user alice\ncurl -I https://example.com/';
+    expect(redact(text)).toBe(text);
+  });
+});
+
+it('preserves ordinary Cookie prose in room mode', () => {
+  const text = 'Cookie: the banner now closes on tap';
+  expect(createPublishRedactor({ env: {}, roomText: true })(text)).toBe(text);
+});

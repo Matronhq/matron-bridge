@@ -35,12 +35,25 @@ describe.each([false, true])('structured redaction (room mode %s)', (roomText) =
     expect(redact(text)).toBe(text);
   });
   it.each(embeddedJsonCases)('checks $label', ({ text }) => {
-    const safe = redact(text);
+    let safe = redact(text);
     expect(safe).not.toContain('FixtureSecret99');
+    if (text.startsWith('{')) {
+      expect(JSON.parse(safe).next).toBe('outer ordinary');
+      safe = JSON.parse(safe).body;
+    }
     expect(safe).toContain('https://example.com/');
     const outer = JSON.parse(safe.slice(safe.indexOf("'") + 1, safe.lastIndexOf("'")));
     expect(outer.next).toBe('outer ordinary');
     expect(JSON.parse(outer.body).next).toBe('inner ordinary');
+  });
+  it.each(['A "quoted prefix: ', 'A "stray quote before ', 'Malformed { before '])('finds JSON after %s', prefix => {
+    const text = prefix + '{"to\\u006ben":"FixtureSecret99","next":"ordinary"}';
+    const safe = redact(text);
+    expect(safe).not.toContain('FixtureSecret99');
+    expect(safe).toContain('"next":"ordinary"');
+  });
+  it('refuses excessive malformed fragment scanning', () => {
+    expect(() => redact('{'.repeat(65536))).toThrow('Nested JSON exceeds the secret-checking work limit');
   });
 });
 

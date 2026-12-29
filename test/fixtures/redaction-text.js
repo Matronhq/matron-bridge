@@ -18,6 +18,32 @@ export const structuredRedactionCases = [
 export const embeddedJsonCases = ['password', 'token', 'auth', 'session', 'api_key'].map(key => ({
   label: `curl body with nested ${key}`,
   text: `curl -d '${JSON.stringify({ body: JSON.stringify({ [key]: STRUCTURED_SECRET, next: 'inner ordinary' }), next: 'outer ordinary' })}' https://example.com/`,
-}));
+})).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
-export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases];
+export const protocolRedactionCases = [
+  { label: 'every Cookie pair', text: `Cookie: theme=light; sid=${STRUCTURED_SECRET}; nonce=${STRUCTURED_SECRET}` },
+  { label: 'Set-Cookie', text: `Set-Cookie: sid=${STRUCTURED_SECRET}; Path=/; HttpOnly` },
+  { label: 'Digest parameters', text: `Authorization: Digest username="alice", response="${STRUCTURED_SECRET}", nonce="${STRUCTURED_SECRET}"` },
+  { label: 'AWS parameters', text: `Authorization: AWS4-HMAC-SHA256 Credential=example, SignedHeaders=host, Signature=${STRUCTURED_SECRET}` },
+  { label: 'Bearer in a curl header', text: `curl -H 'Authorization: Bearer ${STRUCTURED_SECRET}' https://example.com/` },
+  { label: 'Digest in a curl header', text: `curl -H 'Authorization: Digest username="alice", response="${STRUCTURED_SECRET}"' https://example.com/` },
+  ...['-u', '--user', '-sSu', '--ntlm -u'].map(option => ({
+    label: `curl login with ${option}`, text: `curl ${option} 'CORP\\alice:${STRUCTURED_SECRET}' https://example.com/`,
+  })),
+  { label: 'curl login with letters only', text: 'curl --user alice:fixtureletters https://example.com/', secrets: ['fixtureletters'] },
+  { label: 'curl attached login', text: `curl -sSualice:${STRUCTURED_SECRET} https://example.com/` },
+  { label: 'curl equals login', text: `curl --user=alice:${STRUCTURED_SECRET} https://example.com/` },
+].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
+
+export const knownTokenCases = [
+  ['GitHub classic', 'ghp_' + 'Ab3'.repeat(12)],
+  ['GitHub fine-grained', 'github_pat_' + 'Ab3_'.repeat(20)],
+  ['Slack', 'xoxb-' + '12345-'.repeat(4) + 'Ab3'.repeat(8)],
+  ['Anthropic', 'sk-ant-api03-' + 'Ab3_'.repeat(20)],
+  ['GitLab', 'glpat-' + 'Ab3_'.repeat(8)],
+  ['JWT', ['{"alg":"HS256","typ":"JWT"}', '{"sub":"fixture","exp":9999999999}', 'fixture-signature'].map(part => Buffer.from(part).toString('base64url')).join('.')],
+  ['AWS access key', 'AKIA' + 'AB12'.repeat(4)],
+  ['AWS session key', 'ASIA' + 'CD34'.repeat(4)],
+].map(([label, value]) => ({ label: `known ${label} token in prose`, text: `A log mentions ${value} beside ordinary prose.`, secrets: [value] }));
+
+export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases];
