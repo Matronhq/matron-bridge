@@ -489,6 +489,59 @@ describe('room-text redaction', () => {
       expect(safe.next).toBe('ordinary');
     }
   });
+  it.each(['session', 'auth', 'cookie'])('checks bare --%s values through nested JSON string layers', (key) => {
+    for (const separator of ['=', ' ']) {
+      for (const control of ['\n', '\t']) {
+        let text = `tool --${key}${separator}FixtureSecret99${control}fixture-tail`;
+        for (let depth = 0; depth < 3; depth++) {
+          text = JSON.stringify({ body: text, next: 'ordinary' });
+          expect(createPublishRedactor({ env: {} })(text)).not.toContain('FixtureSecret99');
+          const safe = room()(text);
+          expect(safe).not.toMatch(/FixtureSecret99|fixture-tail/);
+          expect(JSON.parse(safe).next).toBe('ordinary');
+        }
+      }
+    }
+  });
+  it.each(['session', 'auth', 'cookie'])('preserves genuine paths through nested JSON string layers for --%s', (key) => {
+    let text = `tool --${key}=C:\\temp99`;
+    for (let depth = 0; depth < 3; depth++) {
+      text = JSON.stringify({ body: text, next: 'ordinary' });
+      expect(room()(text)).toBe(text);
+    }
+  });
+  it.each(['token', 'password', 'session'])('preserves inner JSON fields when masking an unquoted --%s value', (key) => {
+    const inner = JSON.stringify({ body: `tool --${key}=FixtureSecret99`, next: 'ordinary' });
+    const input = { does: inner, next: 'outer' };
+    const safe = outboundRedaction(room()).value(input);
+    expect(safe.next).toBe('outer');
+    expect(JSON.parse(safe.does)).toEqual({ body: expect.stringMatching(/\[REDACTED:/), next: 'ordinary' });
+    expect(safe.does).not.toContain('FixtureSecret99');
+  });
+  it.each(['"', '\\"', "'"])('keeps literal %s quotes inside nested CLI credentials masked', (quote) => {
+    const body = `tool --token=FixtureSecret99${quote}fixture-tail`;
+    const raw = room()(body);
+    expect(raw).not.toMatch(/FixtureSecret99|fixture-tail/);
+    const input = { does: JSON.stringify({ body, next: 'ordinary' }) };
+    const safe = outboundRedaction(room()).value(input);
+    const inner = JSON.parse(safe.does);
+    expect(inner.body).not.toMatch(/FixtureSecret99|fixture-tail/);
+    expect(inner.next).toBe('ordinary');
+  });
+  it('fails closed when repeated JSON decoding exceeds a linear work budget', () => {
+    let text = 'ordinary '.repeat(8192);
+    for (let depth = 0; depth < 10; depth++) text = JSON.stringify(text);
+    const parse = JSON.parse;
+    let parsed = 0;
+    const spy = vi.spyOn(JSON, 'parse').mockImplementation((input, ...args) => {
+      parsed += String(input).length;
+      return parse(input, ...args);
+    });
+    try {
+      expect(() => outboundRedaction(room()).text(text)).toThrow('Nothing sent: secret redaction is unavailable.');
+    } finally { spy.mockRestore(); }
+    expect(parsed).toBeLessThanOrEqual(text.length * 16);
+  });
   it.each(['session', 'auth', 'cookie'])('checks encoded quoted --%s values within their JSON field', (key) => {
     for (const quote of ['"', "'"]) {
       for (const separator of ['=', ' ']) {
