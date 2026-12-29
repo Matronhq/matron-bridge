@@ -10,7 +10,7 @@ import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib
 import { computeEditDiff } from '../lib/edit-diff.js';
 import { openOwnLiveLog } from '../lib/live-log-dir.js';
 import { armReplyRef, settleReplyRef, streamRefFor } from '../lib/journal-stream.js';
-import { publicationRedactionCases, chatStrictLabelCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
+import { ordinaryEscapedJsonCases, publicationRedactionCases, chatStrictLabelCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
 
 const fixture = 'SENTINEL_PRIVATE';
 const policy = "patterns:\n  - name: fixture\n    regex: 'SENTINEL_[A-Z]+'";
@@ -76,6 +76,24 @@ it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts struct
   for (const value of secrets) expect(received[0]).not.toContain(value);
   expect(received[0]).toContain('[REDACTED:');
   if (text.startsWith('{')) expect(JSON.parse(received[0]).next).toBe('outer ordinary');
+});
+
+it.each(ordinaryEscapedJsonCases)('publishes $label and keeps edit-diff sources intact', ({ text }) => {
+  const received = [];
+  const safe = createClaudePublishGuard({ redact: createPublishRedactor({ env: {} }) });
+  const session = { responseBuffer: text, sendCallback: body => received.push(body) };
+  const context = vm.createContext({ claudePublish: safe, briefContextReport: () => null,
+    recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
+    armReplyRef, settleReplyRef, replyTurnCauses: () => null, splitMessage: value => [value],
+  });
+  vm.runInContext(sourceOf('flushResponse'), context);
+  context.flushResponse(session);
+  expect(received).toEqual([text]);
+  expect(safe.log(Buffer.from(text))).toBe(text);
+  expect(safe.diffSource(text)).toBe(text);
+  const file = logFile(text);
+  const diff = computeEditDiff('Write', { file_path: file, content: text + '\nadded line\n' }, path.dirname(file), { redact: safe.diffSource });
+  expect(diff.diff).toContain('+added line');
 });
 
 it('never publishes a partial assistant prefix', () => {

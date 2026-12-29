@@ -14,6 +14,22 @@ describe.each([false, true])('credential boundaries (room %s)', roomText => {
     expect(safe).not.toMatch(/before|TailFixture99/);
     expect(safe).toContain('\n{"next":"ordinary"}');
   });
+  it.each(['"prefix ', "'prefix "])(
+    'retains nested field checks inside an enclosing quoted assignment %s', prefix => {
+      const text = `password: ${prefix}[{"note":{}},{"to\\u006ben":"FixtureSecret99"}]`;
+      const safe = redact(text + '\n{"next":"ordinary"}');
+      expect(safe).not.toContain('FixtureSecret99');
+      expect(safe).toContain('ordinary');
+    });
+  it.each(["Here's a command: ", "A stray ' before\n", 'A stray " before\n'])(
+    'checks adjacent header values after %s', prefix => {
+      for (const option of ['-H ', '-H', '--header=', '--header   ']) {
+        const text = `${prefix}curl ${option}'Authorization:'fixtureletters https://example.com/`;
+        const safe = redact(text);
+        expect(safe).not.toContain('fixtureletters');
+        expect(safe).toContain('https://example.com/');
+      }
+    });
   it.each(["'Authorization:'FixtureSecret99", "'Authorization: Bearer 'FixtureSecret99", "'Authorization: Bearer 'Fixture'Joined99'", '"Cookie: sid="FixtureSecret99', "'Authorization: Digest 'Fixture\"Joined99\""])(
     'checks the complete header word %s', header => {
       const safe = redact(`curl -H ${header} https://example.com/`);

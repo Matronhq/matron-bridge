@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactJsonText } from '../lib/json-text-redaction.js';
-import { embeddedJsonCases } from './fixtures/redaction-text.js';
+import { embeddedJsonCases, ordinaryEscapedJsonCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('structured redaction (room mode %s)', (roomText) => {
   const redact = createPublishRedactor({ env: {}, roomText });
+  it.each(ordinaryEscapedJsonCases)('preserves $label without exhausting the work limit', ({ text }) => {
+    expect(redact(text)).toBe(text);
+  });
+  it('still checks a verified JSON fragment after escaped log output', () => {
+    const text = ordinaryEscapedJsonCases[0].text + '\n' + '{"to\\u006ben":"FixtureSecret99","next":"ordinary"}';
+    const safe = redact(text);
+    expect(safe).toContain(ordinaryEscapedJsonCases[0].text);
+    expect(safe).not.toContain('FixtureSecret99');
+    expect(safe).toContain('"next":"ordinary"');
+  });
   it('preserves duplicate keys, number literals and unchanged string spellings', () => {
     const text = '{ "next":90071992547409931234, "next":1e+99, "text":"\\u0061bc", "token":"FixtureSecret99" }';
     const safe = redact(text);

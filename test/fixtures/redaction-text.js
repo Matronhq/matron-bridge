@@ -83,6 +83,8 @@ export const boundaryRegressionCases = [
   { label: 'assignment after an embedded array', text: 'PASSWORD=before[123]TailFixture99', secrets: ['before', 'TailFixture99'] },
   { label: 'assignment after an embedded object', text: 'TOKEN=before{"ordinary":123}TailFixture99', secrets: ['before', 'TailFixture99'] },
   { label: 'adjacent shell header segments', text: "curl -H 'Authorization: Bearer 'FixtureSecret99 https://example.com/" },
+  { label: 'encoded key inside a quoted assignment fragment', text: 'password: "prefix {"note":{},"to\\u006ben":"FixtureSecret99"}' },
+  { label: 'header after a prose apostrophe', text: "Here's the command:\ncurl -H 'Authorization: Bearer 'FixtureSecret99 https://example.com/" },
 ].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const chatStrictLabelCases = ['token', 'password', 'secret'].flatMap(key => ['', '"'].map(quote => ({
@@ -90,3 +92,8 @@ export const chatStrictLabelCases = ['token', 'password', 'secret'].flatMap(key 
 }))).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const publicationRedactionCases = [...boundaryRegressionCases, ...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases, ...quotedClassificationCases];
+
+export const ordinaryEscapedJsonCases = [1, 200].map(lines => ({
+  label: `${lines} escaped JSON log lines`,
+  text: Array(lines).fill(String.raw`{\"level\":\"info\",\"msg\":\"request done\",\"path\":\"/api/items/42\",\"ms\":12,\"user\":\"u1\"}`).join('\n'),
+}));
