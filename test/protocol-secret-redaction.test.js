@@ -88,6 +88,22 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
       expect(json.body).toContain(`${newline}${later}`);
       expect(json.next).toBe('outer ordinary');
     });
+  it.each(['Authorization: Bearer ', 'Proxy-Authorization: Bearer ', 'Cookie: sid=']
+    .flatMap(prefix => ["'", '"'].flatMap(quote => ['\n', '\r\n'].flatMap(newline => [
+      [' ', ''], ['  ', ''], ['\t', ''], ['', ' '], ['', '\t'], [' \t', ' \t'],
+    ].map(([indent, trailing]) => ({ prefix, quote, newline, indent, trailing }))))))(
+    'checks folded credentials with surrounding whitespace: %j', ({ prefix, quote, newline, indent, trailing }) => {
+      for (const gap of [' ', '\t']) {
+        const text = `${prefix}prefix${quote}unfinished ${quote}${gap}${newline}${indent}${STRUCTURED_SECRET}${trailing}${quote}${newline}ordinary next line`;
+        const safe = redact(text);
+        expect(safe).not.toContain(STRUCTURED_SECRET);
+        expect(safe).toContain(`${newline}ordinary next line`);
+        const json = JSON.parse(redact(JSON.stringify({ body: text, next: 'outer ordinary' })));
+        expect(json.body).not.toContain(STRUCTURED_SECRET);
+        expect(json.body).toContain(`${newline}ordinary next line`);
+        expect(json.next).toBe('outer ordinary');
+      }
+    });
   it.each([
     "The Authorization: header isn't set, so the call fails.",
     "Cookie: sid=abc; it's the session cookie",
