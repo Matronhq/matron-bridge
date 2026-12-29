@@ -14113,7 +14113,10 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
 }
 
 function journalNotifyRoomMessageRefusal(session, roomId, body) {
-  if (!session.alive) return;
+  if (!session.alive) {
+    console.warn(`[journal] room ${roomId}: a message was refused after its session ended: ${body}`);
+    return;
+  }
   const metadata = guardRoomMetadata(agentRooms.get(roomId), body);
   roomDelivery.deliver(session, session.roomId, {
     roomId, roomTitle: metadata.blocked ? null : metadata.title,
