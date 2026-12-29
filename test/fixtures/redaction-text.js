@@ -46,4 +46,9 @@ export const knownTokenCases = [
   ['AWS session key', 'ASIA' + 'CD34'.repeat(4)],
 ].map(([label, value]) => ({ label: `known ${label} token in prose`, text: `A log mentions ${value} beside ordinary prose.`, secrets: [value] }));
 
-export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases];
+export const filenameTokenCases = ['session', 'auth', 'cookie'].flatMap(key => ['.json', ',notes.txt', '\\nnotes.txt', '\u0001notes.txt'].map(suffix => ({
+  label: `filename-suffixed --${key} ${JSON.stringify(suffix)}`,
+  text: `tool --${key}=${STRUCTURED_SECRET}${suffix}`,
+}))).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
+
+export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases];
