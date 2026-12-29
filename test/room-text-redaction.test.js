@@ -406,6 +406,8 @@ describe('room-text redaction', () => {
     for (const prefix of ['session: ', '"session:" ', '--session=']) {
       const text = prefix + JSON.stringify(value);
       expect(room()(text)).toBe(text);
+      const wrapped = JSON.stringify({ body: text, next: 'ordinary' });
+      expect(room()(wrapped)).toBe(wrapped);
     }
     let text = '"session:" ' + JSON.stringify(value);
     for (let depth = 0; depth < 3; depth++) {
@@ -428,6 +430,37 @@ describe('room-text redaction', () => {
       expect(room()(label)).not.toMatch(/FixtureSecret99|fixture-tail/);
       expect(JSON.parse(room()(label)).next).toBe('ordinary');
     }
+  });
+  it.each(['session', 'auth', 'cookie'])('checks encoded quoted --%s values within their JSON field', (key) => {
+    for (const quote of ['"', "'"]) {
+      for (const separator of ['=', ' ']) {
+        let text = `tool --${key}${separator}${quote}FixtureSecret99,fixture-tail${quote}`;
+        expect(room()(text)).not.toMatch(/FixtureSecret99|fixture-tail/);
+        for (let depth = 0; depth < 3; depth++) {
+          text = JSON.stringify({ body: text, next: 'ordinary' });
+          const safe = room()(text);
+          expect(safe).not.toMatch(/FixtureSecret99|fixture-tail/);
+          expect(JSON.parse(safe).next).toBe('ordinary');
+        }
+      }
+    }
+  });
+  it.each(['password', 'token', 'api-key'])('bounds unquoted --%s values and checks later JSON fields', (key) => {
+    const input = { body: `tool --${key}=FixtureSecret99`, next: `tool --${key}=FixtureSecond88`, tail: 'ordinary' };
+    const safe = JSON.parse(room()(JSON.stringify(input)));
+    expect(JSON.stringify(safe)).not.toMatch(/FixtureSecret99|FixtureSecond88/);
+    expect(safe.tail).toBe('ordinary');
+    const guard = outboundRedaction(room());
+    const checked = guard.value(input);
+    expect(JSON.stringify(checked)).not.toMatch(/FixtureSecret99|FixtureSecond88/);
+    expect(checked.tail).toBe('ordinary');
+    expect(guard.masked).toBe(true);
+  });
+  it.each(['password', 'session'])('keeps an unterminated --%s quote inside its JSON field', (key) => {
+    const input = { body: `tool --${key}='FixtureSecret99`, next: "ordinary'" };
+    const safe = JSON.parse(room()(JSON.stringify(input)));
+    expect(safe.body).not.toContain('FixtureSecret99');
+    expect(safe.next).toBe(input.next);
   });
   it.each(['"', "'"])('masks multiline %s values following quoted labels', (quote) => {
     const text = `"token:" ${quote}FixtureSecret99,\nfixture-tail${quote}`;
