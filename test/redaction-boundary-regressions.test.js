@@ -7,6 +7,7 @@ describe.each([false, true])('credential boundaries (room %s)', roomText => {
   it.each(boundaryRegressionCases)('protects $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
     const safe = redact(text);
     for (const value of secrets) expect(safe).not.toContain(value);
+    if (!text.startsWith('{') && text.includes('ordinary next line')) expect(safe).toContain('ordinary next line');
     if (text.startsWith('{')) expect(JSON.parse(safe).next).toBe('outer ordinary');
   });
   it('preserves a JSON document after an enclosing assignment ends', () => {

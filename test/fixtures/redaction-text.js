@@ -92,6 +92,14 @@ export const quotedClassificationCases = [
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const boundaryRegressionCases = [
+  ...['curl -H ', 'curl --header ', 'wget --header '].flatMap(lead => ['Authorization', 'authorization'].flatMap(header => ["'", '"'].flatMap(quote => ['Bearer', 'Bearer X'].map(prefix => ({
+    label: `separate header value after an option ${JSON.stringify([lead, header, quote, prefix])}`,
+    text: `${lead}${header}: ${quote}${prefix}${quote} ${STRUCTURED_SECRET}\nordinary next line`,
+  }))))),
+  ...['', 'curl -H ', 'curl --header '].flatMap(lead => ["'", '"'].flatMap(quote => [`Bearer ${quote}X${quote}`, 'Bearer X', `Basic ${quote}X${quote}`, `${quote}${quote}`, `${quote}${quote} `].map(prefix => ({
+    label: `multiline header segment after a prefix ${JSON.stringify([lead, quote, prefix])}`,
+    text: `${lead}Authorization: ${prefix}${quote}p\n${STRUCTURED_SECRET}${quote} tail\nordinary next line`,
+  })))),
   ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['', '"'].flatMap(keyQuote => ["'", '"'].map(valueQuote => ({
     label: `multiline ${header} value with ${JSON.stringify([keyQuote, valueQuote])}`,
     text: `${keyQuote}${header}${keyQuote}: ${valueQuote}ab\n${STRUCTURED_SECRET}${valueQuote}`,

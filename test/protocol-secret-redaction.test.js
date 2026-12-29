@@ -60,6 +60,12 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
     expect(safe).not.toContain(STRUCTURED_SECRET);
     expect(safe).toContain('\nordinary next line');
   });
+  it.each(["'", '"'])('ends a complete scheme-prefixed header before an independent line %s', quote => {
+    for (const lead of ['', 'curl -H ', 'curl --header ']) {
+      const text = `${lead}Authorization: Bearer ${quote}X${quote}\n${STRUCTURED_SECRET}`;
+      expect(redact(text)).toContain(`\n${STRUCTURED_SECRET}`);
+    }
+  });
   it('does not let a marker from another header exempt a quoted label', () => {
     const header = 'Authorization: FixtureHeader99';
     const marker = redact(header).match(/\[REDACTED:[^\]]+\]/)[0];
@@ -75,7 +81,7 @@ it('preserves ordinary Cookie prose in room mode', () => {
   expect(createPublishRedactor({ env: {}, roomText: true })(text)).toBe(text);
 });
 
-it.each(['"Authorization:"', "'-H''Authorization:'", '"Cookie:"'])(
+it.each(['"Authorization:"', "'-H''Authorization:'", '"Cookie:"', 'Authorization: Bearer "X"\n'])(
   'bounds repeated empty header labels %s', unit => {
     const text = unit.repeat(Math.ceil(65536 / unit.length));
     const started = performance.now();
