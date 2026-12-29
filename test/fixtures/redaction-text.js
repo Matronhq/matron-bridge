@@ -79,4 +79,14 @@ export const quotedClassificationCases = [
 ].map(([label, value, protectedPart]) => ({ label: `quoted ${label}`, text: `"auth:" '${value}'`, secrets: [protectedPart] }))
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
-export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases, ...quotedClassificationCases];
+export const boundaryRegressionCases = [
+  { label: 'assignment after an embedded array', text: 'PASSWORD=before[123]TailFixture99', secrets: ['before', 'TailFixture99'] },
+  { label: 'assignment after an embedded object', text: 'TOKEN=before{"ordinary":123}TailFixture99', secrets: ['before', 'TailFixture99'] },
+  { label: 'adjacent shell header segments', text: "curl -H 'Authorization: Bearer 'FixtureSecret99 https://example.com/" },
+].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
+
+export const chatStrictLabelCases = ['token', 'password', 'secret'].flatMap(key => ['', '"'].map(quote => ({
+  label: `chat quoted ${key} label and ${quote ? 'quoted' : 'bare'} passphrase`, text: `"${key}:" ${quote}ordinary fixture phrase${quote}`, secrets: ['ordinary fixture phrase'],
+}))).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
+
+export const publicationRedactionCases = [...boundaryRegressionCases, ...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases, ...quotedClassificationCases];

@@ -10,7 +10,7 @@ import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib
 import { computeEditDiff } from '../lib/edit-diff.js';
 import { openOwnLiveLog } from '../lib/live-log-dir.js';
 import { armReplyRef, settleReplyRef, streamRefFor } from '../lib/journal-stream.js';
-import { publicationRedactionCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
+import { publicationRedactionCases, chatStrictLabelCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
 
 const fixture = 'SENTINEL_PRIVATE';
 const policy = "patterns:\n  - name: fixture\n    regex: 'SENTINEL_[A-Z]+'";
@@ -63,7 +63,7 @@ it('redacts complete multiline values before an assistant message is split', () 
   expect(received.join('')).not.toMatch(/first-line|fixture-data|last-line/);
 });
 
-it.each(publicationRedactionCases)('redacts structured assistant output before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
+it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts structured assistant output before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
   const received = [];
   const session = { responseBuffer: text, sendCallback: body => received.push(body) };
   const context = vm.createContext({ claudePublish: createClaudePublishGuard({ redact: createPublishRedactor({ env: {} }) }),

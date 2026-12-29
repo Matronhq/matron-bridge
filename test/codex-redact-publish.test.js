@@ -7,7 +7,7 @@ import { createCodexConvoTracker } from '../lib/codex-convos.js';
 import { redactAndRoute } from '../lib/codex-event-format.js';
 import { setupCodexWatcherForSession } from '../lib/codex-watcher-setup.js';
 import { createPublishRedactor, resolveRedactorConfigPath } from '../lib/redact.js';
-import { publicationRedactionCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
+import { publicationRedactionCases, chatStrictLabelCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
 
 const RUN_ID = '1722600000000-1234-abcd';
 const SCHEMA_VERSION = 'codex-cli 0.146.0';
@@ -66,7 +66,7 @@ function commandEvent(command, output = 'ok') {
 }
 
 describe('publish-side Codex redaction', () => {
-  it.each(publicationRedactionCases)('redacts structured final answers before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
+  it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts structured final answers before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
     const publisher = makePublisher();
     const ctx = { publisher, convoId: 'convo-a', runId: RUN_ID, meta: { schemaVersion: SCHEMA_VERSION },
       state: {}, redact: createPublishRedactor({ env: {} }) };
