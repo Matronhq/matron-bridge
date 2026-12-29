@@ -454,6 +454,39 @@ describe('room-text redaction', () => {
       }
     }
   });
+  it.each(['session', 'auth', 'cookie'])('classifies complete punctuation-containing bare --%s tokens', (key) => {
+    for (const punctuation of [',', ';', '}']) {
+      for (const separator of ['=', ' ']) {
+        for (const suffix of ['FixtureSecret99', 'ab\tFixtureSecret99']) {
+          let text = `tool --${key}${separator}p4ss${punctuation}${suffix}`;
+          for (let depth = 0; depth < 5; depth++) {
+            if (depth || !suffix.includes('\t')) {
+              expect(createPublishRedactor({ env: {} })(text)).not.toContain('FixtureSecret99');
+              const safe = room()(text);
+              expect(safe).not.toMatch(/p4ss|FixtureSecret99/);
+              let inner = safe;
+              for (let layer = 0; layer < depth; layer++) {
+                const parsed = JSON.parse(inner);
+                expect(parsed.next).toBe('ordinary');
+                inner = parsed.body;
+              }
+              expect(inner).toContain('[REDACTED:');
+            }
+            text = JSON.stringify({ body: text, next: 'ordinary' });
+          }
+        }
+      }
+    }
+  });
+  it.each(['session', 'auth', 'cookie'])('preserves ordinary bare --%s tokens and their following prose', (key) => {
+    for (const value of ['ordinary', 'ordinary,prose', 'C:\\Users\\fixture\\x.txt', 'src\\lib\\x.js']) {
+      let text = `tool --${key}=${value} next line here`;
+      for (let depth = 0; depth < 4; depth++) {
+        expect(room()(text)).toBe(text);
+        text = JSON.stringify({ body: text, next: 'ordinary' });
+      }
+    }
+  });
   it.each(['session', 'auth', 'cookie'])('checks credential tails after decoded whitespace in bare --%s values', (key) => {
     for (const control of ['\n', '\r', '\t', '\b', '\f']) {
       const input = { body: `tool --${key}=note${control}FixtureSecret99`, next: 'ordinary' };
