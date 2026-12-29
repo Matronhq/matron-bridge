@@ -61,3 +61,9 @@ it.each(['token', 'password', 'secret'])('keeps chat strict for a quoted %s pass
     }
   }
 });
+
+it.each(['session', 'auth', 'cookie'])('preserves an ordinary attached path after quoted %s prose', key => {
+  const redact = createPublishRedactor({ env: {}, roomText: true });
+  const text = `"${key}:" "prefix"src${'\\'.repeat(4)}lib${'\\'.repeat(4)}file.js`;
+  for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+});

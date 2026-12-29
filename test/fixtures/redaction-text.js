@@ -89,6 +89,10 @@ export const boundaryRegressionCases = [
     text: `"${key}:" ${quote}prefix${quote}${STRUCTURED_SECRET}`,
   }))),
   { label: 'quoted credential before an attached path suffix', text: '"auth:" "FixtureSecret99"\\src\\file.js' },
+  ...['session', 'auth', 'cookie'].flatMap(key => ["'", '"'].map(quote => ({
+    label: `credential and encoded path attached to quoted ${key} value ${quote}`,
+    text: `"${key}:" ${quote}prefix${quote}${STRUCTURED_SECRET}${'\\'.repeat(4)}dir${'\\'.repeat(4)}file`,
+  }))),
   { label: 'assignment after an embedded array', text: 'PASSWORD=before[123]TailFixture99', secrets: ['before', 'TailFixture99'] },
   { label: 'assignment after an embedded object', text: 'TOKEN=before{"ordinary":123}TailFixture99', secrets: ['before', 'TailFixture99'] },
   { label: 'adjacent shell header segments', text: "curl -H 'Authorization: Bearer 'FixtureSecret99 https://example.com/" },
