@@ -1,0 +1,462 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { describe, it, expect, vi } from 'vitest';
+import {
+  beginTurn, endTurn, causesForAsk, replyTurnCauses, isUsersOwn, inTurnNotUsersOwn, mergeCauses, queueCauses, tagCauses,
+  userMessageCause, roomMessageCause, roomIdemCause, plainCause, CAUSE_KINDS,
+  causeRoomId, causeRoomIds, turnRequestRefs, replyRelayedFor, RELAYED_FOR_MAX,
+} from '../lib/turn-cause.js';
+import { createAgentRooms } from '../lib/agent-rooms.js';
+import { createAgentChatHandlers } from '../lib/agent-chat.js';
+
+// A relayed answer is tagged with the user's request it answers
+// (`payload.relayed_for`) so a client can show it there. The tag is for
+// display only: these tests pin what it holds, and that it never becomes a
+// cause or reaches anything that decides what a turn may do.
+
+const CONVO = 'convo-sess';
+const KEY = '!sess';
+
+describe('causeRoomId', () => {
+  it('reads the room out of every shape of room cause', () => {
+    expect(causeRoomId(roomMessageCause('r1'))).toBe('r1');
+    expect(causeRoomId(roomMessageCause('r1', 7))).toBe('r1');
+    expect(causeRoomId(roomMessageCause('r1', 7, 9))).toBe('r1');
+    expect(causeRoomId(roomIdemCause('r1', 'abcdefgh-1234'))).toBe('r1');
+  });
+
+  it('is null for any other cause', () => {
+    expect(causeRoomId(userMessageCause(CONVO, 5))).toBeNull();
+    expect(causeRoomId(plainCause('reminder'))).toBeNull();
+    expect(causeRoomId({ kind: 'room_message' })).toBeNull();
+    expect(causeRoomId(null)).toBeNull();
+    expect(causeRoomIds([roomMessageCause('r1', 1), roomMessageCause('r2', 2), roomMessageCause('r1', 3)])).toEqual(['r1', 'r2']);
+  });
+});
+
+describe('turnRequestRefs', () => {
+  it('is the user messages that started the turn', () => {
+    expect(turnRequestRefs([userMessageCause(CONVO, 5), userMessageCause(CONVO, 6)], { convoId: CONVO })).toEqual([`${CONVO}:5`, `${CONVO}:6`]);
+  });
+
+  it('adds what was asked of a room whose message started the turn', () => {
+    const requestsFor = (id) => (id === 'r1' ? [`${CONVO}:5`] : []);
+    expect(turnRequestRefs([roomMessageCause('r1', 7)], { convoId: CONVO, requestsFor })).toEqual([`${CONVO}:5`]);
+    expect(turnRequestRefs([roomMessageCause('r2', 7)], { convoId: CONVO, requestsFor })).toEqual([]);
+  });
+
+  it('has nothing for a turn no request had a hand in', () => {
+    expect(turnRequestRefs([plainCause('reminder')], { convoId: CONVO })).toEqual([]);
+    expect(turnRequestRefs(null, { convoId: CONVO })).toEqual([]);
+    expect(turnRequestRefs([userMessageCause(CONVO, 5)], {})).toEqual([]);
+  });
+
+  it('drops refs of another conversation and anything that is not a ref', () => {
+    const requestsFor = () => ['other:9', 'not a ref', 42, `${CONVO}:0`, `${CONVO}:8`];
+    expect(turnRequestRefs([userMessageCause('other', 5), roomMessageCause('r1', 1)], { convoId: CONVO, requestsFor })).toEqual([`${CONVO}:8`]);
+  });
+
+  it('keeps the newest refs when there are too many', () => {
+    const many = Array.from({ length: RELAYED_FOR_MAX + 3 }, (_, i) => `${CONVO}:${i + 1}`);
+    const got = turnRequestRefs([roomMessageCause('r1', 1)], { convoId: CONVO, requestsFor: () => many });
+    expect(got).toHaveLength(RELAYED_FOR_MAX);
+    expect(got.at(-1)).toBe(`${CONVO}:${RELAYED_FOR_MAX + 3}`);
+  });
+});
+
+describe('replyRelayedFor', () => {
+  const opts = (map, answered = null) => ({ convoId: CONVO, requestsFor: (id) => map[id] ?? [], answered });
+
+  it('names the request a room was asked about, on a reply to that room\'s message', () => {
+    const session = {};
+    beginTurn(session, [roomMessageCause('r1', 7)]);
+    expect(replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }))).toEqual([`${CONVO}:5`]);
+  });
+
+  it('is null when the room was asked about no request, or no room started the turn', () => {
+    const session = {};
+    beginTurn(session, [roomMessageCause('r1', 7)]);
+    expect(replyRelayedFor(session, opts({}))).toBeNull();
+    beginTurn(session, [userMessageCause(CONVO, 5)]);
+    expect(replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }))).toBeNull();
+    beginTurn(session, [plainCause('reminder')]);
+    expect(replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }))).toBeNull();
+    expect(replyRelayedFor({}, opts({ r1: [`${CONVO}:5`] }))).toBeNull();
+    expect(replyRelayedFor(null, opts({}))).toBeNull();
+  });
+
+  it('does not repeat a request the turn\'s own causes already name', () => {
+    const session = {};
+    beginTurn(session, [userMessageCause(CONVO, 5), roomMessageCause('r1', 7)]);
+    expect(replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }))).toBeNull();
+    expect(replyRelayedFor(session, opts({ r1: [`${CONVO}:4`, `${CONVO}:5`] }))).toEqual([`${CONVO}:4`]);
+  });
+
+  it('a reply flushed just after its turn ended is still tagged', () => {
+    const session = {};
+    beginTurn(session, [roomMessageCause('r1', 7)]);
+    endTurn(session);
+    expect(replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }))).toEqual([`${CONVO}:5`]);
+  });
+
+  it('tells the registry which rooms answered, and only those', () => {
+    const answered = vi.fn();
+    const session = {};
+    beginTurn(session, [roomMessageCause('r1', 7), roomMessageCause('r2', 3)]);
+    replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }, answered));
+    expect(answered.mock.calls).toEqual([['r1']]);
+  });
+
+  it('leaves the turn exactly as it was', () => {
+    const session = {};
+    beginTurn(session, [roomMessageCause('r1', 7)]);
+    const before = JSON.stringify(session);
+    replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }, () => {}));
+    turnRequestRefs(session.currentTurn.causes, opts({ r1: [`${CONVO}:5`] }));
+    expect(JSON.stringify(session)).toBe(before);
+  });
+});
+
+describe('the rooms registry remembers what a session asked a room about', () => {
+  const make = (initial) => {
+    const save = vi.fn();
+    const rooms = createAgentRooms({ load: () => initial, save, log: { warn: () => {} } });
+    return { rooms, save };
+  };
+  const joined = (rooms, id = 'r1') => rooms.record(id, { role: 'owner', state: 'joined', sessionRoomId: KEY });
+
+  it('remembers the refs and gives them back', () => {
+    const { rooms } = make();
+    joined(rooms);
+    expect(rooms.requestsFor('r1', KEY)).toEqual([]);
+    expect(rooms.noteRequest('r1', KEY, ['c:5'])).toBe(true);
+    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5']);
+  });
+
+  it('ignores a room or session it does not know', () => {
+    const { rooms } = make();
+    joined(rooms);
+    expect(rooms.noteRequest('nope', KEY, ['c:5'])).toBe(false);
+    expect(rooms.noteRequest('r1', '!other', ['c:5'])).toBe(false);
+    expect(rooms.requestsFor('r1', '!other')).toEqual([]);
+    expect(rooms.requestsFor('nope', KEY)).toEqual([]);
+    expect(rooms.noteAnswered('nope', KEY)).toBe(false);
+    expect(rooms.requestsFor('r1', '__proto__')).toEqual([]);
+  });
+
+  it('two requests asked about before the room answers both stay', () => {
+    const { rooms } = make();
+    joined(rooms);
+    rooms.noteRequest('r1', KEY, ['c:5']);
+    rooms.noteRequest('r1', KEY, ['c:8']);
+    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5', 'c:8']);
+  });
+
+  it('after an answer the next question starts a new list', () => {
+    const { rooms } = make();
+    joined(rooms);
+    rooms.noteRequest('r1', KEY, ['c:5']);
+    expect(rooms.noteAnswered('r1', KEY)).toBe(true);
+    expect(rooms.noteAnswered('r1', KEY)).toBe(false);
+    // Still there: an answer can come in several messages.
+    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5']);
+    rooms.noteRequest('r1', KEY, ['c:8']);
+    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:8']);
+  });
+
+  it('a message about no request clears an answered list and leaves an awaited one', () => {
+    const { rooms } = make();
+    joined(rooms);
+    rooms.noteRequest('r1', KEY, ['c:5']);
+    expect(rooms.noteRequest('r1', KEY, [])).toBe(false);
+    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5']);
+    rooms.noteAnswered('r1', KEY);
+    expect(rooms.noteRequest('r1', KEY, [])).toBe(true);
+    expect(rooms.requestsFor('r1', KEY)).toEqual([]);
+    expect(rooms.noteRequest('r1', KEY, [])).toBe(false);
+  });
+
+  it('keeps the newest refs when a room is asked about too many', () => {
+    const { rooms } = make();
+    joined(rooms);
+    for (let i = 1; i <= RELAYED_FOR_MAX + 2; i++) rooms.noteRequest('r1', KEY, [`c:${i}`]);
+    const refs = rooms.requestsFor('r1', KEY);
+    expect(refs).toHaveLength(RELAYED_FOR_MAX);
+    expect(refs[0]).toBe('c:3');
+  });
+
+  it('the two ends of a same-bridge room keep their own lists', () => {
+    const { rooms } = make();
+    rooms.record('r1', { role: 'owner', state: 'joined', sessionRoomId: KEY, guestSessionRoomId: '!peer', guestState: 'joined' });
+    rooms.noteRequest('r1', KEY, ['c:5']);
+    rooms.noteRequest('r1', '!peer', ['d:2']);
+    rooms.noteAnswered('r1', KEY);
+    expect(rooms.requestsFor('r1', KEY)).toEqual(['c:5']);
+    expect(rooms.requestsFor('r1', '!peer')).toEqual(['d:2']);
+    rooms.noteRequest('r1', '!peer', ['d:3']);
+    expect(rooms.requestsFor('r1', '!peer')).toEqual(['d:2', 'd:3']);
+  });
+
+  it('survives a restart and a later re-record of the room', () => {
+    const { rooms, save } = make();
+    joined(rooms);
+    rooms.noteRequest('r1', KEY, ['c:5']);
+    const reloaded = make(JSON.parse(JSON.stringify(save.mock.calls.at(-1)[0]))).rooms;
+    expect(reloaded.requestsFor('r1', KEY)).toEqual(['c:5']);
+    reloaded.record('r1', { peerName: 'box-b' });
+    reloaded.setState('r1', 'joined');
+    expect(reloaded.requestsFor('r1', KEY)).toEqual(['c:5']);
+  });
+});
+
+// The whole path through the room tools, on the real registry: the user
+// asks, the session asks a room, the room answers, the session relays.
+function makeChat({ local = false } = {}) {
+  const sent = [];
+  const invited = [];
+  const rooms = createAgentRooms({ log: { warn: () => {} } });
+  const session = { busy: false, alive: true, convoId: CONVO, claudeSessionId: 'ab12cd34' };
+  const sessions = new Map([[KEY, session]]);
+  const handlers = createAgentChatHandlers({
+    sessions,
+    rooms,
+    publisher: {
+      identity: () => ({ deviceId: 1, name: 'box-a' }),
+      fetchRoster: async () => ({ agents: [{ device_id: 1, name: 'box-a' }, { device_id: 7, name: 'box-b' }], conversations: [{ id: 'convo-remote', title: 'Remote', agent_device_id: 7 }] }),
+      fetchMessages: async () => ({ events: [] }),
+      upsertConvo: () => {},
+      publishText: (convoId, payload, options) => sent.push({ convoId, payload, options }),
+    },
+    invites: {
+      invite: async (args) => { invited.push(args); return { kind: 'accepted', peerDeviceId: 7 }; },
+      inviteLocal: async () => ({ kind: 'accepted', peerDeviceId: 1 }),
+      join: async () => ({ kind: 'accepted', peerDeviceId: 7 }),
+      answer: () => true,
+      answerAwait: async () => ({ kind: 'answered' }),
+      leave: async () => ({ kind: 'left' }),
+    },
+    pendingPeerFor: () => null,
+    clearPendingPeer: () => {},
+    journalConvoIdFor: (s) => s.convoId || null,
+    serverLabel: 'a',
+    deliverLocalInvite: () => {},
+    localAnswer: () => {},
+    routeLocalRoomMessage: () => {},
+    publishSessionNotice: () => {},
+    publishMuteCard: () => true,
+    retireMuteCard: () => {},
+    dropPendingRoomMessages: () => 0,
+    log: { warn: () => {} },
+  });
+  if (local) rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: KEY, guestSessionRoomId: '!peer', guestState: 'joined' });
+  else rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: KEY, peerDeviceId: 7 });
+  const relayed = () => replyRelayedFor(session, {
+    convoId: CONVO,
+    requestsFor: (id) => rooms.requestsFor(id, KEY),
+    answered: (id) => rooms.noteAnswered(id, KEY),
+  });
+  const send = (message, room = 'room-1') => handlers.chatSend({ roomId: KEY, room_id: room, message });
+  return { handlers, rooms, session, sent, invited, relayed, send };
+}
+
+describe('a relayed answer is tagged with the request it answers', () => {
+  it('asked in a room during the user\'s turn, answered in a turn the room started', async () => {
+    const f = makeChat();
+    beginTurn(f.session, [userMessageCause(CONVO, 5)]);
+    expect((await f.send('what is the status?')).status).toBe(200);
+    // The reply in the user's own turn needs no tag: its causes name the message.
+    expect(f.relayed()).toBeNull();
+    endTurn(f.session);
+
+    beginTurn(f.session, [roomMessageCause('room-1', 12)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+    expect(replyTurnCauses(f.session)).toEqual([{ kind: 'room_message', ref: 'room:room-1@12' }]);
+  });
+
+  it('the same through a same-bridge room, whose messages are named by key', async () => {
+    const f = makeChat({ local: true });
+    beginTurn(f.session, [userMessageCause(CONVO, 5)]);
+    await f.send('what is the status?');
+    endTurn(f.session);
+    beginTurn(f.session, [roomIdemCause('room-1', 'abcdefgh-1234')]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+  });
+
+  it('a room opened for the user\'s message with agent_chat_start', async () => {
+    const f = makeChat();
+    beginTurn(f.session, [userMessageCause(CONVO, 5)]);
+    const res = await f.handlers.chatStart({ roomId: KEY, target_convo_id: 'convo-remote', justification: 'needs their answer', message: 'hello' });
+    expect(res.status).toBe(200);
+    const roomId = res.body.room_id;
+    expect(roomId).toBeTruthy();
+    endTurn(f.session);
+    beginTurn(f.session, [roomMessageCause(roomId, 2)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+  });
+
+  it('a follow-up question asked while relaying stays under the same request', async () => {
+    const f = makeChat();
+    beginTurn(f.session, [userMessageCause(CONVO, 5)]);
+    await f.send('what is the status?');
+    endTurn(f.session);
+    beginTurn(f.session, [roomMessageCause('room-1', 12)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+    await f.send('and when will it land?');
+    endTurn(f.session);
+    beginTurn(f.session, [roomMessageCause('room-1', 14)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+  });
+
+  it('a room asked in a turn no request started is not tagged', async () => {
+    const f = makeChat();
+    beginTurn(f.session, [plainCause('reminder')]);
+    await f.send('routine check');
+    endTurn(f.session);
+    beginTurn(f.session, [roomMessageCause('room-1', 12)]);
+    expect(f.relayed()).toBeNull();
+  });
+
+  it('once answered, a question about nothing the user asked ends the pairing', async () => {
+    const f = makeChat();
+    beginTurn(f.session, [userMessageCause(CONVO, 5)]);
+    await f.send('what is the status?');
+    endTurn(f.session);
+    beginTurn(f.session, [roomMessageCause('room-1', 12)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+    endTurn(f.session);
+    beginTurn(f.session, [plainCause('reminder')]);
+    await f.send('routine check');
+    endTurn(f.session);
+    beginTurn(f.session, [roomMessageCause('room-1', 15)]);
+    expect(f.relayed()).toBeNull();
+  });
+});
+
+// The rule this field exists under: it must never be, or count as, a
+// `user_message` cause. The journal lets some actions through only in a turn
+// the user started, so a room's turn that read as the user's own would pass
+// approvals only the user may give.
+describe('relayed_for never reaches the causes or any approval check', () => {
+  async function relayTurn(opts) {
+    const f = makeChat(opts);
+    beginTurn(f.session, [userMessageCause(CONVO, 5)]);
+    await f.send('what is the status?');
+    endTurn(f.session);
+    f.sent.length = 0;
+    beginTurn(f.session, opts?.local ? [roomIdemCause('room-1', 'abcdefgh-1234')] : [roomMessageCause('room-1', 12)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+    return f;
+  }
+  const noUserKinds = (causes) => {
+    expect(Array.isArray(causes)).toBe(true);
+    expect(causes.length).toBeGreaterThan(0);
+    for (const c of causes) {
+      expect(['user_message', 'item_reply', 'item_tap']).not.toContain(c.kind);
+      expect(String(c.ref ?? '')).not.toContain(`${CONVO}:5`);
+    }
+  };
+
+  it('the turn\'s causes are still the room message and nothing else', async () => {
+    for (const local of [false, true]) {
+      const f = await relayTurn({ local });
+      expect(f.session.currentTurn.causes).toHaveLength(1);
+      expect(f.session.currentTurn.causes[0].kind).toBe('room_message');
+      noUserKinds(f.session.currentTurn.causes);
+      noUserKinds(causesForAsk(f.session));
+      noUserKinds(replyTurnCauses(f.session));
+    }
+  });
+
+  it('the turn does not count as the user\'s own', async () => {
+    const f = await relayTurn();
+    expect(isUsersOwn(causesForAsk(f.session))).toBe(false);
+    expect(inTurnNotUsersOwn(f.session)).toBe(true);
+    // Nor once the turn has ended and its causes are kept for a late reply.
+    endTurn(f.session);
+    noUserKinds(f.session.lastTurnCauses);
+    expect(isUsersOwn(f.session.lastTurnCauses)).toBe(false);
+  });
+
+  it('what the session sends into a room in that turn carries the room cause only', async () => {
+    const f = await relayTurn();
+    await f.send('and when will it land?');
+    expect(f.sent).toHaveLength(1);
+    noUserKinds(f.sent[0].options.provenance.causes);
+    expect(JSON.stringify(f.sent[0].payload)).not.toContain('relayed_for');
+    expect(JSON.stringify(f.sent[0])).not.toContain(`${CONVO}:5`);
+  });
+
+  it('an invite made in that turn carries the room cause only', async () => {
+    const f = await relayTurn();
+    const res = await f.handlers.chatStart({ roomId: KEY, target_convo_id: 'convo-remote', justification: 'needs their answer', message: 'hello' });
+    expect(res.status).toBe(200);
+    expect(f.invited).toHaveLength(1);
+    noUserKinds(f.invited[0].causes);
+    expect(JSON.stringify(f.invited[0])).not.toContain(`${CONVO}:5`);
+    for (const s of f.sent) noUserKinds(s.options.provenance.causes);
+  });
+
+  it('merging, queueing and tagging causes cannot pick the refs up', async () => {
+    const f = await relayTurn();
+    const causes = causesForAsk(f.session);
+    noUserKinds(mergeCauses([causes, causes]));
+    noUserKinds(queueCauses([tagCauses([], causes)]));
+  });
+
+  it('a ref list is not a cause: the cause helpers drop it', () => {
+    const refs = [`${CONVO}:5`];
+    expect(mergeCauses([refs])).toBeNull();
+    expect(isUsersOwn(refs)).toBe(false);
+    expect(mergeCauses([[{ relayed_for: refs }]])).toBeNull();
+    // No cause kind was added for it.
+    expect(CAUSE_KINDS.some((k) => /relay/i.test(k))).toBe(false);
+  });
+});
+
+// index.js cannot be imported, so its side of the rule is pinned by source,
+// along with the rule that nothing else in the bridge reads these refs.
+describe('the refs are wired to the reply event and nowhere else', () => {
+  const root = new URL('../', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, root), 'utf8');
+  const index = read('index.js');
+  const NAMES = /relayed_for|[rR]elayedFor|requestsFor|noteRequest|noteRoomRequest|noteAnswered|turnRequestRefs|askedFor|causeRoomIds?\b/;
+
+  it('only the reply flush, the room tools, the registry and the helpers mention them', () => {
+    const files = ['index.js', ...readdirSync(new URL('lib/', root)).filter((f) => f.endsWith('.js')).map((f) => `lib/${f}`)];
+    const users = files.filter((f) => NAMES.test(read(f))).sort();
+    expect(users).toEqual(['index.js', 'lib/agent-chat.js', 'lib/agent-rooms.js', 'lib/turn-cause.js']);
+  });
+
+  it('index.js puts them on the reply\'s payload and passes them nowhere else', () => {
+    const lines = index.split('\n').filter((l) => NAMES.test(l) && !/^\s*\/\//.test(l));
+    expect(lines.map((l) => l.trim()).sort()).toEqual([
+      "import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';",
+      'answered: (roomId) => agentRooms.noteAnswered(roomId, key),',
+      "debug('relayedForReply failed:', e?.message);",
+      'flushingRelayedFor = null;',
+      'flushingRelayedFor = null;',
+      'flushingRelayedFor = relayedForReply(session);',
+      'flushingRelayedFor = relayedForReply(session);',
+      'function relayedForReply(session) {',
+      'if (!notice && flushingRelayedFor) payload.relayed_for = flushingRelayedFor;',
+      'let flushingRelayedFor = null;',
+      'requestsFor: (roomId) => agentRooms.requestsFor(roomId, key),',
+      'return replyRelayedFor(session, {',
+    ].sort());
+  });
+
+  it('the room tools only read the causes to remember the request', () => {
+    const chat = read('lib/agent-chat.js');
+    const lines = chat.split('\n').filter((l) => NAMES.test(l) && !/^\s*\/\//.test(l)).map((l) => l.trim());
+    // Never assigned to a session, a turn, a provenance or an invite.
+    for (const l of lines) expect(l).not.toMatch(/provenance|currentTurn|causes\s*[:=]|invite\(/);
+    expect(lines.filter((l) => l.startsWith('noteRoomRequest(')).length).toBe(4);
+  });
+
+  it('the helpers build no cause and write to no turn', () => {
+    const src = read('lib/turn-cause.js');
+    const tail = src.slice(src.indexOf('// --- Which requests a relayed answer belongs under'));
+    expect(tail.length).toBeGreaterThan(100);
+    const code = tail.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+    expect(code).not.toMatch(/\bcause\(|mergeCauses|mergeIntoTurn|beginTurn|tagCauses|\.causes\s*=|currentTurn\s*=|lastTurnCauses\s*=/);
+  });
+});
