@@ -470,6 +470,17 @@ describe('room-text redaction', () => {
       expect(guard.masked).toBe(true);
     }
   });
+  it.each([['session', '\n'], ['auth', '\t']])('checks a decoded tail in a space-separated --%s value', (key, control) => {
+    const text = JSON.stringify({ cmd: `x --${key} ab${control}FixtureSecret99` });
+    expect(createPublishRedactor({ env: {} })(text)).not.toContain('FixtureSecret99');
+    expect(JSON.parse(room()(text)).cmd).not.toContain('FixtureSecret99');
+  });
+  it.each(['x --session ab\nnext line here', '"session:" the alice one\nsee you'])('preserves prose after encoded control escapes: %s', (body) => {
+    expect(room()(body)).toBe(body);
+    const text = JSON.stringify({ body, next: 'ordinary' });
+    expect(room()(text)).toBe(text);
+    expect(outboundRedaction(room()).value({ body })).toEqual({ body });
+  });
   it.each(['session', 'auth', 'cookie', 'token'])('checks decoded credential tails after a quoted %s label', (key) => {
     for (const control of ['\n', '\r', '\t', '\b', '\f']) {
       const text = JSON.stringify({ body: `"${key}:" note${control}FixtureSecret99`, next: 'ordinary' });
