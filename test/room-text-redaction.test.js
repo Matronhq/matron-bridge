@@ -318,6 +318,27 @@ describe('room-text redaction', () => {
     const text = `${prefix}\npassword: "second-part\nfixture-tail"`;
     expect(room()(text)).not.toMatch(/FixtureFirst99|second-part|fixture-tail/);
   });
+  it.each(['TOKEN=fixturetoken ', '"token:" FixtureToken99 ', 'TOKEN="fixturetoken" '])('checks an overlapping unquoted password after %s', (prefix) => {
+    const text = `${prefix}PASSWORD=FixtureFirst99,fixture-tail`;
+    expect(room()(text)).not.toMatch(/FixtureFirst99|fixture-tail/);
+    const safe = JSON.parse(room()(JSON.stringify({ body: text, next: 'ordinary' })));
+    expect(safe.body).not.toMatch(/FixtureFirst99|fixture-tail/);
+    expect(safe.next).toBe('ordinary');
+  });
+  it('checks overlapping unquoted keys with bounded scanning work', () => {
+    const text = 'TOKEN=fixturetoken '.repeat(256) + 'PASSWORD=FixtureFirst99,fixture-tail';
+    const exec = RegExp.prototype.exec;
+    let scanned = 0;
+    const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (input) {
+      const result = exec.call(this, input);
+      scanned += result?.[0].length ?? 0;
+      return result;
+    });
+    let safe;
+    try { safe = room()(text); } finally { spy.mockRestore(); }
+    expect(safe).not.toMatch(/FixtureFirst99|fixture-tail/);
+    expect(scanned).toBeLessThan(text.length * 20);
+  });
   it.each(['password: FixtureSecret99', 'note password: FixtureSecret99'])('preserves JSON boundaries around %s', (body) => {
     const safe = JSON.parse(room()(JSON.stringify([body, 'ordinary'])));
     expect(safe[0]).not.toContain('FixtureSecret99');
