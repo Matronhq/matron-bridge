@@ -80,12 +80,21 @@ export const quotedClassificationCases = [
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const boundaryRegressionCases = [
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['', '"'].flatMap(keyQuote => ["'", '"'].map(valueQuote => ({
+    label: `multiline ${header} value with ${JSON.stringify([keyQuote, valueQuote])}`,
+    text: `${keyQuote}${header}${keyQuote}: ${valueQuote}ab\n${STRUCTURED_SECRET}${valueQuote}`,
+  })))),
+  ...['password', 'token', 'auth'].flatMap(key => ["'", '"'].map(quote => ({
+    label: `attached suffix after a quoted ${key} label value ${quote}`,
+    text: `"${key}:" ${quote}prefix${quote}${STRUCTURED_SECRET}`,
+  }))),
+  { label: 'quoted credential before an attached path suffix', text: '"auth:" "FixtureSecret99"\\src\\file.js' },
   { label: 'assignment after an embedded array', text: 'PASSWORD=before[123]TailFixture99', secrets: ['before', 'TailFixture99'] },
   { label: 'assignment after an embedded object', text: 'TOKEN=before{"ordinary":123}TailFixture99', secrets: ['before', 'TailFixture99'] },
   { label: 'adjacent shell header segments', text: "curl -H 'Authorization: Bearer 'FixtureSecret99 https://example.com/" },
   { label: 'encoded key inside a quoted assignment fragment', text: 'password: "prefix {"note":{},"to\\u006ben":"FixtureSecret99"}' },
   { label: 'header after a prose apostrophe', text: "Here's the command:\ncurl -H 'Authorization: Bearer 'FixtureSecret99 https://example.com/" },
-  ...["'-H' ", '"--header" ', '-H\n', "'--header='"].map(option => ({
+  ...["'-H' ", '"--header" ', '-H\n', "'--header='", '-H=', "'-H='"].map(option => ({
     label: `adjacent credential after header option ${JSON.stringify(option)}`,
     text: `curl ${option}'Authorization:'fixtureletters https://example.com/`,
     secrets: ['fixtureletters'],

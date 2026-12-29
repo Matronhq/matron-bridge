@@ -14,6 +14,12 @@ describe.each([false, true])('credential boundaries (room %s)', roomText => {
     expect(safe).not.toMatch(/before|TailFixture99/);
     expect(safe).toContain('\n{"next":"ordinary"}');
   });
+  it('preserves prose separated from an attached quoted-value suffix', () => {
+    const text = '"password:" "prefix"FixtureSecret99 ordinary trailing prose';
+    const safe = redact(text);
+    expect(safe).not.toContain(STRUCTURED_SECRET);
+    expect(safe).toContain(' ordinary trailing prose');
+  });
   it.each(['"prefix ', "'prefix "])(
     'retains nested field checks inside an enclosing quoted assignment %s', prefix => {
       const text = `password: ${prefix}[{"note":{}},{"to\\u006ben":"FixtureSecret99"}]`;
@@ -24,7 +30,7 @@ describe.each([false, true])('credential boundaries (room %s)', roomText => {
   it.each(["Here's a command: ", "A stray ' before\n", 'A stray " before\n'])(
     'checks adjacent header values after %s', prefix => {
       for (const option of ['-H ', '-H', '--header=', '--header   ', "'-H' ", '"--header" ',
-        "'-''H' ", '-sSH', '-H\n', '--header\r\n', '-H \\\n  ', "'--header='"]) {
+        "'-''H' ", '-sSH', '-H=', "'-H='", '-sSH=', '-H\n', '--header\r\n', '-H \\\n  ', "'--header='"]) {
         const text = `${prefix}curl ${option}'Authorization:'fixtureletters https://example.com/`;
         const safe = redact(text);
         expect(safe).not.toContain('fixtureletters');

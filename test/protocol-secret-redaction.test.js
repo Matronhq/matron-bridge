@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
+import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
 import { protocolRedactionCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
@@ -53,3 +54,11 @@ it('preserves ordinary Cookie prose in room mode', () => {
   const text = 'Cookie: the banner now closes on tap';
   expect(createPublishRedactor({ env: {}, roomText: true })(text)).toBe(text);
 });
+
+it.each(['"Authorization:"', "'-H''Authorization:'", '"Cookie:"'])(
+  'bounds repeated empty header labels %s', unit => {
+    const text = unit.repeat(Math.ceil(65536 / unit.length));
+    const started = performance.now();
+    redactProtocolSecrets(text, () => 'fixture');
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
