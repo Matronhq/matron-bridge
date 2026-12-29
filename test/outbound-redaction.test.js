@@ -58,7 +58,7 @@ function roomFixture({ local = false, role = 'owner', state = 'joined', known = 
     deliverLocalInvite: record('localInvite'), routeLocalRoomMessage: record('localMessage'), localAnswer: record('localAnswer'),
     publishSessionNotice: record('notice'), publishMuteCard: record('muteCard'), retireMuteCard: record('retireCard'),
   });
-  return { handlers, sent, rooms, session };
+  return { handlers, sent, rooms, session, publisher };
 }
 const roomCases = [
   ['remote message', 'chatSend', { message: SECRET }, {}],
@@ -119,6 +119,21 @@ describe('room egress', () => {
     f.rooms.record('room-a', { peerDeviceId: local ? 1 : 2, targetConvoId: 'convo-b' });
     masked(await f.handlers.chatStart({ roomId: 'session-a', target_convo_id: 'convo-b', message: SECRET, justification: 'Discuss' }), f.sent);
     expect(f.sent.some((s) => s.route === 'upsert')).toBe(false);
+  });
+  it.each([
+    ['chatSend', false], ['chatSend', true], ['chatStart', false], ['chatStart', true],
+  ])('rechecks send permission after looking up peer mutes for %s (local=%s)', async (method, local) => {
+    const f = roomFixture({ local });
+    f.rooms.record('room-a', { peerDeviceId: local ? 1 : 2, targetConvoId: 'convo-b' });
+    f.rooms.setPeerMuted('room-a', true, { who: 'box-b', reason: 'Busy' });
+    const fetch = f.publisher.fetchSnapshot;
+    f.publisher.fetchSnapshot = async () => {
+      f.rooms.setState('room-a', 'left');
+      return fetch();
+    };
+    const result = await f.handlers[method]({ roomId: 'session-a', room_id: 'room-a', target_convo_id: 'convo-b', message: 'Hello', justification: 'Discuss' });
+    expect(result.status).toBe(409);
+    expect(f.sent).toEqual([]);
   });
   it.each([false, true])('checks old peer mute reasons before sending (failure=%s)', async (fail) => {
     const f = roomFixture({ redactor: fail ? (v) => v === SECRET ? broken() : v : redact() });
