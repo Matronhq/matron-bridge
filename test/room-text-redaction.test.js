@@ -22,6 +22,14 @@ describe('room-text redaction', () => {
       expect(room()(assignment)).toContain('[REDACTED:');
     }
   });
+  it.each(['session', 'auth', 'cookie'])('checks %s credentials after an unmatched quote and space', (key) => {
+    const value = 'Abcd1234Efgh56';
+    const text = `${key}:" ${value}`;
+    expect(room()(text)).not.toContain(value);
+    expect(createPublishRedactor({ env: {} })(text)).not.toContain(value);
+    const prose = `${key}:" ordinary prose remains readable`;
+    expect(room()(prose)).toBe(prose);
+  });
   it('masks a UUID after session and leaves a time range alone', () => {
     const uuid = '12345678-1234-4321-8123-123456789abc';
     expect(room()(`session: ${uuid}`)).not.toContain(uuid);
