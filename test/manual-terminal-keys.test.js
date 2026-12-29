@@ -227,9 +227,7 @@ describe('wiring', () => {
     expect(terminal).toContain('TEXT_AWAITS_ENTER_NOTICE');
   });
 
-  it('a screen counts as seen only after its reply was sent', () => {
-    const sent = route.indexOf('await journalSessionCommandCtx(session).sendReply(reply);');
-    expect(sent).toBeGreaterThan(0);
-    expect(route.indexOf('if (shown) seen.value = shown;')).toBeGreaterThan(sent);
+  it('the reply is sent from inside the command, which holds the next one back meanwhile', () => {
+    expect(route).toContain('send: (reply) => journalSessionCommandCtx(session).sendReply(reply),');
   });
 });

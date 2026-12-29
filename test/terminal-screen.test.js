@@ -56,6 +56,13 @@ describe('screenTextForChat, harder cases', () => {
     expect(text.split('\n').at(-1)).toBe('next command');
   });
 
+  it('leaves out the rest of a secret whose first row gives it away alone', () => {
+    const token = `ghp_${'a1B2'.repeat(20)}`;
+    const text = screenTextForChat([token.slice(0, 60), token.slice(60), 'next command']);
+    expect(text).not.toContain('a1B2');
+    expect(text.split('\n').at(-1)).toBe('next command');
+  });
+
   it('keeps ordinary rows that only sit next to each other', () => {
     const rows = ['  1. Claude account with subscription', '  2. Anthropic Console account', '', '  esc to cancel'];
     expect(screenTextForChat(rows)).toBe(rows.join('\n'));

@@ -71,14 +71,9 @@ function fakeTerminal({ rows = ['Pick:', '❯ 1. Yes', '  2. No'], next = ['done
   return t;
 }
 const acted = (t) => t.log.filter(([what]) => what !== 'refusal?');
-// As the bridge runs one: the reply is sent, then the screen it showed counts
-// as seen.
-const run = async (text, opts) => {
-  const seen = opts.seen || { value: null };
-  const { reply, shown } = await runScreenCommand(classifyScreenCommand(text), { owner: true, ...opts, seen });
-  if (shown) seen.value = shown;
-  return reply;
-};
+const run = (text, opts) => runScreenCommand(classifyScreenCommand(text), {
+  owner: true, seen: { value: null }, send: async () => {}, ...opts,
+});
 
 describe('runScreenCommand', () => {
   it('shows the screen in a code block', async () => {
@@ -173,12 +168,27 @@ describe('runScreenCommand', () => {
   it('counts a screen as seen only once its reply has been sent', async () => {
     const terminal = fakeTerminal();
     const seen = { value: null };
-    // The reply was never sent: nothing is recorded.
-    const { shown } = await runScreenCommand(classifyScreenCommand('!screen'), { owner: true, terminal, seen });
-    expect(shown).toMatch(/^[0-9a-f]{64}$/);
+    // The reply could not be sent: nothing is recorded.
+    const send = async () => { throw new Error('offline'); };
+    await expect(run('!screen', { terminal, seen, send })).rejects.toThrow('offline');
     expect(seen.value).toBeNull();
+    expect(seen.busy).toBe(false);
     expect(await run('!keys enter', { terminal, seen })).toContain(SCREEN_CHANGED_NOTICE);
     expect(acted(terminal)).toEqual([]);
+  });
+
+  it('holds the next command back until the reply has been sent', async () => {
+    const terminal = fakeTerminal();
+    const seen = { value: null };
+    let sent;
+    const first = run('!screen', { terminal, seen, send: () => new Promise((r) => { sent = r; }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(await run('!keys enter', { terminal, seen })).toBe(STILL_RUNNING_NOTICE);
+    expect(seen.value).toBeNull();
+    sent();
+    await first;
+    await run('!keys enter', { terminal, seen });
+    expect(acted(terminal)).toEqual([['keys', ['enter']]]);
   });
 
   it('runs one at a time: a second command sent before the first reply does nothing', async () => {

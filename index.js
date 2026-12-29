@@ -10119,7 +10119,9 @@ async function handleCommand(roomId, text, sendReply) {
         // A prompt the bridge could not read may be that picker too, and
         // whatever it is, the command would be typed into it. An Esc that
         // Claude has not confirmed yet counts the same.
-        if (session.iv.alive && session.pendingUnclassifiedPrompt) {
+        // (Mid-resume the command is parked below, and typed only once the
+        // screen is idle.)
+        if (session.iv.alive && session.pendingUnclassifiedPrompt && !session._awaitingInputReady) {
           await sendReply(`Claude is showing a prompt, so /${cmdWord} was not typed. Send !screen to see it, or !esc to cancel it, then send /${cmdWord} again.`);
           break;
         }
@@ -10737,15 +10739,12 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
   const screenCommand = classifyScreenCommand(trimmed);
   if (screenCommand) {
     journalPublisher.flushCursor();
-    const seen = session._screenSeen ||= { value: null, busy: false };
-    const { reply, shown } = await runScreenCommand(screenCommand, {
+    await runScreenCommand(screenCommand, {
       owner: typedByOwner({ bridgeOrigin, causes }),
       terminal: screenTerminalFor(session),
-      seen,
+      seen: session._screenSeen ||= { value: null, busy: false },
+      send: (reply) => journalSessionCommandCtx(session).sendReply(reply),
     });
-    await journalSessionCommandCtx(session).sendReply(reply);
-    // Seen only now that the chat has it: keys are pressed on that screen alone.
-    if (shown) seen.value = shown;
     // Handled here like a bridge command: never sent on to the agent.
     return;
   }

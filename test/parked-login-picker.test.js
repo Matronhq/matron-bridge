@@ -95,9 +95,14 @@ describe('wiring', () => {
 
   it('no account command is typed into a prompt the bridge could not read', () => {
     const login = source.slice(source.indexOf("case '!login':"), source.indexOf("case '!effort':"));
-    const guard = login.indexOf('if (session.iv.alive && session.pendingUnclassifiedPrompt) {');
+    const guard = login.indexOf('if (session.iv.alive && session.pendingUnclassifiedPrompt && !session._awaitingInputReady) {');
     expect(guard).toBeGreaterThan(0);
     expect(guard).toBeLessThan(login.indexOf('session.iv.sendText(`/${cmdWord}`)'));
     expect(guard).toBeLessThan(login.indexOf('session._postReadySlashCommand = `/${cmdWord}`'));
+  });
+
+  it('a /login already parked behind a prompt says it is queued, not to send it again', () => {
+    const login = source.slice(source.indexOf("case '!login':"), source.indexOf("case '!effort':"));
+    expect(login).toContain('is queued, but Claude is showing a prompt first. Send !screen to see it, or !esc to cancel it.');
   });
 });
