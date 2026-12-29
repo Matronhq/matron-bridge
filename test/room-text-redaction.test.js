@@ -510,6 +510,37 @@ describe('room-text redaction', () => {
       expect(room()(text)).toBe(text);
     }
   });
+  it.each(['session', 'auth', 'cookie'])('checks quoted --%s control escapes at the verified JSON depth', (key) => {
+    for (const quote of ['"', "'"]) {
+      for (const separator of ['=', ' ']) {
+        for (const control of ['\n', '\r', '\t', '\b', '\f']) {
+          let text = `tool --${key}${separator}${quote}ab${control}FixtureSecret99${quote}`;
+          for (let depth = 0; depth < 4; depth++) {
+            text = JSON.stringify({ body: text, next: 'ordinary' });
+            expect(createPublishRedactor({ env: {} })(text)).not.toContain('FixtureSecret99');
+            const safe = room()(text);
+            expect(safe).not.toContain('FixtureSecret99');
+            let inner = safe;
+            for (let layer = 0; layer <= depth; layer++) {
+              const parsed = JSON.parse(inner);
+              expect(parsed.next).toBe('ordinary');
+              inner = parsed.body;
+            }
+            expect(inner).toContain('[REDACTED:');
+          }
+        }
+      }
+    }
+  });
+  it.each(['session', 'auth', 'cookie'])('preserves quoted --%s paths and prose through nested JSON layers', (key) => {
+    for (const value of ['C:\\temp99', 'folder\\temp99', 'ordinary prose']) {
+      let text = `tool --${key}='${value}'`;
+      for (let depth = 0; depth < 4; depth++) {
+        text = JSON.stringify({ body: text, next: 'ordinary' });
+        expect(room()(text)).toBe(text);
+      }
+    }
+  });
   it.each(['token', 'password', 'session'])('preserves inner JSON fields when masking an unquoted --%s value', (key) => {
     const inner = JSON.stringify({ body: `tool --${key}=FixtureSecret99`, next: 'ordinary' });
     const input = { does: inner, next: 'outer' };
