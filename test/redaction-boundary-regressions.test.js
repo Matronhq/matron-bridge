@@ -89,6 +89,15 @@ it('keeps room prose after an ordinary quoted session label value', () => {
   expect(createPublishRedactor({ env: {}, roomText: true })(text)).toBe(text);
 });
 
+it.each(['Cookie: the banner\nnow closes on tap', 'Session: the fix is done\nall tests pass', 'Auth: the design\nis ready'])(
+  'keeps ordinary encoded multiline room prose %s', text => {
+    const redact = createPublishRedactor({ env: {}, roomText: true });
+    for (let depth = 0; depth < 2; depth++) {
+      text = JSON.stringify({ body: text, next: 'outer ordinary' });
+      expect(redact(text)).toBe(text);
+    }
+  });
+
 it.each(['session', 'auth', 'cookie'])('preserves an ordinary attached path after quoted %s prose', key => {
   const redact = createPublishRedactor({ env: {}, roomText: true });
   const text = `"${key}:" "prefix"src${'\\'.repeat(4)}lib${'\\'.repeat(4)}file.js`;

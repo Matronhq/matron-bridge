@@ -92,6 +92,17 @@ export const quotedClassificationCases = [
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const boundaryRegressionCases = [
+  ...['', 'curl -H ', 'curl --header ', 'wget --header ', 'curl -H='].flatMap(lead => ['Authorization', 'Proxy-Authorization'].flatMap(header => ["'", '"'].map(quote => {
+    const other = quote === "'" ? '"' : "'";
+    return {
+      label: `overlapping header quotes before a multiline credential ${JSON.stringify([lead, header, quote])}`,
+      text: `${lead}${header}: Bearer${other}s ${quote}p${other}prefix\n${STRUCTURED_SECRET}${quote}\nordinary next line`,
+    };
+  }))),
+  ...['', 'curl -H ', 'curl --header ', 'wget --header ', 'curl -H='].flatMap(lead => ['Cookie', 'cookie'].map(header => ({
+    label: `encoded multiline cookie prefix before a credential ${JSON.stringify([lead, header])}`,
+    text: JSON.stringify({ body: `${lead}${header}: Bearer'p\nX' ${STRUCTURED_SECRET}\nordinary next line`, next: 'outer ordinary' }),
+  }))),
   ...['curl -H ', 'curl --header ', 'wget --header '].flatMap(lead => ['Authorization', 'authorization'].flatMap(header => ["'", '"'].flatMap(quote => ['Bearer', 'Bearer X'].map(prefix => ({
     label: `separate header value after an option ${JSON.stringify([lead, header, quote, prefix])}`,
     text: `${lead}${header}: ${quote}${prefix}${quote} ${STRUCTURED_SECRET}\nordinary next line`,
