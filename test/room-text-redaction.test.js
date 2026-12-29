@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { createOutboundRedactor, protectOutboundHandlers } from '../lib/outbound-redaction.js';
 
@@ -110,6 +110,26 @@ describe('room-text redaction', () => {
     const safe = room()(`${scheme}://app:"fixtureword@example.com/db`);
     expect(safe).not.toContain('fixtureword');
     expect(safe).toContain('[REDACTED:');
+  });
+  it.each(['https://', 'postgres://host"/'].flatMap((prefix) =>
+    ['', 'example.com/path?email=alice@example.com', 'postgres://app:fixtureword@example.com/db'].map((suffix) => [prefix, suffix]),
+  ))('bounds parsing work for repeated %s with suffix %s', (prefix, suffix) => {
+    const text = prefix.repeat(512) + suffix;
+    const redact = room();
+    const NativeURL = globalThis.URL;
+    let parsedCharacters = 0;
+    vi.stubGlobal('URL', class extends NativeURL {
+      constructor(input, base) {
+        parsedCharacters += input.length;
+        super(input, base);
+      }
+    });
+    try {
+      const safe = redact(text);
+      expect(parsedCharacters).toBeLessThanOrEqual(text.length * 4);
+      if (suffix.includes('fixtureword')) expect(safe).not.toContain('fixtureword');
+      else expect(safe).toBe(text);
+    } finally { vi.unstubAllGlobals(); }
   });
   it.each(['array', 'nested-array', 'spaced-key'])('bounds every JSON string in %s values', (shape) => {
     const uri = 'https://app:fixtureword@example.com/';
