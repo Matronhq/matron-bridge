@@ -92,6 +92,10 @@ export const quotedClassificationCases = [
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const boundaryRegressionCases = [
+  ...['', 'curl -H '].flatMap(lead => ['Authorization', 'Proxy-Authorization'].flatMap(header => ["'", '"'].flatMap(quote => ["header isn't set", "the user's token"].map(prefix => ({
+    label: `contraction before a multiline header credential ${JSON.stringify([lead, header, quote, prefix])}`,
+    text: `${lead}${header}: ${prefix} ${quote}p\n${STRUCTURED_SECRET}${quote}\nordinary next line`,
+  }))))),
   ...['', 'curl -H ', 'curl --header ', 'wget --header ', 'curl -H='].flatMap(lead => ['Authorization', 'Proxy-Authorization'].flatMap(header => ["'", '"'].map(quote => {
     const other = quote === "'" ? '"' : "'";
     return {

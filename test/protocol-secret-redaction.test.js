@@ -66,6 +66,25 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
       expect(redact(text)).toContain(`\n${STRUCTURED_SECRET}`);
     }
   });
+  it.each([
+    "The Authorization: header isn't set, so the call fails.",
+    "Cookie: sid=abc; it's the session cookie",
+    "Authorization: (don't paste it)",
+    "Authorization: the user's token",
+    "Authorization: that's why it 401s",
+    "Authorization: Here's the log",
+    "Authorization: Bearer prefix'unfinished",
+    'Authorization: Bearer prefix"unfinished',
+  ])('keeps following prose after %s', firstLine => {
+    for (const later of ['Second line.', "Second line.\nThird line, it's fine.\nFourth line."]) {
+      const text = `${firstLine}\n${later}`;
+      const raw = redact(text);
+      expect(raw).toContain(`\n${later}`);
+      const json = JSON.parse(redact(JSON.stringify({ body: text, next: 'outer ordinary' })));
+      expect(json.body).toContain(`\n${later}`);
+      expect(json.next).toBe('outer ordinary');
+    }
+  });
   it('does not let a marker from another header exempt a quoted label', () => {
     const header = 'Authorization: FixtureHeader99';
     const marker = redact(header).match(/\[REDACTED:[^\]]+\]/)[0];
