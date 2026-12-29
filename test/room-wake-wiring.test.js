@@ -42,15 +42,15 @@ describe('rooms survive session teardown', () => {
 
   it('a refusal that arrives after its session ended is logged, without the message', () => {
     const warn = vi.fn();
-    const deliver = vi.fn();
+    const deliver = vi.fn(() => true);
     const refuse = new Function('console', 'agentRooms', 'guardRoomMetadata', 'roomDelivery',
       `${fnBody('journalNotifyRoomMessageRefusal').split('\n}\n')[0]}\n}\nreturn journalNotifyRoomMessageRefusal;`,
     )({ warn }, new Map(), () => ({ title: 'Room' }), { deliver });
     refuse({ alive: false }, 'room-a', 'That message is too long: over 300 lines.');
-    expect(warn).toHaveBeenCalledExactlyOnceWith('[journal] room room-a: a message was refused after its session ended: That message is too long: over 300 lines.');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('[journal] room room-a: a message was refused after its session ended');
     expect(deliver).not.toHaveBeenCalled();
     refuse({ alive: true, roomId: '!s' }, 'room-a', 'That message is too long: over 300 lines.');
-    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.anything(), '!s', expect.objectContaining({ refusal: true }));
     expect(warn).toHaveBeenCalledOnce();
   });
 

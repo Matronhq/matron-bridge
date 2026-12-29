@@ -13198,6 +13198,7 @@ function flushRoomInbox(session) {
   // for. Zero means there was no queued batch, so there is nothing to close
   // and no notice to publish (the ordinary idle path never queued anything).
   const queued = roomDelivery.pendingCount(session.roomId);
+  const queuedRefusals = roomDelivery.pendingRefusalCount(session.roomId);
   const flushed = roomDelivery.flush(session, session.roomId);
   // null: another person's turn is waiting for a running turn to end, or
   // the box is locked; the messages stay queued for the next seam (or the
@@ -13207,7 +13208,8 @@ function flushRoomInbox(session) {
   // room go in separate turns, so some may still be waiting (they get their
   // own 📨 at the next turn end).
   const sent = queued - roomDelivery.pendingCount(session.roomId);
-  const flushLine = flushed ? formatRoomDeliveredNotice(sent) : formatRoomDeliveryFailedNotice(sent);
+  const flushLine = flushed ? formatRoomDeliveredNotice(sent)
+    : formatRoomDeliveryFailedNotice(sent, queuedRefusals - roomDelivery.pendingRefusalCount(session.roomId));
   // A failed delivery stays a full-width warning.
   journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }) : null);
 }
@@ -13395,8 +13397,8 @@ const roomReplyWaiters = createRoomReplyWaiters();
 // bind exactly one session per bridge, so the composite key changes nothing
 // for them. NUL cannot appear in either id.
 const replyWaiterKey = (chatRoomId, sessionKey) => `${chatRoomId}\u0000${sessionKey || ''}`;
-function awaitRoomMessage(chatRoomId, ms, sessionKey) {
-  return roomReplyWaiters.await(replyWaiterKey(chatRoomId, sessionKey), ms);
+function awaitRoomMessage(chatRoomId, ms, sessionKey, signal) {
+  return roomReplyWaiters.await(replyWaiterKey(chatRoomId, sessionKey), ms, signal);
 }
 
 // Router seam: a journal frame in an active room convo lands here instead of
@@ -14114,14 +14116,18 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
 
 function journalNotifyRoomMessageRefusal(session, roomId, body) {
   if (!session.alive) {
-    console.warn(`[journal] room ${roomId}: a message was refused after its session ended: ${body}`);
+    console.warn(`[journal] room ${roomId}: a message was refused after its session ended`);
     return;
   }
   const metadata = guardRoomMetadata(agentRooms.get(roomId), body);
-  roomDelivery.deliver(session, session.roomId, {
+  const delivered = roomDelivery.deliver(session, session.roomId, {
     roomId, roomTitle: metadata.blocked ? null : metadata.title,
-    from: 'bridge', body, at: Date.now(), cause: null,
+    from: 'bridge', body, at: Date.now(), cause: null, refusal: true,
   });
+  if (!delivered) {
+    console.warn(`[journal] room ${roomId}: couldn't deliver a message refusal to its session`);
+    journalPublishNotice(journalConvoIdFor(session), formatRoomDeliveryFailedNotice(1, 1));
+  }
 }
 
 // A local diagnostic is never a peer reply and must not resolve its waiter.
@@ -14407,14 +14413,14 @@ function journalEvictConvoInput(session) {
   // published against them, and clearing the inbox silently would leave it
   // hanging forever with no delivered/failed line to close it — the exact
   // never-resolving indicator this feature exists to avoid (Bugbot, #197).
-  // Counted before the drop, and reported through the same failed notice the
-  // refused-inject path uses, because it is the same outcome: not delivered,
-  // still durable in the room, recoverable with agent_chat_read.
+  // Counted before the drop so the notice can distinguish the room's
+  // durable messages from local refusals.
   const strandedRoomMessages = roomDelivery.pendingCount(session?.roomId);
+  const strandedRefusals = roomDelivery.pendingRefusalCount(session?.roomId);
   roomDelivery.dropSession(session?.roomId);
   const convoId = journalConvoIdFor(session);
   if (strandedRoomMessages && convoId) {
-    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));
+    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages, strandedRefusals));
   }
   if (convoId) {
     journalInputConsumer.evictConvo(convoId, {

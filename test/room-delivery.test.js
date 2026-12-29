@@ -746,6 +746,16 @@ describe('dropRoom', () => {
     expect(delivery.pendingCount('!s')).toBe(1);
   });
 
+  it('keeps a queued refusal when its room is muted', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    delivery.deliver(busy, '!s', msg('r1', 'peer message'));
+    delivery.deliver(busy, '!s', { ...msg('r1', 'Split it and send it again.'), from: 'bridge', refusal: true });
+    expect(delivery.dropRoom('!s', 'r1')).toBe(1);
+    expect(delivery.flush(idle, '!s')).toBe(true);
+    expect(injectTurn.mock.calls.at(-1)[1]).toContain('Split it and send it again.');
+    expect(injectTurn.mock.calls.at(-1)[1]).not.toContain('peer message');
+  });
+
   it("clears the room's eviction counter, so no \"earlier messages omitted\" footnote survives it", () => {
     const { delivery, injectTurn } = makeDelivery();
     // Overflow MAX_PENDING for one room so its omitted-counter is non-zero…
