@@ -1,6 +1,10 @@
 // Synthetic inputs shared by the chat publication and room delivery tests.
 export const STRUCTURED_SECRET = 'FixtureSecret99';
 export const structuredRedactionCases = [
+  ...['session', 'auth', 'cookie'].flatMap(key => ['array', 'object'].map(kind => ({
+    label: `${key} ${kind} value`,
+    text: JSON.stringify({ [key]: kind === 'array' ? [STRUCTURED_SECRET] : { value: STRUCTURED_SECRET }, next: 'outer ordinary' }),
+  }))),
   ...['password', 'token', 'auth', 'session', 'api_key', 'token:'].map((key) => ({
     label: `nested ${key} field`,
     text: JSON.stringify({ body: JSON.stringify({ [key]: STRUCTURED_SECRET, next: 'inner ordinary' }), next: 'outer ordinary' }),
@@ -59,6 +63,10 @@ export const yamlContinuationCases = ['session', 'auth', 'cookie', '_session', '
 export const labelContinuationCases = [
   ...['token', 'password', 'session', 'auth', 'cookie'].map(key => ({ label: `multiline quoted ${key} label`, text: `"${key}:"\n'ab\n${STRUCTURED_SECRET}'` })),
   ...['session', 'auth'].map(key => ({ label: `bare ${key} comma value`, text: `${key}: svc,${STRUCTURED_SECRET}` })),
+  ...['session', 'auth', 'token', 'secret'].map(key => ({ label: `bare ${key} comma and space`, text: `${key}: svc, ${STRUCTURED_SECRET}` })),
+  { label: 'strict punctuation suffix', text: `token: short,${STRUCTURED_SECRET}` },
+  { label: 'multiline curl login', text: `curl --user 'alice:fixture\n${STRUCTURED_SECRET}' https://example.com/` },
+  { label: 'multiline curl header', text: `curl -H 'Authorization: Digest username="alice",\n response="${STRUCTURED_SECRET}"' https://example.com/` },
   { label: 'cookie argument after a word', text: `tool --cookie a ${STRUCTURED_SECRET}` },
   { label: 'emphasized auth in chat', text: `__auth:__ ${STRUCTURED_SECRET}` },
 ];

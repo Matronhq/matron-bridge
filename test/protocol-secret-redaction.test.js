@@ -39,6 +39,14 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
     const text = 'id -u\nprogram --user alice\ncurl -I https://example.com/';
     expect(redact(text)).toBe(text);
   });
+  it('does not let a marker from another header exempt a quoted label', () => {
+    const header = 'Authorization: FixtureHeader99';
+    const marker = redact(header).match(/\[REDACTED:[^\]]+\]/)[0];
+    const label = `"Authorization:" ${marker} TailFixture99`;
+    for (const text of [`${header}\n${label}`, JSON.stringify({ first: header, second: label }), `${header}\n"Authorization:"${marker} TailFixture99 " stray`]) {
+      expect(redact(text)).not.toContain('TailFixture99');
+    }
+  });
 });
 
 it('preserves ordinary Cookie prose in room mode', () => {
