@@ -478,8 +478,24 @@ describe('room-text redaction', () => {
       }
     }
   });
+  it.each([
+    'curl --cookie lang=en,sid=FixtureSecret99 https://example.com/',
+    'curl --cookie=lang=en,sid=FixtureSecret99 https://example.com/',
+    'tool --session=v2,FixtureSecret99',
+    'tool --auth=svc,FixtureSecret99',
+  ])('checks CLI credential tails after ordinary prefixes: %s', (fixture) => {
+    for (const punctuation of [',', ';']) {
+      const text = fixture.replace(',', punctuation);
+      expect(createPublishRedactor({ env: {} })(text)).not.toContain('FixtureSecret99');
+      expect(room()(text)).not.toContain('FixtureSecret99');
+      const safe = JSON.parse(room()(JSON.stringify({ body: text, next: 'ordinary' })));
+      expect(safe.body).not.toContain('FixtureSecret99');
+      expect(safe.next).toBe('ordinary');
+      if (fixture.startsWith('curl')) expect(safe.body).toContain('https://example.com/');
+    }
+  });
   it.each(['session', 'auth', 'cookie'])('preserves ordinary bare --%s tokens and their following prose', (key) => {
-    for (const value of ['ordinary', 'ordinary,prose', 'C:\\Users\\fixture\\x.txt', 'src\\lib\\x.js']) {
+    for (const value of ['ordinary', 'ordinary,prose', 'enabled,secure', 'C:\\Users\\fixture\\x.txt', 'src\\lib\\x.js']) {
       let text = `tool --${key}=${value} next line here`;
       for (let depth = 0; depth < 4; depth++) {
         expect(room()(text)).toBe(text);
