@@ -7,7 +7,11 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
   it.each(protocolRedactionCases)('checks $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
     const safe = redact(text);
     for (const value of secrets) expect(safe).not.toContain(value);
-    if (text.includes('https://example.com/')) expect(safe).toContain('https://example.com/');
+    const command = text.startsWith('{') ? JSON.parse(text).body : text;
+    if (command.startsWith('curl ')) {
+      const checkedCommand = text.startsWith('{') ? JSON.parse(safe).body : safe;
+      expect(checkedCommand).toMatch(/ https:\/\/example\.com\/$/);
+    }
   });
   it.each(['Authorization', 'Proxy-Authorization', 'Cookie', 'Set-Cookie'])('checks a JSON %s property', header => {
     const text = JSON.stringify({ [header]: `sid=${STRUCTURED_SECRET}; other=${STRUCTURED_SECRET}`, next: 'ordinary' });

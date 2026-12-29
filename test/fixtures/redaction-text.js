@@ -51,4 +51,9 @@ export const filenameTokenCases = ['session', 'auth', 'cookie'].flatMap(key => [
   text: `tool --${key}=${STRUCTURED_SECRET}${suffix}`,
 }))).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
-export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases];
+export const yamlContinuationCases = ['session', 'auth', 'cookie', '_session', '_auth', '_cookie'].flatMap(key => ['ordinary introduction', '# a comment', '`', '-', 'p4ss,'].map(first => ({
+  label: `YAML ${key} after ${JSON.stringify(first)}`,
+  text: `${key}: |\n  ${first}\n  ${STRUCTURED_SECRET}\nnext: ordinary`,
+})));
+
+export const publicationRedactionCases = [...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases];
