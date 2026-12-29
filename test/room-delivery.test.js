@@ -684,6 +684,11 @@ describe('the queued-state notices', () => {
     expect(formatRoomDeliveryFailedNotice(1)).toContain("1 queued message to this chat — it's still in the room");
     expect(out).toContain("2 queued messages to this chat — they're still in the room");
   });
+
+  it('a refusal that cannot be delivered says why it was refused and what to do', () => {
+    expect(formatRoomDeliveryFailedNotice(1, 1)).toBe("⚠️ Couldn't deliver 1 message refusal to this chat. The rejected message was never posted to the room, because it was over 300 lines or 16,000 characters. Split it and send it again.");
+    expect(formatRoomDeliveryFailedNotice(2, 2)).toBe("⚠️ Couldn't deliver 2 message refusals to this chat. The rejected messages were never posted to the room, because they were over 300 lines or 16,000 characters. Split them and send them again.");
+  });
 });
 
 // Mute (2026-08-19): a muted member's session takes NO room frames at all.
