@@ -364,6 +364,13 @@ describe('createAgentSpawnHandlers', () => {
       expect(notAMission).toHaveBeenCalledWith(12);
     });
 
+    it('no_mission with nothing known about the number does not say who can see it', async () => {
+      const { handlers, sent } = mk({ numbers: { notAMission: async () => null, isVisibleMission: async () => false } });
+      const p = handlers.sessionStart({ ...good, mission: 99 });
+      handlers.onOpError({ code: 'no_mission', ref: sent[0].request_id, detail: 'x' });
+      expect((await p).body.error).toBe('no mission #99 was found: check the number with search or mission_list. Nothing was sent to the user');
+    });
+
     it('no_mission for a mission this session can see says it is the box that cannot take it', async () => {
       const { handlers, sent } = mk({ numbers: { notAMission: async () => null, isVisibleMission: async () => true } });
       const p = handlers.sessionStart({ ...good, mission: 7 });

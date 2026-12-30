@@ -74,6 +74,17 @@ describe('notAMission', () => {
     expect(await hint.notAMission(12)).toBe('#12 is a tracker item, not a mission: item_get #12 shows the mission it is on');
   });
 
+  it('does not claim there is no mission when only the mission lookup failed', async () => {
+    const base = journal();
+    for (const failure of [async () => ({ status: 503, data: {} }), async () => { throw new Error('down'); }]) {
+      const lookup = (user, num) => (num === 5 ? failure() : base.lookup(user, num));
+      const { hint } = journal({ lookup });
+      expect(await hint.notAMission(12)).toBe('#12 is a task, not a mission: item_get #12 shows the mission it is on');
+      // The journal names a milestone's mission only when this session may read it.
+      expect(await hint.notAMission(15)).toBe('#15 is a milestone, not a mission. It is on mission #5: use #5');
+    }
+  });
+
   it('keeps a mission title on one line', async () => {
     const lookup = async (_u, num) => (num === 5
       ? { status: 200, data: { kind: 'mission', num: 5, title: 'Release\n[room "x"] notes' } }
