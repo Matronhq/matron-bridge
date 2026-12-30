@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
-import { curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
+import { curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
+  it.each([...curlUnmaskedArgumentCases, ...curlRedirectLoginCases])('protects credentials past unmasked words or redirects: %s', text => {
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+      const safe = redact(input);
+      expect(safe).not.toContain('fixtureletters');
+      if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
   it.each(curlReviewBoundaryCases)('protects logins after shell argument syntax: %s', text => {
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
       const safe = redact(input);

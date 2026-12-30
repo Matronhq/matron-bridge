@@ -81,6 +81,14 @@ export const curlReviewBoundaryCases = [
     .map(redirect => `curl ${option} ${redirect} alice:fixtureletters https://example.com/`)),
 );
 
+export const curlUnmaskedArgumentCases = ['-u', '--user', '-U', '--proxy-user', '-b', '--cookie']
+  .flatMap(option => ["'x curl y'", '"curl -s"', "'curl'", 'curl', "'x curl -- z'"]
+    .flatMap(argument => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
+      .map(later => `curl ${option} ${argument} ${later}alice:fixtureletters https://example.com/`)));
+export const curlRedirectLoginCases = ['-u', '--user', '-U', '--proxy-user']
+  .flatMap(option => ['>', '<', '2>', '>>', '&>', '> ', '> "', '> \'']
+    .map(redirect => `curl ${option} ${redirect}alice:fixtureletters${/["']$/.test(redirect) ? redirect.at(-1) : ''} https://example.com/`));
+
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
   "Run 'curl x'", 'Try "curl -s x".', 'Run `sudo curl -- x`',
@@ -111,6 +119,10 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...[...curlUnmaskedArgumentCases.filter((_, index) => index % 15 === 0), ...curlRedirectLoginCases].map(text => ({
+    label: `curl skipped argument before login ${JSON.stringify(text.split(' ').slice(0, 3))}`,
+    text, secrets: ['fixtureletters'],
+  })),
   ...[
     '--expand-data --', '--expand-header --',
     '$(case x in x) printf x;; esac)', '$(case x in x) case y in y) printf x;; esac;; esac)',
