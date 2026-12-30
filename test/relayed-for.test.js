@@ -70,6 +70,19 @@ describe('turnRequestRefs', () => {
     expect(got).toHaveLength(RELAYED_FOR_MAX);
     expect(got.at(-1).ref).toBe(`${CONVO}:${RELAYED_FOR_MAX + 3}`);
   });
+
+  it('newest means by the user message\'s time: the turn\'s own new request is never the one cut', () => {
+    const now = Date.now();
+    const older = Array.from({ length: RELAYED_FOR_MAX }, (_, i) => q(`${CONVO}:${i + 1}`, now - (RELAYED_FOR_MAX - i) * 1000));
+    const mine = { ...userMessageCause(CONVO, 99), at: now };
+    const got = refsOf(turnRequestRefs([mine, roomMessageCause('r1', 1)], { convoId: CONVO, requestsFor: () => older }));
+    expect(got).toHaveLength(RELAYED_FOR_MAX);
+    expect(got.at(-1)).toBe(`${CONVO}:99`);
+    expect(got).not.toContain(`${CONVO}:1`);
+    // The same when the room hands its requests back out of order.
+    const shuffled = refsOf(turnRequestRefs([roomMessageCause('r1', 1)], { convoId: CONVO, requestsFor: () => [...older].reverse() }));
+    expect(shuffled).toEqual(refsOf(older));
+  });
 });
 
 describe('replyRelayedFor', () => {
@@ -112,7 +125,20 @@ describe('replyRelayedFor', () => {
     const session = {};
     beginTurn(session, [roomMessageCause('r1', 7), roomMessageCause('r2', 3)]);
     replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }, answered));
-    expect(answered.mock.calls).toEqual([['r1']]);
+    expect(answered.mock.calls).toEqual([['r1', [`${CONVO}:5`]]]);
+  });
+
+  it('a request the turn itself names is not counted as answered by the room', () => {
+    // The session read the room and asked it in the user's own turn: the
+    // room has said nothing about this request yet.
+    const answered = vi.fn();
+    const session = {};
+    beginTurn(session, [userMessageCause(CONVO, 5), roomMessageCause('r1', 7)]);
+    expect(replyRelayedFor(session, opts({ r1: [`${CONVO}:5`] }, answered))).toBeNull();
+    expect(answered).not.toHaveBeenCalled();
+    // With an older request held too, only that one is answered.
+    expect(replyRelayedFor(session, opts({ r1: [`${CONVO}:3`, `${CONVO}:5`] }, answered))).toEqual([`${CONVO}:3`]);
+    expect(answered.mock.calls).toEqual([['r1', [`${CONVO}:3`]]]);
   });
 
   it('leaves the turn exactly as it was', () => {
@@ -346,7 +372,7 @@ function makeChat({ local = false } = {}) {
   const relayed = () => replyRelayedFor(session, {
     convoId: CONVO,
     requestsFor: (id) => rooms.requestsFor(id, KEY),
-    answered: (id) => rooms.noteAnswered(id, KEY),
+    answered: (id, refs) => rooms.noteAnswered(id, KEY, refs),
   });
   const send = (message, room = 'room-1') => handlers.chatSend({ roomId: KEY, room_id: room, message });
   return { handlers, rooms, session, sent, invited, relayed, send };
@@ -452,6 +478,38 @@ describe('a relayed answer is tagged with the request it answers', () => {
     expect(f.sent.at(-1).options.provenance.causes.map((c) => c.ref)).toEqual([`${CONVO}:5`]);
   });
 
+  it('a send keeps the requests its turn was about, though the room they came from moves on meanwhile', async () => {
+    const f = makeChat();
+    f.rooms.record('room-src', { role: 'owner', state: 'joined', sessionRoomId: KEY, peerDeviceId: 7 });
+    f.rooms.noteRequest('room-src', KEY, [q(`${CONVO}:1`)]);
+    // A turn that room started asks a second room about the same request.
+    beginTurn(f.session, [roomMessageCause('room-src', 4)]);
+    const sending = f.send('can you check this part?');
+    // Before the send's lookups come back, the first room is asked about
+    // a newer request, which replaces the answered one.
+    f.rooms.noteAnswered('room-src', KEY);
+    f.rooms.noteRequest('room-src', KEY, [q(`${CONVO}:2`)]);
+    expect((await sending).status).toBe(200);
+    expect(refsOf(f.rooms.requestsFor('room-1', KEY))).toEqual([`${CONVO}:1`]);
+  });
+
+  it('asking a room it has just read, in the user\'s own turn, leaves the request waiting', async () => {
+    const f = makeChat();
+    // The user's turn reads the room's old traffic, so the room is among
+    // the turn's causes, then asks it a new question.
+    beginTurn(f.session, [userMessageCause(CONVO, 5), roomMessageCause('room-1', 7)]);
+    await f.send('what is the status?');
+    expect(f.relayed()).toBeNull();
+    endTurn(f.session);
+    // A second request before the room has answered either: both wait.
+    beginTurn(f.session, [userMessageCause(CONVO, 6)]);
+    await f.send('and one more thing');
+    endTurn(f.session);
+    expect(refsOf(f.rooms.requestsFor('room-1', KEY))).toEqual([`${CONVO}:5`, `${CONVO}:6`]);
+    beginTurn(f.session, [roomMessageCause('room-1', 12)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`, `${CONVO}:6`]);
+  });
+
   it('a second request in the same room is tagged with itself alone', async () => {
     const f = makeChat();
     beginTurn(f.session, [userMessageCause(CONVO, 10)]);
@@ -499,10 +557,11 @@ describe('a relayed answer is tagged with the request it answers', () => {
 // room was opened for that message, so what the child reports is relayed
 // for it.
 describe('a linked spawn\'s room is remembered for the request that asked for it', () => {
-  async function spawn(causes) {
+  async function spawn(causes, { before = () => {}, whileWaiting = () => {} } = {}) {
     const sent = [];
     const rooms = createAgentRooms({ log: { warn: () => {} } });
     const session = { roomId: KEY };
+    before(rooms);
     beginTurn(session, causes);
     const handlers = createAgentSpawnHandlers({
       sessions: new Map([[KEY, session]]),
@@ -515,6 +574,7 @@ describe('a linked spawn\'s room is remembered for the request that asked for it
       log: { warn: () => {} },
     });
     const p = handlers.sessionStart({ roomId: KEY, device_id: 2, workdir: '/w', task: 'look into it', link: true });
+    whileWaiting(rooms);
     handlers.onSpawnFrame({ kind: 'spawn', event: 'pending', request_id: sent[0].request_id, spawn_id: 'row-1' });
     expect((await p).status).toBe(200);
     endTurn(session);
@@ -528,6 +588,20 @@ describe('a linked spawn\'s room is remembered for the request that asked for it
     beginTurn(f.session, [roomMessageCause('room-9', 3)]);
     expect(replyRelayedFor(f.session, { convoId: CONVO, requestsFor: (id) => f.rooms.requestsFor(id, KEY) })).toEqual([`${CONVO}:5`]);
     expect(isUsersOwn(causesForAsk(f.session))).toBe(false);
+  });
+
+  it('the spawn keeps the request its turn was about, though the room it came from moves on while it waits', async () => {
+    const f = await spawn([roomMessageCause('room-src', 4)], {
+      before: (rooms) => {
+        rooms.record('room-src', { role: 'owner', state: 'joined', sessionRoomId: KEY, peerDeviceId: 7 });
+        rooms.noteRequest('room-src', KEY, [q(`${CONVO}:1`)]);
+      },
+      whileWaiting: (rooms) => {
+        rooms.noteAnswered('room-src', KEY);
+        rooms.noteRequest('room-src', KEY, [q(`${CONVO}:2`)]);
+      },
+    });
+    expect(refsOf(f.rooms.requestsFor('room-9', KEY))).toEqual([`${CONVO}:1`]);
   });
 
   it('a spawn nothing of the user\'s asked for is not', async () => {
@@ -642,7 +716,7 @@ describe('the refs are wired to the reply event and nowhere else', () => {
     const lines = index.split('\n').filter((l) => NAMES.test(l) && !/^\s*\/\//.test(l));
     expect(lines.map((l) => l.trim()).sort()).toEqual([
       "import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';",
-      'answered: (roomId) => agentRooms.noteAnswered(roomId, key),',
+      'answered: (roomId, refs) => agentRooms.noteAnswered(roomId, key, refs),',
       "debug('relayedForReply failed:', e?.message);",
       'flushingRelayedFor = null;',
       'flushingRelayedFor = null;',
@@ -670,7 +744,9 @@ describe('the refs are wired to the reply event and nowhere else', () => {
     expect(frame.length).toBeGreaterThan(50);
     expect(frame).not.toMatch(NAMES);
     const lines = spawn.split('\n').filter((l) => NAMES.test(l) && !/^\s*\/\//.test(l));
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(5);
+    // Read before the request goes out, so a later turn cannot change them.
+    expect(spawn.indexOf('requestRefs = turnRequestRefs(')).toBeLessThan(spawn.indexOf("op: 'spawn_request',"));
   });
 
   it('the helpers build no cause and write to no turn', () => {

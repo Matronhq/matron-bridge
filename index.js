@@ -8559,7 +8559,7 @@ function relayedForReply(session) {
     return replyRelayedFor(session, {
       convoId: journalConvoIdFor(session),
       requestsFor: (roomId) => agentRooms.requestsFor(roomId, key),
-      answered: (roomId) => agentRooms.noteAnswered(roomId, key),
+      answered: (roomId, refs) => agentRooms.noteAnswered(roomId, key, refs),
     });
   } catch (e) {
     debug('relayedForReply failed:', e?.message);
