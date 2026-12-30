@@ -137,6 +137,19 @@ export const proseClassificationSecretCases = [
 ];
 
 export const laterContinuationSecretCases = [
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => [
+    'Cookie: sid=OtherFixture88', 'Authorization: "OtherFixture88"', 'Proxy-Authorization: OtherFixture88',
+  ].map(nextHeader => ({
+    label: `JSON ${header} distant credential before another header ${nextHeader.split(':', 1)[0]}`,
+    text: JSON.stringify({ body: `${header}: "abc" tail\n${'more words here\n'.repeat(40)}${STRUCTURED_SECRET}\n${nextHeader}`, next: 'outer ordinary' }),
+    secrets: [STRUCTURED_SECRET, 'OtherFixture88'],
+  }))),
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['', ' tail'].flatMap(tail =>
+    [15, 40, 160].flatMap(lines => ['', ',', ';'].map(separator => ({
+      label: `JSON ${header} distant credential after ${lines} filler lines ${JSON.stringify([tail, separator])}`,
+      text: JSON.stringify({ body: `${header}: "abc"${tail}\n${'more words here\n'.repeat(lines)}${STRUCTURED_SECRET}${separator ? `${separator}\nOtherFixture88` : ''}`, next: 'outer ordinary' }),
+      secrets: separator ? [STRUCTURED_SECRET, 'OtherFixture88'] : [STRUCTURED_SECRET],
+    }))))),
   ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].flatMap(quote =>
     [0, 1, 20].map(lines => ({
       label: `${header} credential line extends beyond the preview ${JSON.stringify([quote, lines])}`,
