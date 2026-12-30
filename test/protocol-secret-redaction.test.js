@@ -164,3 +164,14 @@ it.each(['"', "'"])(
     redactProtocolSecrets(text, () => 'fixture');
     expect(performance.now() - started).toBeLessThan(1000);
   });
+
+it.each(['"', "'"])(
+  'bounds shared trailing whitespace across overlapping headers %s', quote => {
+    const count = 32000;
+    const text = (`\\${quote}Authorization: `).repeat(count)
+      + '\n' + ' '.repeat(count * 20) + `${quote}\nordinary tail`;
+    const started = performance.now();
+    const safe = redactProtocolSecrets(text, () => 'fixture');
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(safe).toContain('\nordinary tail');
+  });

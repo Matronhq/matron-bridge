@@ -43,11 +43,15 @@ export const protocolRedactionCases = [
   }))),
   { label: 'Bearer in a curl header', text: `curl -H 'Authorization: Bearer ${STRUCTURED_SECRET}' https://example.com/` },
   { label: 'Digest in a curl header', text: `curl -H 'Authorization: Digest username="alice", response="${STRUCTURED_SECRET}"' https://example.com/` },
-  ...['-u', '--user', '-sSu', '--ntlm -u'].map(option => ({
+  ...['-u', '-U', '--user', '-sSu', '-sSU', '--ntlm -u'].map(option => ({
     label: `curl login with ${option}`, text: `curl ${option} 'CORP\\alice:${STRUCTURED_SECRET}' https://example.com/`,
   })),
   { label: 'curl login with letters only', text: 'curl --user alice:fixtureletters https://example.com/', secrets: ['fixtureletters'] },
   { label: 'curl attached login', text: `curl -sSualice:${STRUCTURED_SECRET} https://example.com/` },
+  ...['-U', '-sSU'].map(option => ({
+    label: `curl attached proxy login with ${option}`, text: `curl ${option}alice:${STRUCTURED_SECRET} https://example.com/`,
+  })),
+  { label: 'curl proxy login with letters only', text: 'curl -U alice:fixtureletters https://example.com/', secrets: ['fixtureletters'] },
   { label: 'curl equals login', text: `curl --user=alice:${STRUCTURED_SECRET} https://example.com/` },
 ].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
@@ -92,6 +96,10 @@ export const quotedClassificationCases = [
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const boundaryRegressionCases = [
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].map(quote => ({
+    label: `quoted next header label contains a multiline opener ${JSON.stringify([header, quote])}`,
+    text: `Authorization: Bearer ${quote}${header}${quote}: ab\n${STRUCTURED_SECRET}${quote}\nordinary next line`,
+  }))),
   ...["'", '"'].flatMap(quote => [[' ', ''], ['  ', ''], ['\t', ''], ['', ' '], ['', '\t']]
     .map(([indent, trailing]) => ({
       label: `folded header credential with surrounding whitespace ${JSON.stringify([quote, indent, trailing])}`,
