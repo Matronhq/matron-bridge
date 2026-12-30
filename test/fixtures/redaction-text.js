@@ -114,7 +114,30 @@ export const quotedClassificationCases = [
 ].map(([label, value, protectedPart]) => ({ label: `quoted ${label}`, text: `"auth:" '${value}'`, secrets: [protectedPart] }))
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
+export const proseClassificationSecretCases = [
+  ...['token', 'password', 'secret'].flatMap(key => ['"', "'"].flatMap(quote =>
+    ['FixtureSecret99', 'fixtureletters', 'ordinary fixture passphrase'].flatMap(value => [
+      { label: `complete quoted ${key} after a blank line ${JSON.stringify([quote, value])}`,
+        text: `${key}:${quote}ordinary prose on this line\n\n${value}${quote}`, secrets: [value] },
+      { label: `complete quoted ${key} after three prose lines ${JSON.stringify([quote, value])}`,
+        text: `${key}:${quote}ordinary prose starts here\nMore ordinary prose is here.\nMore ordinary prose follows.\n${value}${quote}`, secrets: [value] },
+    ]))),
+  ...['auth', 'session', 'cookie'].flatMap(key => ['"', "'"].flatMap(quote => [
+    { label: `escaped separators before a ${key} filename suffix ${quote}`,
+      text: `${key}: ${quote}AbCdEfG9hIjKlMnOp${'\\'.repeat(2)}.txt${quote}`, secrets: ['AbCdEfG9hIjKlMnOp'] },
+    ...['AbCdEfGhIjKlMnOpQrSt', 'Ab_cd_Ef_gh_Ij_kl'].map(value => ({
+      label: `all-letter component attached to a quoted ${key} value ${JSON.stringify([quote, value])}`,
+      text: `"${key}:" ${quote}prefix${quote}src${'\\'.repeat(4)}${value}${'\\'.repeat(4)}file.js`, secrets: [value],
+    })),
+    ...[',', ';'].map(separator => ({
+      label: `punctuated ${key} component followed by prose ${JSON.stringify([quote, separator])}`,
+      text: `${key}: ${quote}ordinary${separator}Ab_cd_Ef_gh_Ij_kl more words${quote}`, secrets: ['Ab_cd_Ef_gh_Ij_kl'],
+    })),
+  ])),
+];
+
 export const boundaryRegressionCases = [
+  ...proseClassificationSecretCases,
   ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].map(quote => ({
     label: `quoted next header label contains a multiline opener ${JSON.stringify([header, quote])}`,
     text: `Authorization: Bearer ${quote}${header}${quote}: ab\n${STRUCTURED_SECRET}${quote}\nordinary next line`,
@@ -212,7 +235,6 @@ export const proseBoundaryCases = [
   { label: 'screen measurement in header prose', text: 'Authorization: a 5" screen\nSecond ordinary line.\nLater, "ordinary" text.' },
   { label: 'complete quoted label value', text: '"password:" "FixtureSecret99" \t\nSecond ordinary line.' },
   { label: 'plain strict-label prose', text: 'X-Api-Key: header is not set\nSecond ordinary line.' },
-  { label: 'stray strict-label quote before a paragraph', text: 'token:"ordinary prose on this line\n\nSecond ordinary line.\nLater, "ordinary" text.' },
 ].map(fixture => ({ ...fixture, secrets: [], preserve: ['Second ordinary line.'] }))
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
