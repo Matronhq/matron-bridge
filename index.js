@@ -2489,7 +2489,7 @@ function journalOnReconnect() {
   // retry triggers. Safe on the FIRST hello_ok of a fresh boot — inherited
   // records are already `pending_inherited` (relabelled at load), which the
   // driver skips (state gate, not timing).
-  republishPendingReleases();
+  republishPendingReleases({ reconnected: true });
   // Boot reconciliation (spec §5): expire every `pending_inherited` orphan.
   // DEFERRED behind a quiet-period timer, re-armed by every inbound journal
   // frame (journalHandleInboundEvent), so it fires only AFTER the reconnect
