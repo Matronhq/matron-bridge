@@ -220,15 +220,40 @@ describe('the rooms registry remembers what a session asked a room about', () =>
     rooms.noteRequest('r1', KEY, [q('c:5')]);
     vi.advanceTimersByTime(RELAYED_FOLLOW_UP_MS + HOUR);
     expect(held(rooms)).toEqual(['c:5']);
-    // Its late answer is relayed for it once; after that it is past its time.
-    rooms.noteAnswered('r1', KEY);
-    expect(held(rooms)).toEqual([]);
     rooms.noteRequest('r1', KEY, [q('c:6')]);
     vi.advanceTimersByTime(RELAYED_AWAIT_MS + 1000);
     expect(held(rooms)).toEqual([]);
   });
 
-  it('the time is the user message\'s, not the last time the session wrote', () => {
+  it('a late answer still gets its follow-up time, counted from the answer', () => {
+    vi.useFakeTimers();
+    const { rooms } = make();
+    joined(rooms);
+    rooms.noteRequest('r1', KEY, [q('c:5')]);
+    // The room first answers after longer than the follow-up time.
+    vi.advanceTimersByTime(RELAYED_FOLLOW_UP_MS + HOUR);
+    expect(rooms.noteAnswered('r1', KEY)).toBe(true);
+    // The rest of the answer, in later messages, is still for the request.
+    expect(held(rooms)).toEqual(['c:5']);
+    vi.advanceTimersByTime(RELAYED_FOLLOW_UP_MS - 1000);
+    expect(held(rooms)).toEqual(['c:5']);
+    // A later message of the answer does not start the time again.
+    expect(rooms.noteAnswered('r1', KEY)).toBe(false);
+    vi.advanceTimersByTime(2000);
+    expect(held(rooms)).toEqual([]);
+  });
+
+  it('an answered request saved without the time of its answer is timed from the message', () => {
+    vi.useFakeTimers();
+    const at = Date.now();
+    const { rooms } = make({ r1: { role: 'owner', state: 'joined', sessionRoomId: KEY, askedFor: { [KEY]: [{ ref: 'c:5', at, answered: true }] } } });
+    vi.advanceTimersByTime(RELAYED_FOLLOW_UP_MS - 1000);
+    expect(held(rooms)).toEqual(['c:5']);
+    vi.advanceTimersByTime(2000);
+    expect(held(rooms)).toEqual([]);
+  });
+
+  it('writing into the room again does not restart an answered request\'s time', () => {
     vi.useFakeTimers();
     const { rooms } = make();
     joined(rooms);
@@ -391,11 +416,40 @@ describe('a relayed answer is tagged with the request it answers', () => {
       await f.send('thanks, noted');
       endTurn(f.session);
     }
-    // Inside the follow-up time the replies belong to the request; past it
-    // they are the room's own traffic.
-    expect(tags.slice(0, 2)).toEqual([[`${CONVO}:10`], [`${CONVO}:10`]]);
-    expect(tags.slice(2)).toEqual([null, null, null, null]);
+    // Inside the follow-up time, counted from the first answer, the replies
+    // belong to the request; past it they are the room's own traffic.
+    expect(tags.slice(0, 3)).toEqual([[`${CONVO}:10`], [`${CONVO}:10`], [`${CONVO}:10`]]);
+    expect(tags.slice(3)).toEqual([null, null, null]);
     expect(f.rooms.requestsFor('room-1', KEY)).toEqual([]);
+  });
+
+  it('an interim answer does not cost the rest of a slow answer its tag', async () => {
+    vi.useFakeTimers();
+    const f = makeChat();
+    beginTurn(f.session, [userMessageCause(CONVO, 5)]);
+    await f.send('please look into this');
+    endTurn(f.session);
+    // Seven hours on the room says it is on it, then answers in full.
+    vi.advanceTimersByTime(7 * HOUR);
+    beginTurn(f.session, [roomMessageCause('room-1', 12)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+    endTurn(f.session);
+    vi.advanceTimersByTime(HOUR);
+    beginTurn(f.session, [roomMessageCause('room-1', 13)]);
+    expect(f.relayed()).toEqual([`${CONVO}:5`]);
+  });
+
+  it('a send belongs to the turn that made it, not one that starts while it is out', async () => {
+    const f = makeChat();
+    beginTurn(f.session, [userMessageCause(CONVO, 5)]);
+    const sending = f.send('what is the status?');
+    // The turn is interrupted and another request starts a new one before
+    // the send's lookups come back.
+    endTurn(f.session);
+    beginTurn(f.session, [userMessageCause(CONVO, 9)]);
+    expect((await sending).status).toBe(200);
+    expect(refsOf(f.rooms.requestsFor('room-1', KEY))).toEqual([`${CONVO}:5`]);
+    expect(f.sent.at(-1).options.provenance.causes.map((c) => c.ref)).toEqual([`${CONVO}:5`]);
   });
 
   it('a second request in the same room is tagged with itself alone', async () => {
