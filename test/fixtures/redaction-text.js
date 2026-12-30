@@ -49,6 +49,12 @@ const curlValueOptionFixtures = `
 `.trim().split(/\s+/);
 
 const protocolReviewSecretCases = [
+  ...['echo -u alice:fixtureletters', "printf '%s ' -u alice:fixtureletters", "cat <<< '-u alice:fixtureletters'"]
+    .flatMap(command => [['$(', ')'], ['`', '`'], ['"$(', ')"']].map(([open, close]) => ({
+      label: `curl emitted login ${JSON.stringify([command, open])}`,
+      text: `curl ${open}${command}${close} https://example.com/`,
+      secrets: ['fixtureletters'],
+    }))),
   ...['', '-- ', '--data -- '].flatMap(prefix =>
     [['$(', ')'], ['<(', ')'], ['>(', ')'], ['`', '`']].flatMap(([open, close]) =>
       ['-u ', '-U', '--user ', '--proxy-user='].flatMap(option => ['printf', 'echo'].map(command => ({
