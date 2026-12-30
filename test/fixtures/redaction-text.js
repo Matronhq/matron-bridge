@@ -25,6 +25,15 @@ export const embeddedJsonCases = ['password', 'token', 'auth', 'session', 'api_k
 })).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const protocolRedactionCases = [
+  ...["it's failing: ", "don't retry: ", 'echo hi;', 'true&&', 'true||', 'echo hi|', '(', '$(', '`']
+    .flatMap(lead => ['-u ', '-U', '-sSU', '--user='].map(option => ({
+      label: `curl boundary ${JSON.stringify([lead, option])}`,
+      text: `${lead}curl ${option}alice:${STRUCTURED_SECRET} https://example.com/`,
+    }))),
+  ...['-b', '--cookie', '--cookie='].map(option => ({
+    label: `multiline curl cookie ${option}`,
+    text: `curl ${option}${option.endsWith('=') ? '' : ' '}'a=1;\nsession=${STRUCTURED_SECRET}' https://example.com/`,
+  })),
   { label: 'every Cookie pair', text: `Cookie: theme=light; sid=${STRUCTURED_SECRET}; nonce=${STRUCTURED_SECRET}` },
   { label: 'Set-Cookie', text: `Set-Cookie: sid=${STRUCTURED_SECRET}; Path=/; HttpOnly` },
   { label: 'Digest parameters', text: `Authorization: Digest username="alice", response="${STRUCTURED_SECRET}", nonce="${STRUCTURED_SECRET}"` },
