@@ -7981,8 +7981,9 @@ function startResumeReadyWatcher(session) {
     // A surfaced TUI prompt (e.g. the resume-summary picker) means claude
     // wants a structured answer, not a free message — let the prompt flow
     // handle it and keep holding; the user's answer produces more PTY data
-    // that re-arms this check. The same goes for a menu the bridge can't read.
-    if (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt) return;
+    // that re-arms this check. The same goes for a menu the bridge can't read,
+    // if the terminal can tell it from quoted text (see above).
+    if (session.pendingInteractivePrompt || (iv.screen?.available && session.pendingUnclassifiedPrompt)) return;
     if (isIdleReadyScreen(buf)) finish('idle');
   };
 
