@@ -175,3 +175,12 @@ it.each(['"', "'"])(
     expect(performance.now() - started).toBeLessThan(1500);
     expect(safe).toContain('\nordinary tail');
   });
+
+it.each(['"', "'"])('indexes a long continuation shared by many headers %s', quote => {
+  const unit = `Authorization: ${quote}abc${quote} tail `;
+  const text = unit.repeat(Math.ceil(32768 / unit.length)) + '\n' + 'X'.repeat(65536) + STRUCTURED_SECRET;
+  const started = performance.now();
+  const safe = redactProtocolSecrets(text, () => 'fixture');
+  expect(performance.now() - started).toBeLessThan(1500);
+  expect(safe).not.toContain(STRUCTURED_SECRET);
+});

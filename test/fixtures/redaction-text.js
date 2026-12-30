@@ -137,6 +137,22 @@ export const proseClassificationSecretCases = [
 ];
 
 export const laterContinuationSecretCases = [
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].flatMap(quote =>
+    [0, 1, 20].map(lines => ({
+      label: `${header} credential line extends beyond the preview ${JSON.stringify([quote, lines])}`,
+      text: `${header}: ${quote}abc${quote} tail\n${'b\n'.repeat(lines)}${'X'.repeat(300)}${STRUCTURED_SECRET}\nordinary next line`,
+    })))),
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].flatMap(quote =>
+    [1, 5, 20].map(lines => ({
+      label: `${header} closed quoted prefix with tail before ${lines} continuation lines ${quote}`,
+      text: `${header}: ${quote}abc${quote} tail\n${'b\n'.repeat(lines)}${STRUCTURED_SECRET}\nordinary next line`,
+    })))),
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].flatMap(quote =>
+    ['', ' tail'].flatMap(tail => [1, 5, 20].flatMap(lines => ['', ',', ';'].map(separator => ({
+      label: `JSON ${header} closed prefix before ${lines} continuation lines ${JSON.stringify([quote, tail, separator])}`,
+      text: JSON.stringify({ body: `${header}: ${quote}abc${quote}${tail}\n${'b\n'.repeat(lines)}${STRUCTURED_SECRET}${separator ? `${separator}\nOtherFixture88` : ''}`, next: 'outer ordinary' }),
+      secrets: separator ? [STRUCTURED_SECRET, 'OtherFixture88'] : [STRUCTURED_SECRET],
+    })))))),
   ...['password', 'token'].flatMap(key => ['"', "'"].flatMap(quote => [',', ';', '}'].map(separator => ({
     label: `JSON ${key} continuation before ${separator} and another credential ${quote}`,
     text: JSON.stringify({ body: `${key}:${quote}abc${quote} tail\n${'b\n'.repeat(160)}${STRUCTURED_SECRET}${separator}\nOtherFixture88`, next: 'outer ordinary' }),
