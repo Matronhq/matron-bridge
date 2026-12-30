@@ -206,6 +206,7 @@ describe('queued-release retry on a live socket', () => {
     let retry;
     const publisher = makePublisher({
       onSendCapacity: () => retry.republishPendingReleases(),
+      onReconnect: () => retry.republishPendingReleases({ reconnected: true }),
       ...(queueLimit ? { queueLimit } : {}),
     });
     retry = createQueuedReleaseRetry({
@@ -260,6 +261,23 @@ describe('queued-release retry on a live socket', () => {
     expect(publisher.hasQueuedIdem('qr\0pr_1\0it_1\0send')).toBe(false);
     sock.readyState = WebSocket.OPEN;
     publisher.publishText('convo-1', { body: 'other traffic' });
+    await confirmFor(sock, 20);
+    expect(releases(sock)).toHaveLength(1);
+  });
+
+  it('counts the wait from when the frame left the queue, not from when it was queued', async () => {
+    const { clock, release } = setup();
+    const sock = await connected();
+    release();
+    clock.now += RELEASE_RETRY_MS * 2; // the socket is slow to take it
+    await confirmFor(sock, 20);
+    expect(releases(sock)).toHaveLength(1);
+  });
+
+  it('sends a release made while disconnected once when the connection comes up', async () => {
+    const { release } = setup();
+    release();
+    const sock = await connected();
     await confirmFor(sock, 20);
     expect(releases(sock)).toHaveLength(1);
   });
