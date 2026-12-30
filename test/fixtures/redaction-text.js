@@ -48,6 +48,39 @@ const curlValueOptionFixtures = `
 --upload-file --url --url-query -u --user -A --user-agent --variable -w --write-out
 `.trim().split(/\s+/);
 
+export const curlReviewBoundaryCases = [
+  ...curlValueOptionFixtures.filter(option => option.startsWith('--'))
+    .map(option => `--expand-${option.slice(2)} --`),
+  '$(case x in x) printf x;; esac)',
+  '$(case x in (x) printf x;; esac)',
+  '$(case x in x|y) printf x;; *) printf y;; esac)',
+  '$(case x in "x") printf x;; esac)',
+  '$(case x in x\\)) printf x;; esac)',
+  '$(case x in @("a"|"b")) printf x;; esac)',
+  '$(case x in @(a|@(b|c))) printf x;; esac)',
+  '$(if true; then case x in x) printf x;; esac; fi)',
+  '$(f() { case x in x) printf x;; esac; }; f)',
+  '$(case in in in) printf x;; esac)',
+  '$(case x in x) case y in y) printf x;; esac;; esac)',
+  '$(case x in x) printf "$(printf x)";; esac)',
+  '$(case x in x) (printf x);; esac)',
+  '$(case x in x) printf x;& y) printf y;;& *) printf z;; esac)',
+  '$(case x in x) printf x\n;; esac)',
+  '<(case x in x) printf x;; esac)',
+  '`case x in x) printf x;; esac`',
+  ...['--data', '--header', '-d', '--output', '--expand-data'].flatMap(option =>
+    ['> /dev/null', '2>/dev/null', '2>&1', '> out.txt 2> err.txt', '&> out.txt', '> "quoted curl"', '> curl', '>curl']
+      .map(redirect => `${option} ${redirect} --`)),
+  'https://example.com/?a=1&b=2',
+  '-d a=1&b=2',
+  '--data a=1&b=2&c=3',
+  '--data=a=1&b=2',
+].flatMap(prefix => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
+  .map(option => `curl ${prefix} ${option}alice:fixtureletters https://example.com/`)).concat(
+  ['-u', '--user', '-U', '--proxy-user'].flatMap(option => ['> /dev/null', '2>&1', '> curl']
+    .map(redirect => `curl ${option} ${redirect} alice:fixtureletters https://example.com/`)),
+);
+
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
   "Run 'curl x'", 'Try "curl -s x".', 'Run `sudo curl -- x`',
@@ -78,6 +111,16 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...[
+    '--expand-data --', '--expand-header --',
+    '$(case x in x) printf x;; esac)', '$(case x in x) case y in y) printf x;; esac;; esac)',
+    '--data > /dev/null --', '--data 2>&1 --',
+    'https://example.com/?a=1&b=2', '-d a=1&b=2',
+  ].flatMap(prefix => ['-u ', '--user ', '-U', '--proxy-user='].map(option => ({
+    label: `curl parser boundary before login ${JSON.stringify([prefix, option])}`,
+    text: `curl ${prefix} ${option}alice:fixtureletters https://example.com/`,
+    secrets: ['fixtureletters'],
+  }))),
   ...['-H ', '--data=', '-X ', '-o ', '-e '].flatMap(option => ["'User-Agent: curl'", '"x curl y"',
     "'a && curl b'", '"a\ncurl b"'].flatMap(value => ['-u alice:fixtureletters', '--user alice:fixtureletters',
     '-ualice:fixtureletters', '-s -U alice:fixtureletters', '--proxy-user=alice:fixtureletters',

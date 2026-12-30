@@ -1,10 +1,47 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
-import { earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
+import { curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
+  it.each(curlReviewBoundaryCases)('protects logins after shell argument syntax: %s', text => {
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+      const safe = redact(input);
+      expect(safe).not.toContain('fixtureletters');
+      if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
+  it.each(['& ', ' && ', ' ; ', ' | '])('keeps a separate command after %s', separator => {
+    const text = `curl -I https://example.com/ ${separator}echo -u alice:fixtureletters`;
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+  });
+  it.each(['--expand-data=ordinary', '--expand-header=ordinary', '--expand-output='])('keeps end-of-options after %s', option => {
+    const text = `curl ${option} -- -u alice:fixtureletters https://example.com/`;
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+  });
+  it.each(['--expand-user ', '--expand-user=', '--expand-proxy-user='])('masks the complete %s login argument', option => {
+    const text = `curl ${option}'alice:fixture curl trailingletters' https://example.com/`;
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+      const safe = redact(input);
+      expect(safe).not.toContain('trailingletters');
+      expect(safe).toContain('https://example.com/');
+      if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
+  it('bounds lookahead for repeated curl login options', () => {
+    const input = 'curl -u '.repeat(2048);
+    const started = performance.now();
+    expect(redact(input)).toBe(input);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+  it.each([false, true])('keeps large repeated login lookahead linear (JSON %s)', json => {
+    const text = 'curl -u '.repeat(32768);
+    const input = json ? JSON.stringify({ body: text, next: 'ordinary' }) : text;
+    const started = performance.now();
+    expect(redact(input)).toBe(input);
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
   it.each(quotedCurlArgumentCases)('keeps quoted argument boundaries before later logins: %s', text => {
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
       const safe = redact(input);
