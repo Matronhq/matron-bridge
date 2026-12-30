@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 
 const cases = [
-  { first: 'Authorization: "ordinary prose', later: 'Second ordinary line.\nLater, "ordinary" text.\nFinal ordinary line.' },
   ...['"', "'"].map(quote => ({
     first: `Authorization: Bearer ${quote}Authorization${quote}: version2 header`,
     later: `Next line says ${quote}ordinary${quote}.\nlast line`,

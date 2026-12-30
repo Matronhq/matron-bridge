@@ -14,6 +14,14 @@ describe.each([false, true])('stray label quotes (room %s)', roomText => {
         expect(json.next).toBe('ordinary');
       }
     });
+  it.each(['"', "'"])('bounds a stray quote before a long prose passage %s', quote => {
+    const text = `token:${quote}ordinary prose starts here\n${'More ordinary prose remains readable.\n'.repeat(50)}A later ${quote}word${quote}.`;
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+      const safe = redact(input);
+      const body = input === text ? safe : JSON.parse(safe).body;
+      expect(body.split('More ordinary prose remains readable.').length - 1).toBeGreaterThanOrEqual(48);
+    }
+  });
   it('still protects an explicit multiline assignment', () => {
     const text = 'token="first-line\nfixture-data\nlast-line"';
     expect(redact(text)).not.toMatch(/first-line|fixture-data|last-line/);

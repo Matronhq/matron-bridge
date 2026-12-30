@@ -25,6 +25,11 @@ export const embeddedJsonCases = ['password', 'token', 'auth', 'session', 'api_k
 })).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const protocolRedactionCases = [
+  ...['', 'Bearer '].flatMap(prefix => ['"', "'"].flatMap(quote => ['prefix\n\nFixtureSecret99', 'prefix\nfixture secret words', `prefix\n${'x'.repeat(300)}`].map((value, index) => ({
+    label: `declared multiline header ${JSON.stringify([prefix, quote, index])}`,
+    text: `Authorization: ${prefix}${quote}${value}${quote}${index === 2 ? ' FixtureSecret99' : ''}\nordinary next line`,
+    secrets: [index === 1 ? 'fixture secret words' : 'FixtureSecret99'],
+  })))),
   ...['Authorization', 'Proxy-Authorization', 'X-Api-Key'].flatMap(header => ['"', "'"].map(quote => ({
     label: `all-letter multiline ${header} value ${quote}`,
     text: `${header}: ${quote}p\nfixtureletters${quote}\nordinary next line`,
