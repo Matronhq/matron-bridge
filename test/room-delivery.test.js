@@ -684,6 +684,11 @@ describe('the queued-state notices', () => {
     expect(formatRoomDeliveryFailedNotice(1)).toContain("1 queued message to this chat — it's still in the room");
     expect(out).toContain("2 queued messages to this chat — they're still in the room");
   });
+
+  it('a refusal that cannot be delivered says why it was refused and what to do', () => {
+    expect(formatRoomDeliveryFailedNotice(1, 1)).toBe("⚠️ Couldn't deliver 1 message refusal to this chat. The rejected message was never posted to the room, because it was over 300 lines or 16,000 characters. Split it and send it again.");
+    expect(formatRoomDeliveryFailedNotice(2, 2)).toBe("⚠️ Couldn't deliver 2 message refusals to this chat. The rejected messages were never posted to the room, because they were over 300 lines or 16,000 characters. Split them and send them again.");
+  });
 });
 
 // Mute (2026-08-19): a muted member's session takes NO room frames at all.
@@ -744,6 +749,16 @@ describe('dropRoom', () => {
     delivery.deliver(busy, '!s', msg('r1', 'hi'));
     expect(delivery.dropRoom('!s', 'other')).toBe(0);
     expect(delivery.pendingCount('!s')).toBe(1);
+  });
+
+  it('keeps a queued refusal when its room is muted', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    delivery.deliver(busy, '!s', msg('r1', 'peer message'));
+    delivery.deliver(busy, '!s', { ...msg('r1', 'Split it and send it again.'), from: 'bridge', refusal: true });
+    expect(delivery.dropRoom('!s', 'r1')).toBe(1);
+    expect(delivery.flush(idle, '!s')).toBe(true);
+    expect(injectTurn.mock.calls.at(-1)[1]).toContain('Split it and send it again.');
+    expect(injectTurn.mock.calls.at(-1)[1]).not.toContain('peer message');
   });
 
   it("clears the room's eviction counter, so no \"earlier messages omitted\" footnote survives it", () => {
