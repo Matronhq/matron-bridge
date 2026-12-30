@@ -49,6 +49,14 @@ const curlValueOptionFixtures = `
 `.trim().split(/\s+/);
 
 const protocolReviewSecretCases = [
+  ...['sudo ', '/usr/bin/', 'env A=1 ', 'time '].flatMap(prefix =>
+    ['-- x', '-s -- x', '-o out -- x'].flatMap(first =>
+      ['curl -u alice:fixtureletters', 'sudo curl --user alice:fixtureletters', '/usr/bin/curl -Ualice:fixtureletters', 'curl -b sid=fixtureletters', 'curl --cookie=sid=fixtureletters'].flatMap(second =>
+        [' then ', ', followed by ', '\n'].map(join => ({
+          label: `independent Markdown curl spans ${JSON.stringify([prefix, first, second, join])}`,
+          text: `Run \`${prefix}curl ${first}\`${join}\`${second} https://example.com/\` to check.`,
+          secrets: ['fixtureletters'],
+        }))))),
   ...curlValueOptionFixtures.flatMap(option => ['-u ', '-U ', '--user ', '--proxy-user ', '-ualice:'].map(login => ({
     label: `curl rechecks login after ${JSON.stringify([option, login])}`,
     text: `curl ${option} ${login}${login.endsWith(':') ? '' : 'alice:'}fixtureletters https://example.com/`,
