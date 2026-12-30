@@ -137,6 +137,10 @@ export const proseClassificationSecretCases = [
 ];
 
 export const laterContinuationSecretCases = [
+  ...['password', 'token'].flatMap(key => ['"', "'"].flatMap(quote => [',', ';', '}'].map(separator => ({
+    label: `JSON ${key} continuation before ${separator} and another credential ${quote}`,
+    text: JSON.stringify({ body: `${key}:${quote}abc${quote} tail\n${'b\n'.repeat(160)}${STRUCTURED_SECRET}${separator}\nOtherFixture88`, next: 'outer ordinary' }),
+  })))),
   ...['Authorization', 'Cookie'].flatMap(header => [5, 8].map(lines => ({
     label: `${header} credential after ${lines} short prose lines`,
     text: `${header}: ${header === 'Cookie' ? "sid=a; it's" : "Bearer don't"}\n${'more words here\n'.repeat(lines)}use ${STRUCTURED_SECRET}'\nordinary next line`,
