@@ -151,6 +151,7 @@ import os from 'os';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { createLiveOutputStore, sweepOrphanedLogs } from './lib/live-output.js';
 import { createToolStreamPump, toolOutputSnippet, decodeByteExact } from './lib/tool-stream-pump.js';
+import { bashResultRecord } from './lib/bash-result-record.js';
 import { computeEditDiff } from './lib/edit-diff.js';
 import { resolveShareTarget } from './lib/share-target.js';
 import { createInteractiveSession } from './lib/interactive-session.js';
@@ -1838,12 +1839,13 @@ const journalPublisher = createJournalPublisher({
   onBoxDefaultsFrame: (frame, opts) => {
     if (boxDefaults.apply(frame, opts) && !opts?.fromHello) publishBoxStatus('box defaults');
   },
-  // Spawn correlation tries first (its waiters are request_id-keyed, same
-  // style as agent-invites' own onOpError) — a `true` return means it owned
-  // and consumed the ref, so the invite manager never sees it. Op-error refs
-  // are never shared between the two managers, so this ordering is not a
-  // race, just "ask the spawn side first."
-  onOpError: (e) => { warnRejectedConvoUpsert(e); if (sessionControlHandlers?.onOpError?.(e)) return; if (agentSpawnHandlers?.onOpError?.(e)) return; agentInvites?.onOpError(e); },
+  onOpError: (e) => {
+    warnRejectedConvoUpsert(e);
+    if (agentChatHandlers.onOpError(e)) return;
+    if (sessionControlHandlers?.onOpError?.(e)) return;
+    if (agentSpawnHandlers?.onOpError?.(e)) return;
+    agentInvites?.onOpError(e);
+  },
   ...(JOURNAL_STREAM_INTERVAL_MS ? { streamIntervalMs: JOURNAL_STREAM_INTERVAL_MS } : {}),
 });
 // Voice-note vocabulary: the built-in words (or WHISPER_PROMPT) plus this
@@ -7010,7 +7012,10 @@ function handleClaudeEvent(session, event) {
               const truncated = blockText.includes('[matron-tee: output truncated');
               const ecMatch = blockText.match(/exit code[: ]+(\d+)/i);
               const exitCode = ecMatch ? parseInt(ecMatch[1], 10) : (block.is_error ? 1 : 0);
-              opts = { exitCode, denied, truncated };
+              // The record fields are used only when the command left no tee log.
+              const record = bashResultRecord(blockText, event.tool_use_result ?? event.toolUseResult,
+                { soleBlock: userContent.length === 1 });
+              opts = { exitCode, denied, truncated, ...record };
             }
             // Unconditional on every tool_result (fast-follow brief Item 4):
             // must NOT sit behind the liveOutputStore lookup below.
@@ -8638,7 +8643,7 @@ const TOOL_SNIPPET_READ_BYTES = 64 * 1024; // decode only the tail we snippet fr
 // gone immediately, then fires the upload/finalize off async — every stream
 // ends in exactly one finalize; the sync retirement is what makes a second
 // call for the same key a no-op.
-function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, truncated = false } = {}) {
+function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, truncated = false, resultText = '', savedOutputPath = null, resultComplete = false } = {}) {
   toolStreamPumps.delete(key);
   entry.pump.stop();
   const toolUseId = entry.messageRef;
@@ -8663,7 +8668,10 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
       let logSize = 0;
       // Only the user's own file at that name counts as the log
       // (lib/live-log-dir.js openOwnLiveLog); anything else reads as no log.
-      const handle = await openOwnLiveLog(entry.logPath);
+      // With no tee log (auto mode runs the command unwrapped), the full
+      // output Claude saved for a long result is read the same way.
+      const handle = await openOwnLiveLog(entry.logPath)
+        ?? (savedOutputPath ? await openOwnLiveLog(savedOutputPath) : null);
       if (handle) {
         try {
           const st = await handle.stat();
@@ -8676,10 +8684,23 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
           } else {
             logBuf = Buffer.alloc(0);
           }
-        } catch { /* unreadable: finalize without it */ } finally {
+        } catch {
+          // Opened but unreadable: Claude's result stands in, marked incomplete
+          // so it is withheld and does not look like a command with no output.
+          if (resultText) {
+            logBuf = Buffer.from(resultText, 'utf8');
+            logSize = Infinity;
+          }
+        } finally {
           await handle.close().catch(() => {});
         }
-      } /* else denied / tee disabled at spawn: no log file — finalize anyway */
+      } else if (resultText) {
+        // No file: Claude's own result is the record. When it is a preview or
+        // has its middle cut out, the true size is unknown, so the completeness
+        // check below withholds it (lib/bash-result-record.js).
+        logBuf = Buffer.from(resultText, 'utf8');
+        logSize = resultComplete ? logBuf.length : Infinity;
+      } /* else no output at all — finalize anyway */
       // A tail slice can begin inside a secret whose key/header was discarded.
       // Withhold incomplete logs; otherwise redact the complete record BEFORE
       // producing either a download or a snippet. Never upload raw log bytes.
@@ -13226,6 +13247,7 @@ function flushRoomInbox(session) {
   // for. Zero means there was no queued batch, so there is nothing to close
   // and no notice to publish (the ordinary idle path never queued anything).
   const queued = roomDelivery.pendingCount(session.roomId);
+  const queuedRefusals = roomDelivery.pendingRefusalCount(session.roomId);
   const flushed = roomDelivery.flush(session, session.roomId);
   // null: another person's turn is waiting for a running turn to end, or
   // the box is locked; the messages stay queued for the next seam (or the
@@ -13235,7 +13257,8 @@ function flushRoomInbox(session) {
   // room go in separate turns, so some may still be waiting (they get their
   // own 📨 at the next turn end).
   const sent = queued - roomDelivery.pendingCount(session.roomId);
-  const flushLine = flushed ? formatRoomDeliveredNotice(sent) : formatRoomDeliveryFailedNotice(sent);
+  const flushLine = flushed ? formatRoomDeliveredNotice(sent)
+    : formatRoomDeliveryFailedNotice(sent, queuedRefusals - roomDelivery.pendingRefusalCount(session.roomId));
   // A failed delivery stays a full-width warning.
   journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }) : null);
 }
@@ -13423,8 +13446,8 @@ const roomReplyWaiters = createRoomReplyWaiters();
 // bind exactly one session per bridge, so the composite key changes nothing
 // for them. NUL cannot appear in either id.
 const replyWaiterKey = (chatRoomId, sessionKey) => `${chatRoomId}\u0000${sessionKey || ''}`;
-function awaitRoomMessage(chatRoomId, ms, sessionKey) {
-  return roomReplyWaiters.await(replyWaiterKey(chatRoomId, sessionKey), ms);
+function awaitRoomMessage(chatRoomId, ms, sessionKey, signal) {
+  return roomReplyWaiters.await(replyWaiterKey(chatRoomId, sessionKey), ms, signal);
 }
 
 // Router seam: a journal frame in an active room convo lands here instead of
@@ -14140,6 +14163,22 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
   roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: metadata.title, from: 'bridge', body: `Room ${roomId}: the peer ${metadata.body}.`, at: Date.now() });
 }
 
+function journalNotifyRoomMessageRefusal(session, roomId, body) {
+  if (!session.alive) {
+    console.warn(`[journal] room ${roomId}: a message was refused after its session ended`);
+    return;
+  }
+  const metadata = guardRoomMetadata(agentRooms.get(roomId), body);
+  const delivered = roomDelivery.deliver(session, session.roomId, {
+    roomId, roomTitle: metadata.blocked ? null : metadata.title,
+    from: 'bridge', body, at: Date.now(), cause: null, refusal: true,
+  });
+  if (!delivered) {
+    console.warn(`[journal] room ${roomId}: couldn't deliver a message refusal to its session`);
+    journalPublishNotice(journalConvoIdFor(session), formatRoomDeliveryFailedNotice(1, 1));
+  }
+}
+
 // A local diagnostic is never a peer reply and must not resolve its waiter.
 function notifyRoomRedactionFailure(sessionKey, roomId) {
   const session = sessions.get(sessionKey);
@@ -14423,14 +14462,14 @@ function journalEvictConvoInput(session) {
   // published against them, and clearing the inbox silently would leave it
   // hanging forever with no delivered/failed line to close it — the exact
   // never-resolving indicator this feature exists to avoid (Bugbot, #197).
-  // Counted before the drop, and reported through the same failed notice the
-  // refused-inject path uses, because it is the same outcome: not delivered,
-  // still durable in the room, recoverable with agent_chat_read.
+  // Counted before the drop so the notice can distinguish the room's
+  // durable messages from local refusals.
   const strandedRoomMessages = roomDelivery.pendingCount(session?.roomId);
+  const strandedRefusals = roomDelivery.pendingRefusalCount(session?.roomId);
   roomDelivery.dropSession(session?.roomId);
   const convoId = journalConvoIdFor(session);
   if (strandedRoomMessages && convoId) {
-    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));
+    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages, strandedRefusals));
   }
   if (convoId) {
     journalInputConsumer.evictConvo(convoId, {
@@ -15063,6 +15102,7 @@ const agentChatHandlers = createAgentChatHandlers({
     from_device_id: journalPublisher.identity()?.deviceId ?? -1,
   }),
   routeLocalRoomMessage,
+  notifyMessageRefusal: journalNotifyRoomMessageRefusal,
   // Mute seams (2026-08-19). agent_chat_mute is loud on purpose: a member
   // going quiet looks like a bug from the other side, so the other LOCAL
   // member's own chat is told in plain text…

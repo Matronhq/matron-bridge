@@ -10,6 +10,7 @@ import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib
 import { computeEditDiff } from '../lib/edit-diff.js';
 import { openOwnLiveLog } from '../lib/live-log-dir.js';
 import { armReplyRef, settleReplyRef, streamRefFor } from '../lib/journal-stream.js';
+import { ordinaryEscapedJsonCases, publicationRedactionCases, chatStrictLabelCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
 
 const fixture = 'SENTINEL_PRIVATE';
 const policy = "patterns:\n  - name: fixture\n    regex: 'SENTINEL_[A-Z]+'";
@@ -62,6 +63,39 @@ it('redacts complete multiline values before an assistant message is split', () 
   expect(received.join('')).not.toMatch(/first-line|fixture-data|last-line/);
 });
 
+it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts structured assistant output before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
+  const received = [];
+  const session = { responseBuffer: text, sendCallback: body => received.push(body) };
+  const context = vm.createContext({ claudePublish: createClaudePublishGuard({ redact: createPublishRedactor({ env: {} }) }),
+    briefContextReport: () => null, recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
+    armReplyRef, settleReplyRef, replyTurnCauses: () => null, relayedForReply: () => null, splitMessage: value => [value],
+  });
+  vm.runInContext(sourceOf('flushResponse'), context);
+  context.flushResponse(session);
+  expect(received).toHaveLength(1);
+  for (const value of secrets) expect(received[0]).not.toContain(value);
+  expect(received[0]).toContain('[REDACTED:');
+  if (text.startsWith('{')) expect(JSON.parse(received[0]).next).toBe('outer ordinary');
+});
+
+it.each(ordinaryEscapedJsonCases)('publishes $label and keeps edit-diff sources intact', ({ text }) => {
+  const received = [];
+  const safe = createClaudePublishGuard({ redact: createPublishRedactor({ env: {} }) });
+  const session = { responseBuffer: text, sendCallback: body => received.push(body) };
+  const context = vm.createContext({ claudePublish: safe, briefContextReport: () => null,
+    recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
+    armReplyRef, settleReplyRef, replyTurnCauses: () => null, relayedForReply: () => null, splitMessage: value => [value],
+  });
+  vm.runInContext(sourceOf('flushResponse'), context);
+  context.flushResponse(session);
+  expect(received).toEqual([text]);
+  expect(safe.log(Buffer.from(text))).toBe(text);
+  expect(safe.diffSource(text)).toBe(text);
+  const file = logFile(text);
+  const diff = computeEditDiff('Write', { file_path: file, content: text + '\nadded line\n' }, path.dirname(file), { redact: safe.diffSource });
+  expect(diff.diff).toContain('+added line');
+});
+
 it('never publishes a partial assistant prefix', () => {
   const stream = vi.fn();
   const context = vm.createContext({ JOURNAL_ENABLED: true, journalConvoIdFor: () => 'convo', streamRefFor,
@@ -89,20 +123,20 @@ it('does not send raw command chunks through live, resync or final flush', async
 });
 
 describe('real log completion handler', () => {
-  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0 } = {}) {
-    const logPath = logFile(content);
+  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0, openLog = openOwnLiveLog, ...record } = {}) {
+    const logPath = content === null ? '/nonexistent/matron-cmd.log' : logFile(content);
     let resolve;
     const done = new Promise(r => { resolve = r; });
     const uploadMedia = vi.fn(async () => ({ media_id: 'blob' }));
     const finalizeToolOutput = vi.fn((...args) => resolve(args));
     const entry = { logPath, messageRef: 'tool', convoId: 'convo', command: `echo ${fixture}`, pump: { stop() {}, flushFinal: async () => {} } };
     const registry = new Map([['entry', entry]]);
-    const context = vm.createContext({ toolStreamPumps: registry, openOwnLiveLog, Buffer, claudePublish: guard(),
+    const context = vm.createContext({ toolStreamPumps: registry, openOwnLiveLog: openLog, Buffer, claudePublish: guard(),
       TOOL_LOG_UPLOAD_MAX_BYTES: cap, TOOL_SNIPPET_READ_BYTES: 64 * 1024, decodeByteExact, toolOutputSnippet,
       journalPublisher: { uploadMedia, finalizeToolOutput }, console,
     });
     vm.runInContext(sourceOf('finalizeToolStreamEntry'), context);
-    context.finalizeToolStreamEntry('entry', entry, { truncated, exitCode });
+    context.finalizeToolStreamEntry('entry', entry, { truncated, exitCode, ...record });
     const result = await done;
     expect(registry.size).toBe(0);
     return { upload: uploadMedia.mock.calls[0]?.[0].bytes.toString('utf8'), payload: result[2] };
@@ -119,6 +153,48 @@ describe('real log completion handler', () => {
     expect(result.upload).toContain('withheld');
     expect(result.payload.snippet).toContain('withheld');
     expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it('publishes the redacted tool result when the command left no log', async () => {
+    const result = await finalize(null, { resultText: `start\nTOKEN=${fixture}\nfinished`, resultComplete: true });
+    expect(result.payload.snippet).toContain('finished');
+    expect(result.upload).toContain('[REDACTED');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it('prefers the log over the tool result', async () => {
+    const result = await finalize('from the log\n', { resultText: 'from the result', resultComplete: true });
+    expect(result.payload.snippet).toContain('from the log');
+    expect(JSON.stringify(result)).not.toContain('from the result');
+  });
+  it('reads the full output Claude saved for a long result', async () => {
+    const savedOutputPath = logFile(`start\nTOKEN=${fixture}\nlast line\n`);
+    const result = await finalize(null, { resultText: 'preview only', savedOutputPath });
+    expect(result.payload.snippet).toContain('last line');
+    expect(JSON.stringify(result)).not.toContain('preview only');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it('withholds a result Claude cut the middle out of', async () => {
+    const result = await finalize(null, { exitCode: 1, resultText: 'start\n\n... [9 characters truncated] ...\n\nfinished', resultComplete: false });
+    expect(result.payload.snippet).toContain('withheld');
+    expect(JSON.stringify(result)).not.toContain('finished');
+  });
+  it('publishes no file for a command without output', async () => {
+    const result = await finalize(null, { resultText: '', resultComplete: true });
+    expect(result.payload).toMatchObject({ snippet: '', blob_ref: null });
+  });
+  it('withholds a preview when the saved full output cannot be read', async () => {
+    const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: '/nonexistent/out.txt' });
+    expect(result.payload.snippet).toContain('withheld');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it.each(['stat', 'read'])('withholds a preview when the saved full output opens but %s fails', async failing => {
+    const close = vi.fn(async () => {});
+    const handle = { stat: async () => ({ size: 10 }), read: async () => ({ bytesRead: 10 }), close };
+    handle[failing] = async () => { throw Error('EIO'); };
+    const openLog = async file => (file === '/saved/out.txt' ? handle : null);
+    const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: '/saved/out.txt', openLog });
+    expect(result.payload.snippet).toContain('withheld');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
 

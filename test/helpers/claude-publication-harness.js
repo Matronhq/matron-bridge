@@ -9,7 +9,7 @@ const keywords = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', '
 
 // Exercise the real event handler and publication boundary without starting a
 // bridge, native agent, or journal connection. Also used by the fixture preview.
-export function publicationHarness({ interactive = false, source = currentSource } = {}) {
+export function publicationHarness({ interactive = false, source = currentSource, context: overrides = {} } = {}) {
   const lifted = names.map(name => {
     const start = source.indexOf(`\nfunction ${name}(`) + 1;
     if (!start) throw new Error(`Missing function: ${name}`);
@@ -34,6 +34,7 @@ export function publicationHarness({ interactive = false, source = currentSource
     updateRoomName() {}, commitSteeredMessage() {}, settleDroppedSteers() {},
     splitMessage: text => [text],
     journalStream: (_session, _id, text) => streams.push(text),
+    ...overrides,
   };
   // Stub external collaborators, leaving the three functions above real.
   for (const [, name] of lifted.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
