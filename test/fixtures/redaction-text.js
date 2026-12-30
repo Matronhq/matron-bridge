@@ -24,7 +24,33 @@ export const embeddedJsonCases = ['password', 'token', 'auth', 'session', 'api_k
   text: `curl -d '${JSON.stringify({ body: JSON.stringify({ [key]: STRUCTURED_SECRET, next: 'inner ordinary' }), next: 'outer ordinary' })}' https://example.com/`,
 })).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
+export const protocolReviewSecretCases = [
+  ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].flatMap(quote =>
+    ['a', 'the', 'ordinary'].map(realm => ({
+      label: `${header} declared Digest response after ${realm} ${quote}`,
+      text: `${header}: Digest realm=${quote}${realm}${quote}, response=${quote}p\n${' '.repeat(260)}${STRUCTURED_SECRET}${quote}\nordinary next line`,
+    })))),
+  ...['2>&1', '0<&3', '&>output.txt', '2> --', '< --', '$(printf x)', '$(printf ")")', '$(printf $(printf x))']
+    .flatMap(prefix => ['-u ', '-U', '--user ', '--proxy-user='].map(option => ({
+      label: `curl argument before login ${JSON.stringify([prefix, option])}`,
+      text: `curl ${prefix} ${option}alice:fixtureletters https://example.com/`,
+      secrets: ['fixtureletters'],
+    }))),
+  ...['--data', '--data-binary', '--header', '--request', '--output', '--url', '--form', '--resolve', '--dump-header', '--ftp-alternative-to-user', '--netrc-file', '--sasl-authzid']
+    .map(option => ({
+      label: `curl ${option} owns an option-shaped argument`,
+      text: `curl ${option} -- -u alice:fixtureletters https://example.com/`,
+      secrets: ['fixtureletters'],
+    })),
+  {
+    label: 'curl keeps nested substitution credentials protected',
+    text: 'curl $(curl -u alice:innerletters https://example.com/) -u bob:outerletters https://example.com/',
+    secrets: ['innerletters', 'outerletters'],
+  },
+];
+
 export const protocolRedactionCases = [
+  ...protocolReviewSecretCases,
   ...['', 'Bearer '].flatMap(prefix => ['"', "'"].flatMap(quote => ['prefix\n\nFixtureSecret99', 'prefix\nfixture secret words', `prefix\n${'x'.repeat(300)}`].map((value, index) => ({
     label: `declared multiline header ${JSON.stringify([prefix, quote, index])}`,
     text: `Authorization: ${prefix}${quote}${value}${quote}${index === 2 ? ' FixtureSecret99' : ''}\nordinary next line`,
