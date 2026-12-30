@@ -133,6 +133,7 @@ import { createUserSettings } from './lib/user-settings.js';
 import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
 import { createTrackerLinkChecker, withTrackerLinkCheck, LINK_CHECK_FIELDS } from './lib/tracker-link-check.js';
+import { createNumberHint } from './lib/number-hint.js';
 import { createRepoNameLookup } from './lib/repo-name.js';
 import { createCoordinatorLookup, coordinatorNeedsAssigning, loadCoordinatorBlock, loadNoticesBlock, renderNoticesBlock, claudeCoordinatorArgs, codexCoordinatorOptions, explicitModelFlag, explicitModelFlagForResume, coordinatorTurnText, planCoordinatorTransition, decideCoordinatorEvent, withCoordinatorModel, recreateSpawnModel, renderMemoryBlock } from './lib/coordinator.js';
 import { loadMatronMd, matronMdStatusLine } from './lib/matron-md.js';
@@ -15095,6 +15096,14 @@ const agentChatHandlers = createAgentChatHandlers({
   log: console,
 });
 
+// What a tracker number is (lib/number-hint.js), for the tools that were
+// given a task's number where a mission's belongs, and for item_get.
+const numberHint = createNumberHint({
+  lookup: (user, num) => sharingClient.lookup(user, num),
+  getItem: (id) => itemsClient.get(id),
+  user: () => journalIdentity.name(),
+});
+
 // The seven item_* tools (lib/items-tools.js), mounted below as loopback
 // routes in the same pattern. Attachments go through the SAME resolve +
 // guard + upload path as send_attachment — a tool argument is an untrusted
@@ -15112,12 +15121,14 @@ const itemsHandlers = createItemsHandlers({
   verifyTap: tapVerifier ? (thread, comment) => tapVerifier.forThread(thread, comment) : null,
   // Signed taps saved as files for the commands that check them.
   saveApproval: (itemNum, comment) => approvalFiles.save(itemNum, comment),
+  numbers: numberHint,
 });
 
 const missionsHandlers = createMissionsHandlers({
   sessions,
   journalConvoIdFor,
   client: missionsClient,
+  numbers: numberHint,
 });
 
 // Tracker links in what agents write (lib/tracker-link-check.js): each one
@@ -15360,6 +15371,7 @@ agentSpawnHandlers = createAgentSpawnHandlers({
   publisher: journalPublisher,
   rooms: agentRooms,
   journalConvoIdFor,
+  numbers: numberHint,
   // Surfaces a spawn outcome two ways: journalPublishNotice writes the
   // durable, user-facing copy into the parent session's journal
   // conversation; roomDelivery.deliver additionally wakes the live agent as
