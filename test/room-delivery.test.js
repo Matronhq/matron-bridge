@@ -277,6 +277,90 @@ describe('createRoomDelivery', () => {
     expect(injectTurn.mock.calls[0][1].startsWith('[room "new name" id=room-1] 2 messages')).toBe(true);
   });
 
+  it('keeps a queued refusal when the inbox overflows, and stays bounded', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    const session = { alive: true, busy: true };
+    const refusal = (body) => delivery.deliver(session, 'k1', msg({ body, from: 'bridge', refusal: true }));
+    refusal('Split it and send it again.');
+    for (let i = 1; i <= 50; i++) delivery.deliver(session, 'k1', msg({ body: `m${i}` }));
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    const text = injectTurn.mock.calls[0][1];
+    expect(text).toContain(': Split it and send it again.');
+    expect(text).toContain('… 1 earlier message(s) omitted');
+    expect(text).not.toContain(': m1\n');
+    expect(text).toContain(': m2\n');
+
+    // Only refusals left: the oldest goes, and is counted as never posted.
+    session.busy = true;
+    for (let i = 1; i <= 51; i++) refusal(`r${i}`);
+    expect(delivery.pendingCount('k1')).toBe(50);
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    expect(injectTurn.mock.calls[1][1]).not.toContain(': r1\n');
+    expect(injectTurn.mock.calls[1][1]).toContain(': r2\n');
+    expect(injectTurn.mock.calls[1][1]).toContain('  … 1 earlier refusal not shown: the rejected message was never posted, because it was over 300 lines or 16,000 characters. Split it and send it again.\n');
+    expect(injectTurn.mock.calls[1][1]).not.toContain('agent_chat_read');
+
+    // Reported once.
+    session.busy = true;
+    refusal('later');
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    expect(injectTurn.mock.calls[2][1]).not.toContain('not shown');
+  });
+
+  it('counts evicted refusals for a room that has nothing else waiting, and through a mute', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    const session = { alive: true, busy: true };
+    const refusal = (body, room) => delivery.deliver(session, 'k1', msg({ body, from: 'bridge', refusal: true, ...room }));
+    for (let i = 1; i <= 2; i++) refusal(`old${i}`, { roomId: 'room-2', roomTitle: 'Second' });
+    for (let i = 1; i <= 50; i++) refusal(`r${i}`);
+    delivery.dropRoom('k1', 'room-2');
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    const text = injectTurn.mock.calls[0][1];
+    expect(text).not.toContain('old');
+    expect(text).toContain('[room "Second" id=room-2] 2 earlier refusals not shown: the rejected messages were never posted, because they were over 300 lines or 16,000 characters. Split them and send them again.');
+  });
+
+  it.each([['our own room', {}], ["another person's room", { foreign: { person: 'bob' } }]])('says when refusals push out the only message from %s', (_, extra) => {
+    const { delivery, injectTurn } = makeDelivery();
+    const session = { alive: true, busy: true };
+    const other = (body) => delivery.deliver(session, 'k1', msg({ body, roomId: 'room-2', roomTitle: 'Second', from: 'box-c', ...extra }));
+    for (let i = 1; i <= 50; i++) delivery.deliver(session, 'k1', msg({ body: `r${i}`, from: 'bridge', refusal: true }));
+    other('hello');
+    expect(delivery.pendingCount('k1')).toBe(50);
+    session.busy = false;
+    expect(delivery.flush(session, 'k1')).toBe(true);
+    const [, text, meta] = injectTurn.mock.calls[0];
+    expect(text.split('\n').at(-1)).toBe('1 earlier message(s) from another room omitted — use agent_chat_read("room-2")');
+    expect(text).not.toMatch(/hello|Second|box-c|bob/);
+    expect(meta.foreign).toBeUndefined();
+
+    // Reported once.
+    session.busy = true;
+    other('later');
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    expect(injectTurn.mock.calls[1][1]).not.toContain('omitted');
+  });
+
+  it("keeps the count for a room that still has a message waiting for another person's turn", () => {
+    const { delivery, injectTurn } = makeDelivery();
+    const session = { alive: true, busy: true };
+    delivery.deliver(session, 'k1', msg({ body: 'own' }));
+    for (let i = 1; i <= 51; i++) delivery.deliver(session, 'k1', msg({ body: `p${i}`, roomId: 'room-2', foreign: { person: 'bob' } }));
+    delivery.deliver(session, 'k1', msg({ body: 'own again' }));
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    expect(injectTurn.mock.calls[0][1]).toContain(': own again');
+    expect(injectTurn.mock.calls[0][1]).not.toContain('room-2');
+    delivery.flush(session, 'k1');
+    expect(injectTurn.mock.calls[1][1]).toContain('  … 2 earlier message(s) omitted — use agent_chat_read("room-2")');
+    expect(injectTurn.mock.calls[1][1]).not.toContain('another room');
+  });
+
   it('caps pending per session key: oldest dropped, flush renders an omitted line', () => {
     const { delivery, injectTurn } = makeDelivery();
     const session = { alive: true, busy: true };
