@@ -62,7 +62,31 @@ export const laterCurlLoginForms = [
   'curl <(echo -u alice:fixtureletters)', 'curl "$(echo -u alice:fixtureletters)"',
   "curl $(printf '%s ' -u alice:fixtureletters)", 'curl -- $(echo -u alice:fixtureletters)',
 ];
+export const quotedCurlArgumentCases = [
+  ...['-H ', '--header ', '-d ', '--data ', '--data-raw ', '--output ', '-X ', '-o ', '-e ', '--proxy ', '--data=']
+    .flatMap(option => ['"curl"', "'curl'", '"x curl y"', "'x curl y'", "'curl -- z'", "'User-Agent: curl'",
+      '"curl -s"', "'a && curl b'", '"a\ncurl b"', '"$(curl x)"', '"`curl x`"']
+      .flatMap(value => ['-u alice:fixtureletters', '-ualice:fixtureletters', '--user alice:fixtureletters',
+        '-U alice:fixtureletters', '--proxy-user=alice:fixtureletters', '-H "x: y" -u alice:fixtureletters',
+        '-s -U alice:fixtureletters'].flatMap(login => ['curl ', 'sudo curl ', 'curl -s ']
+        .map(prefix => `${prefix}${option}${value} ${login} https://example.com/`)))),
+  ...['--data ', '--data=', '--output ', '--output=', '-H ', '-H', '-o ', '-o', '--user-agent ', '--user-agent=', '']
+    .flatMap(option => ['curl x', 'prefix curl x', 'curl x curl y'].flatMap(value => ['"', "'"]
+      .flatMap(quote => ['-u alice:fixtureletters', '-ualice:fixtureletters', '--user alice:fixtureletters',
+        '-U alice:fixtureletters', '--proxy-user=alice:fixtureletters', '$(echo -u alice:fixtureletters)',
+        '`echo -u alice:fixtureletters`', '<(echo -u alice:fixtureletters)']
+        .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
+];
 const protocolReviewSecretCases = [
+  ...['-H ', '--data=', '-X ', '-o ', '-e '].flatMap(option => ["'User-Agent: curl'", '"x curl y"',
+    "'a && curl b'", '"a\ncurl b"'].flatMap(value => ['-u alice:fixtureletters', '--user alice:fixtureletters',
+    '-ualice:fixtureletters', '-s -U alice:fixtureletters', '--proxy-user=alice:fixtureletters',
+    '$(echo -u alice:fixtureletters)', '`echo -u alice:fixtureletters`', '<(echo -u alice:fixtureletters)']
+    .map(login => ({
+      label: `quoted curl option value before login ${JSON.stringify([option, value, login])}`,
+      text: `sudo curl ${option}${value} ${login} https://example.com/`,
+      secrets: ['fixtureletters'],
+    })))),
   ...['` ordinary ', '```sh\n', 'Run `sudo curl -- x` then ', "Run `'curl x'`\n\n"]
     .flatMap(prefix => ['`echo -u alice:fixtureletters`', '$(echo -u alice:fixtureletters)', '<(echo -u alice:fixtureletters)']
       .map(substitution => ({

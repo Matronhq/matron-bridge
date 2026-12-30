@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
-import { earlierCurlMentions, laterCurlLoginForms } from './fixtures/redaction-text.js';
+import { earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
+  it.each(quotedCurlArgumentCases)('keeps quoted argument boundaries before later logins: %s', text => {
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+      const safe = redact(input);
+      expect(safe).not.toContain('fixtureletters');
+      if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
   it.each(earlierCurlMentions.flatMap(mention => [' then ', ' and ', '; ', '\n', '\n\n', '\r\n\r\n']
     .flatMap(join => laterCurlLoginForms.map(later => `${mention}${join}${later} https://example.com/`))))(
     'protects later login arguments after earlier text: %s', text => {
@@ -115,3 +122,15 @@ it.each(['curl -u alice:fixtureletters', 'curl $(echo -u alice:fixtureletters)']
     expect(performance.now() - started).toBeLessThan(1500);
     expect(safe).not.toContain('fixtureletters');
   });
+
+it.each(['"', "'"])('scans curl words inside large quoted arguments linearly: %s', quote => {
+  for (const text of [
+    `curl -d ${quote}a curl b${quote} -u alice:fixtureletters; `.repeat(2400),
+    `curl -d ${quote}${'curl x '.repeat(12000)}${quote} -u alice:fixtureletters`,
+  ]) {
+    const started = performance.now();
+    const safe = redactProtocolSecrets(text, () => 'fixture');
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(safe).not.toContain('fixtureletters');
+  }
+});
