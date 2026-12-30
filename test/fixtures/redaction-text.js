@@ -49,6 +49,23 @@ const curlValueOptionFixtures = `
 `.trim().split(/\s+/);
 
 const protocolReviewSecretCases = [
+  ...['', '-- ', '--data -- '].flatMap(prefix =>
+    [['$(', ')'], ['<(', ')'], ['>(', ')'], ['`', '`']].flatMap(([open, close]) =>
+      ['-u ', '-U', '--user ', '--proxy-user='].flatMap(option => ['printf', 'echo'].map(command => ({
+        label: `curl substitution login ${JSON.stringify([prefix, open, command, option])}`,
+        text: `curl ${prefix}${open}${command} ${option}alice:fixtureletters${close} https://example.com/`,
+        secrets: ['fixtureletters'],
+      }))))),
+  ...['-u ', '--user '].flatMap(option => [';', '&&', '|', '\n'].map(separator => ({
+    label: `curl substitution login after separator ${JSON.stringify([option, separator])}`,
+    text: `curl -- $(printf x${separator} echo ${option}alice:fixtureletters) https://example.com/`,
+    secrets: ['fixtureletters'],
+  }))),
+  {
+    label: 'curl login inside a nested non-curl substitution',
+    text: 'curl -- $(printf "$(echo -u alice:fixtureletters)") https://example.com/',
+    secrets: ['fixtureletters'],
+  },
   ...['sudo ', '/usr/bin/', 'env A=1 ', 'time '].flatMap(prefix =>
     ['-- x', '-s -- x', '-o out -- x'].flatMap(first =>
       ['curl -u alice:fixtureletters', 'sudo curl --user alice:fixtureletters', '/usr/bin/curl -Ualice:fixtureletters', 'curl -b sid=fixtureletters', 'curl --cookie=sid=fixtureletters'].flatMap(second =>

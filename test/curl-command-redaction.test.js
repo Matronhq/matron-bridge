@@ -32,6 +32,24 @@ describe.each([false, true])('curl command boundaries (room %s)', roomText => {
     const text = `Run \`${prefix}curl -- x\` then \`echo -u alice:fixtureletters\` to check.`;
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
   });
+  it.each(['$(printf -u alice:fixtureletters)', '`echo --user alice:fixtureletters`', '<(echo -Ualice:fixtureletters)'])(
+    'leaves non-curl substitutions independent: %s', substitution => {
+      for (const text of [`printf -u alice:fixtureletters`, `echo ${substitution}`, `curl -- x; echo ${substitution}`]) {
+        for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+      }
+    });
+  it.each(['"', "'"])('protects nested credentials after end-of-options with quoted parentheses %s', quote => {
+    for (const option of ['--user alice:fixtureletters', '-b sid=fixtureletters']) {
+      for (const text of [
+        `curl -- $(curl -o ${quote})${quote}) curl ${option} https://example.com/`,
+        `curl -- $(curl -o ${quote})${quote}; curl ${option} https://example.com/)`,
+      ]) for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+        const safe = redact(input);
+        expect(safe).not.toContain('fixtureletters');
+        if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+      }
+    }
+  });
   it('retains complete quoted login values containing shell separators', () => {
     const text = `curl -u 'alice:fixture;with|parts' https://example.com/`;
     expect(redact(text)).not.toContain('fixture;with|parts');
@@ -61,4 +79,20 @@ it('scans many independent Markdown commands without rescanning their suffixes',
   const safe = redactProtocolSecrets(text, () => 'fixture');
   expect(performance.now() - started).toBeLessThan(1500);
   expect(safe).not.toContain('fixtureletters');
+});
+
+it('scans nested non-curl substitutions on curl commands without repeated suffix work', () => {
+  const text = 'curl -- ' + '$(printf '.repeat(4096) + '-u alice:fixtureletters' + ')'.repeat(4096);
+  const started = performance.now();
+  const safe = redactProtocolSecrets(text, () => 'fixture');
+  expect(performance.now() - started).toBeLessThan(1500);
+  expect(safe).not.toContain('fixtureletters');
+});
+
+it('scans a large nested curl argument once across non-curl ancestors', () => {
+  const text = 'curl -- ' + '$(printf '.repeat(1024) + 'curl --user alice:' + 'x'.repeat(65536) + ')'.repeat(1024);
+  const started = performance.now();
+  const safe = redactProtocolSecrets(text, () => 'fixture');
+  expect(performance.now() - started).toBeLessThan(1500);
+  expect(safe).not.toContain('x'.repeat(64));
 });
