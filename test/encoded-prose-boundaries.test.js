@@ -17,6 +17,16 @@ describe.each([false, true])('encoded prose boundaries (room %s)', roomText => {
         }
       }
     });
+  it.each(['Cookie', 'X-Api-Key'])(
+    'retains a credential after an earlier quoted %s prefix', key => {
+      for (const suffix of ['"p\nFixtureSecret99"', '"p\nX" FixtureSecret99', '"p\nfixtureletters"']) {
+        const text = `${key}: 'X'${suffix}\nordinary next line`;
+        const safe = JSON.parse(redact(JSON.stringify({ body: text, next: 'ordinary' })));
+        expect(safe.body).not.toContain('FixtureSecret99');
+        if (key !== 'Cookie' || !roomText) expect(safe.body).not.toContain('fixtureletters');
+        expect(safe.next).toBe('ordinary');
+      }
+    });
   it.each(['api_key', 'X-Api-Key'])(
     'bounds plain prose after %s at its decoded line', key => {
       const body = `${key}: header is not set\nSecond ordinary line.\nThird ordinary line.`;

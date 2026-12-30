@@ -25,6 +25,11 @@ export const embeddedJsonCases = ['password', 'token', 'auth', 'session', 'api_k
 })).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const protocolRedactionCases = [
+  ...['Authorization', 'Proxy-Authorization', 'X-Api-Key'].flatMap(header => ['"', "'"].map(quote => ({
+    label: `all-letter multiline ${header} value ${quote}`,
+    text: `${header}: ${quote}p\nfixtureletters${quote}\nordinary next line`,
+    secrets: ['fixtureletters'],
+  }))),
   ...["it's failing: ", "don't retry: ", 'echo hi;', 'true&&', 'true||', 'echo hi|', '(', '$(', '`']
     .flatMap(lead => ['-u ', '-U', '-sSU', '--user='].map(option => ({
       label: `curl boundary ${JSON.stringify([lead, option])}`,
@@ -196,7 +201,17 @@ export const chatStrictLabelCases = [
   })))))),
 ].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
-export const publicationRedactionCases = [...boundaryRegressionCases, ...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases, ...quotedClassificationCases];
+export const proseBoundaryCases = [
+  { label: 'quoted header label before ordinary prose', text: 'Authorization: Bearer "Authorization": version2 header\nSecond ordinary line.\nLater, "ordinary" text.' },
+  { label: 'contraction before an identifier', text: "Authorization: the user's id is u12345abc9 here\nSecond ordinary line.\nLater, it's fine." },
+  { label: 'screen measurement in header prose', text: 'Authorization: a 5" screen\nSecond ordinary line.\nLater, "ordinary" text.' },
+  { label: 'complete quoted label value', text: '"password:" "FixtureSecret99" \t\nSecond ordinary line.' },
+  { label: 'plain strict-label prose', text: 'X-Api-Key: header is not set\nSecond ordinary line.' },
+  { label: 'stray strict-label quote before a paragraph', text: 'token:"ordinary prose on this line\n\nSecond ordinary line.\nLater, "ordinary" text.' },
+].map(fixture => ({ ...fixture, secrets: [], preserve: ['Second ordinary line.'] }))
+  .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
+
+export const publicationRedactionCases = [...proseBoundaryCases, ...boundaryRegressionCases, ...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases, ...quotedClassificationCases];
 
 export const ordinaryEscapedJsonCases = [1, 200].map(lines => ({
   label: `${lines} escaped JSON log lines`,
