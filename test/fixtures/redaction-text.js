@@ -136,7 +136,20 @@ export const proseClassificationSecretCases = [
   ])),
 ];
 
+export const laterContinuationSecretCases = [
+  ...['Authorization', 'Proxy-Authorization', 'Cookie', 'Set-Cookie'].flatMap(header =>
+    ["don't", "it's", "user's"].flatMap(contraction => ['use ', 'set '].map(prefix => ({
+      label: `prefixed credential after ${header} contraction ${JSON.stringify([contraction, prefix])}`,
+      text: `${header}: ${/Cookie/.test(header) ? 'sid=a; ' : 'Bearer '}${contraction}\n${prefix}${STRUCTURED_SECRET}'\nordinary next line`,
+    })))),
+  ...['X-Api-Key', 'Set-Cookie'].flatMap(header => ['"', "'"].flatMap(quote => ['Bearer X', `Bearer ${quote}X${quote}`].map(prefix => ({
+    label: `JSON ${header} quoted credential after a short continuation ${JSON.stringify([quote, prefix])}`,
+    text: JSON.stringify({ body: `${header}: ${prefix}${quote}a\nb\n${STRUCTURED_SECRET}${quote}`, next: 'outer ordinary' }),
+  })))),
+];
+
 export const boundaryRegressionCases = [
+  ...laterContinuationSecretCases,
   ...proseClassificationSecretCases,
   ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].map(quote => ({
     label: `quoted next header label contains a multiline opener ${JSON.stringify([header, quote])}`,
