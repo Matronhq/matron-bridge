@@ -48,7 +48,49 @@ const curlValueOptionFixtures = `
 --upload-file --url --url-query -u --user -A --user-agent --variable -w --write-out
 `.trim().split(/\s+/);
 
+export const earlierCurlMentions = [
+  "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
+  "Run 'curl x'", 'Try "curl -s x".', 'Run `sudo curl -- x`',
+  "I tried 'curl https://a.example/' and it failed, so:", "don't run 'curl x'",
+  'Run `"curl x"`', "Run `'curl x'`",
+];
+export const laterCurlLoginForms = [
+  'curl -u alice:fixtureletters', 'curl -ualice:fixtureletters', 'curl --user alice:fixtureletters',
+  'curl -U alice:fixtureletters', 'curl --proxy-user=alice:fixtureletters',
+  'curl -H "x: y" -u alice:fixtureletters', 'sudo curl -u alice:fixtureletters',
+  'curl $(echo -u alice:fixtureletters)', 'curl `echo -u alice:fixtureletters`',
+  'curl <(echo -u alice:fixtureletters)', 'curl "$(echo -u alice:fixtureletters)"',
+  "curl $(printf '%s ' -u alice:fixtureletters)", 'curl -- $(echo -u alice:fixtureletters)',
+];
 const protocolReviewSecretCases = [
+  ...['` ordinary ', '```sh\n', 'Run `sudo curl -- x` then ', "Run `'curl x'`\n\n"]
+    .flatMap(prefix => ['`echo -u alice:fixtureletters`', '$(echo -u alice:fixtureletters)', '<(echo -u alice:fixtureletters)']
+      .map(substitution => ({
+        label: `independent curl substitution after backtick prose ${JSON.stringify([prefix, substitution])}`,
+        text: `${prefix}curl ${substitution} https://example.com/`,
+        secrets: ['fixtureletters'],
+      }))),
+  ...['-u', '--user=', '--cookie='].flatMap(option => ['"', "'"].map(quote => ({
+    label: `command word inside attached curl credential ${JSON.stringify([option, quote])}`,
+    text: `curl ${option}${quote}${option === '--cookie=' ? 'sid=' : 'alice:'}fixture curl trailingletters${quote} https://example.com/`,
+    secrets: ['trailingletters'],
+  }))),
+  ...earlierCurlMentions.flatMap(mention => laterCurlLoginForms.map(later => ({
+    label: `later curl login after earlier mention ${JSON.stringify([mention, later])}`,
+    text: `${mention}\n\n${later} https://example.com/`,
+    secrets: ['fixtureletters'],
+  }))),
+  ...['"', "'"].map(quote => ({
+    label: `curl word within an emitted login ${quote}`,
+    text: `curl $(echo -u ${quote}alice:fixture curl trailingletters${quote}) https://example.com/`,
+    secrets: ['trailingletters'],
+  })),
+  ...['"', "'"].flatMap(quote => ['$(echo -u alice:fixtureletters)', '<(echo --user alice:fixtureletters)', '`echo -U alice:fixtureletters`', '"$(echo -u alice:fixtureletters)"']
+    .flatMap(substitution => [false, true].map(nested => ({
+      label: `curl substitution after quoted mention ${JSON.stringify([quote, substitution, nested])}`,
+      text: `${nested ? 'curl -- $(' : ''}${quote}curl -- x${quote} then curl ${substitution}${nested ? ')' : ''} https://example.com/`,
+      secrets: ['fixtureletters'],
+    })))),
   ...['echo -u alice:fixtureletters', "printf '%s ' -u alice:fixtureletters", "cat <<< '-u alice:fixtureletters'"]
     .flatMap(command => [['$(', ')'], ['`', '`'], ['"$(', ')"']].map(([open, close]) => ({
       label: `curl emitted login ${JSON.stringify([command, open])}`,

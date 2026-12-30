@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
+import { earlierCurlMentions, laterCurlLoginForms } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
+  it.each(earlierCurlMentions.flatMap(mention => [' then ', ' and ', '; ', '\n', '\n\n', '\r\n\r\n']
+    .flatMap(join => laterCurlLoginForms.map(later => `${mention}${join}${later} https://example.com/`))))(
+    'protects later login arguments after earlier text: %s', text => {
+      for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+        const safe = redact(input);
+        expect(safe).not.toContain('fixtureletters');
+        if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+      }
+    });
   it.each(['-HUpgrade-Insecure-Requests:1', '-HUser-Agent:fixture', '-dUser:value', '-XUser:value', '-oUser:value', '-AUser:value'])(
     'keeps the argument owned by %s', option => {
       const text = `curl ${option} https://example.com/`;
@@ -96,3 +106,12 @@ it('scans a large nested curl argument once across non-curl ancestors', () => {
   expect(performance.now() - started).toBeLessThan(1500);
   expect(safe).not.toContain('x'.repeat(64));
 });
+
+it.each(['curl -u alice:fixtureletters', 'curl $(echo -u alice:fixtureletters)'])(
+  'protects later commands without repeatedly scanning quoted mentions: %s', later => {
+    const text = "'curl x' then ".repeat(4096) + later;
+    const started = performance.now();
+    const safe = redactProtocolSecrets(text, () => 'fixture');
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(safe).not.toContain('fixtureletters');
+  });
