@@ -24,9 +24,64 @@ export const embeddedJsonCases = ['password', 'token', 'auth', 'session', 'api_k
   text: `curl -d '${JSON.stringify({ body: JSON.stringify({ [key]: STRUCTURED_SECRET, next: 'inner ordinary' }), next: 'outer ordinary' })}' https://example.com/`,
 })).flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
-export const protocolReviewSecretCases = [
+export // Separate-argument options from curl 8.5 help, including optional subjects.
+const curlValueOptionFixtures = `
+--abstract-unix-socket --alt-svc --aws-sigv4 --cacert --capath -E --cert --cert-type --ciphers -K
+--config --connect-timeout --connect-to -C --continue-at -b --cookie -c --cookie-jar
+--create-file-mode --crlfile --curves -d --data --data-ascii --data-binary --data-raw
+--data-urlencode --delegation --dns-interface --dns-ipv4-addr --dns-ipv6-addr --dns-servers
+--doh-url -D --dump-header --egd-file --engine --etag-compare --etag-save --expect100-timeout -F
+--form --form-string --ftp-account --ftp-alternative-to-user --ftp-method -P --ftp-port
+--ftp-ssl-ccc-mode --happy-eyeballs-timeout-ms -H --header -h --help --hostpubmd5 --hostpubsha256
+--hsts --interface --ipfs-gateway --json --keepalive-time --key --key-type --krb --libcurl
+--limit-rate --local-port --login-options --mail-auth --mail-from --mail-rcpt --max-filesize
+--max-redirs -m --max-time --netrc-file --noproxy --oauth2-bearer -o --output --output-dir
+--parallel-max --pass --pinnedpubkey --preproxy --proto --proto-default --proto-redir -x --proxy
+--proxy-cacert --proxy-capath --proxy-cert --proxy-cert-type --proxy-ciphers --proxy-crlfile
+--proxy-header --proxy-key --proxy-key-type --proxy-pass --proxy-pinnedpubkey --proxy-service-name
+--proxy-tls13-ciphers --proxy-tlsauthtype --proxy-tlspassword --proxy-tlsuser -U --proxy-user
+--proxy1.0 --pubkey -Q --quote --random-file -r --range --rate -e --referer -X --request
+--request-target --resolve --retry --retry-delay --retry-max-time --sasl-authzid --service-name
+--socks4 --socks4a --socks5 --socks5-gssapi-service --socks5-hostname -Y --speed-limit -y
+--speed-time --stderr -t --telnet-option --tftp-blksize -z --time-cond --tls-max --tls13-ciphers
+--tlsauthtype --tlspassword --tlsuser --trace --trace-ascii --trace-config --unix-socket -T
+--upload-file --url --url-query -u --user -A --user-agent --variable -w --write-out
+`.trim().split(/\s+/);
+
+const protocolReviewSecretCases = [
+  ...curlValueOptionFixtures.flatMap(option => ['-u ', '-U ', '--user ', '--proxy-user ', '-ualice:'].map(login => ({
+    label: `curl rechecks login after ${JSON.stringify([option, login])}`,
+    text: `curl ${option} ${login}${login.endsWith(':') ? '' : 'alice:'}fixtureletters https://example.com/`,
+    secrets: ['fixtureletters'],
+  }))),
+  ...['-v', '-s', '-I', '--verbose', '--silent', '--head', '--compressed', '--insecure'].map(option => ({
+    label: `curl no-argument option before login ${option}`,
+    text: `curl ${option} -u alice:fixtureletters https://example.com/`,
+    secrets: ['fixtureletters'],
+  })),
+  ...['--help', '-h', '-sh'].flatMap(help => ['-u ', '-U', '--user ', '-ualice:'].map(option => ({
+    label: `curl optional help before ${JSON.stringify([help, option])}`,
+    text: `curl ${help} ${option}${option.endsWith(':') ? '' : 'alice:'}fixtureletters https://example.com/`,
+    secrets: ['fixtureletters'],
+  }))),
+  ...[['`', '`'], ['<(', ')'], ['>(', ')'], ['$(', ')']].map(([open, close]) => ({
+    label: `curl nested credentials inside ${open}`,
+    text: `curl ${open}curl -u alice:innerletters https://example.com/${close} -u bob:outerletters https://example.com/`,
+    secrets: ['innerletters', 'outerletters'],
+  })),
+  ...['`printf x`', '`x` `y`', '`x` 2>&1', '<(printf x)', '>(printf x)', '$(printf x) <(printf y)']
+    .flatMap(prefix => ['', 'sudo '].flatMap(lead => ['-u ', '-U ', '--user ', '--proxy-user=', '-u'].map(option => ({
+      label: `curl substitution form ${JSON.stringify([lead, prefix, option])}`,
+      text: `${lead}curl ${prefix} ${option}alice:fixtureletters https://example.com/`,
+      secrets: ['fixtureletters'],
+    })))),
+  ...['--header', '--output'].map(option => ({
+    label: `curl ${option} owns -- before --user`,
+    text: `curl ${option} -- --user alice:fixtureletters https://example.com/`,
+    secrets: ['fixtureletters'],
+  })),
   ...['Authorization', 'Proxy-Authorization'].flatMap(header => ['"', "'"].flatMap(quote =>
-    ['a', 'the', 'ordinary'].map(realm => ({
+    ['a', 'the', 'a b', 'ordinary'].map(realm => ({
       label: `${header} declared Digest response after ${realm} ${quote}`,
       text: `${header}: Digest realm=${quote}${realm}${quote}, response=${quote}p\n${' '.repeat(260)}${STRUCTURED_SECRET}${quote}\nordinary next line`,
     })))),
@@ -36,7 +91,7 @@ export const protocolReviewSecretCases = [
       text: `curl ${prefix} ${option}alice:fixtureletters https://example.com/`,
       secrets: ['fixtureletters'],
     }))),
-  ...['--data', '--data-binary', '--header', '--request', '--output', '--url', '--form', '--resolve', '--dump-header', '--ftp-alternative-to-user', '--netrc-file', '--sasl-authzid']
+  ...['--data', '--data-raw', '--data-binary', '--header', '--request', '--output', '--url', '--form', '--resolve', '--dump-header', '--ftp-alternative-to-user', '--netrc-file', '--sasl-authzid']
     .map(option => ({
       label: `curl ${option} owns an option-shaped argument`,
       text: `curl ${option} -- -u alice:fixtureletters https://example.com/`,

@@ -24,6 +24,10 @@ describe.each([false, true])('curl command boundaries (room %s)', roomText => {
       const text = `curl $(printf x) https://example.com/${separator} echo -u alice:fixtureletters`;
       for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
     });
+  it('keeps prose outside a Markdown command', () => {
+    const text = '`curl -I https://example.com/` then `echo -u alice:fixtureletters`';
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+  });
   it('retains complete quoted login values containing shell separators', () => {
     const text = `curl -u 'alice:fixture;with|parts' https://example.com/`;
     expect(redact(text)).not.toContain('fixture;with|parts');
@@ -32,12 +36,14 @@ describe.each([false, true])('curl command boundaries (room %s)', roomText => {
 });
 
 
-it.each(['redirections', 'substitutions', 'nested substitutions'])(
+it.each(['redirections', 'substitutions', 'backticks', 'process substitutions', 'nested substitutions', 'nested process substitutions'])(
   'scans large curl %s without repeated suffix work', family => {
-    const text = family === 'nested substitutions'
-      ? 'curl $('.repeat(4096) + 'curl -u alice:fixtureletters https://example.com/' + ')'.repeat(4096)
+    const text = family.startsWith('nested ')
+      ? (family === 'nested substitutions' ? 'curl $(' : 'curl <(').repeat(4096) + 'curl -u alice:fixtureletters https://example.com/' + ')'.repeat(4096)
       : (family === 'redirections'
         ? 'curl 2>&1 --data -- -u alice:fixtureletters https://example.com/; '
+        : family === 'backticks' ? 'curl `printf x` -u alice:fixtureletters https://example.com/; '
+        : family === 'process substitutions' ? 'curl <(printf x) -u alice:fixtureletters https://example.com/; '
         : 'curl $(printf x) -u alice:fixtureletters https://example.com/; ').repeat(1200);
     const started = performance.now();
     const safe = redactProtocolSecrets(text, () => 'fixture');
