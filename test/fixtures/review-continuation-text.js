@@ -64,3 +64,19 @@ export const occupiedRoomLabelCases = ['auth', 'session', 'cookie'].flatMap(key 
     ['\n', '\r\n'].flatMap(newline => ['hunter2', 'short9'].map(word => ({
       text: `${key}${separator}${prose}${newline}${word}${newline}The following line stays visible.`,
     }))))));
+
+export const laterQuotedLabelCases = ['token', 'refresh_token', 'rsa_key'].flatMap(key =>
+  ['password: Earlierfixture81', 'api_key=Earlierfixture81'].flatMap(first =>
+    ['\n', '\r\n'].flatMap(newline => ['"', "'"].flatMap(quote =>
+      ['', 'C:\\fixtures\\', '!'].flatMap(prefix => ['', '# note' + newline].flatMap(formatting =>
+        [': ', '='].map(separator => ({
+          text: `${first}${newline}${formatting}${prefix}${quote}${key}${quote}${separator}fixtureletters`,
+          secret: 'fixtureletters',
+        }))))))));
+
+export const trailingQuotedLabelCases = ['rsa_key', 'token'].flatMap(key =>
+  ['password: Earlierfixture81', 'api_key=Earlierfixture81', 'password:abc', 'api_key=abc'].flatMap(first =>
+    ['\n', '\r\n'].flatMap(newline => ['"', "'"].flatMap(quote => [':', '='].map(separator => ({
+      text: `${first}${quote}${key}${quote}${separator}${newline}fixtureletters`,
+      secret: 'fixtureletters',
+    }))))));

@@ -1,5 +1,5 @@
 // Synthetic inputs shared by the chat publication and room delivery tests.
-import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases } from './review-continuation-text.js';
+import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases, laterQuotedLabelCases, trailingQuotedLabelCases } from './review-continuation-text.js';
 export const STRUCTURED_SECRET = 'FixtureSecret99';
 export const structuredRedactionCases = [
   ...['session', 'auth', 'cookie'].flatMap(key => ['array', 'object'].map(kind => ({
@@ -222,6 +222,10 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...[...laterQuotedLabelCases.filter((_, index) => index % 3 === 0), ...trailingQuotedLabelCases].map(({ text, secret }) => ({
+    label: `JSON later decoded secret label ${JSON.stringify(text)}`,
+    text: JSON.stringify({ body: text, next: 'outer ordinary' }), secrets: [secret], preserve: ['outer ordinary'],
+  })),
   ...backslashKeyCases.filter((_, index) => index % 6 === 0).flatMap(({ text, secret }) => [
     { label: `literal backslash before a secret key ${JSON.stringify(text)}`, text, secrets: [secret] },
     { label: `JSON literal backslash before a secret key ${JSON.stringify(text)}`,

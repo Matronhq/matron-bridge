@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
-import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases, occupiedRoomLabelCases } from './fixtures/review-continuation-text.js';
+import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases, occupiedRoomLabelCases, laterQuotedLabelCases, trailingQuotedLabelCases } from './fixtures/review-continuation-text.js';
 
 describe.each([false, true])('reviewed continuation boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
@@ -80,6 +80,40 @@ describe.each([false, true])('reviewed continuation boundaries (room %s)', roomT
       expect(safe).not.toContain(secret);
       expect(JSON.parse(safe).next).toBe('ordinary');
     }
+  });
+  it.each([...laterQuotedLabelCases, ...trailingQuotedLabelCases])('protects later decoded secret labels: $text', ({ text, secret }) => {
+    let input = text;
+    for (let depth = 0; depth < 3; depth++) {
+      input = JSON.stringify({ body: input, next: 'ordinary outer field' });
+      const safe = redact(input);
+      expect(safe).not.toContain(secret);
+      let parsed = safe;
+      for (let level = 0; level <= depth; level++) {
+        const field = JSON.parse(parsed);
+        expect(field.next).toBe('ordinary outer field');
+        parsed = field.body;
+      }
+    }
+  });
+  it.each(['The next line is ordinary prose.', 'ntoken: fixtureletters', 'rpasswd: fixtureletters', 'ttoken: fixtureletters'])(
+    'keeps a later row without a secret label: %s', later => {
+      for (const newline of ['\n', '\r\n']) {
+        let input = `password: Earlierfixture81${newline}${later}`;
+        for (let depth = 0; depth < 3; depth++) {
+          input = JSON.stringify({ body: input, next: 'ordinary outer field' });
+          const safe = redact(input);
+          expect(safe).not.toContain('Earlierfixture81');
+          expect(safe).toContain(later);
+          expect(JSON.parse(safe).next).toBe('ordinary outer field');
+        }
+      }
+    });
+  it('indexes long decoded words without rescanning each suffix', () => {
+    const text = JSON.stringify({ body: `password: first\n${'a'.repeat(32000)}`, next: 'ordinary outer field' });
+    const started = performance.now();
+    const safe = redact(text);
+    expect(JSON.parse(safe).next).toBe('ordinary outer field');
+    expect(performance.now() - started).toBeLessThan(1000);
   });
   if (roomText) {
     it.each(occupiedRoomLabelCases)('does not declare a word after same-line room prose: $text', ({ text }) => {
