@@ -1,4 +1,5 @@
 // Synthetic inputs shared by the chat publication and room delivery tests.
+import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases } from './review-continuation-text.js';
 export const STRUCTURED_SECRET = 'FixtureSecret99';
 export const structuredRedactionCases = [
   ...['session', 'auth', 'cookie'].flatMap(key => ['array', 'object'].map(kind => ({
@@ -221,6 +222,14 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...attachedRedirectCases.filter((_, index) => index % 3 === 0).map(({ text, secret }) => ({
+    label: `attached option redirection ${JSON.stringify(text)}`, text, secrets: [secret],
+  })),
+  ...[...prefixedFormattingCases, ...shellContinuationCases].map(({ text, secret }) => ({
+    label: `JSON formatted or shell continuation ${JSON.stringify(text)}`,
+    text: JSON.stringify({ body: text, next: 'outer ordinary' }), secrets: [secret],
+    preserve: ['outer ordinary', 'The following line stays visible.'],
+  })),
   ...curlExpansionOptionCases.filter((_, index) => index % 10 === 0).map(text => ({
     label: `curl expanding option before terminator ${JSON.stringify(text)}`,
     text, secrets: ['fixtureletters'],
@@ -633,6 +642,11 @@ export const boundaryRegressionCases = [
 ].flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
 export const chatStrictLabelCases = [
+  ...strictAmbiguousCases.map(({ text, secret }) => ({
+    label: `strict ambiguous next-line JSON value ${JSON.stringify(text)}`,
+    text: JSON.stringify({ body: text, next: 'outer ordinary' }), secrets: [secret],
+    preserve: ['outer ordinary', 'The following line stays visible.'],
+  })),
   ...['token', 'password', 'secret'].flatMap(key => ['', '"'].map(quote => ({
     label: `chat quoted ${key} label and ${quote ? 'quoted' : 'bare'} passphrase`, text: `"${key}:" ${quote}ordinary fixture phrase${quote}`, secrets: ['ordinary fixture phrase'],
   }))),
