@@ -133,9 +133,18 @@ export const curlDynamicOptionCases = ['printf %s', 'echo'].flatMap(command =>
       .flatMap(argument => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
         .map(login => `curl ${argument} -- ${login}alice:fixtureletters https://example.com/`))));
 
+export const curlMultiwordParameterValues = [
+  ...['a[@]', '@'].flatMap(parameter =>
+    ['/x/y', '//x/y', '#x', '##x', '%x', '%%x', '^', '^^', ',', ',,', '-x', '@Q', '@E']
+      .map(operator => '"${' + parameter + operator + '}"')),
+  '"${!a[@]}"', '"${!pre[@]}"', '"${!pre@}"',
+];
+
 export const curlExpansionPrefixes = [
   '$OPT', '"$OPT"', '${OPT}', '"${OPT}"', '${OPTS[@]}', '"${OPTS[@]}"',
   '$@', '"$@"', '$1', '"$1"', 'x$OPT', 'x"$OPT"', '$*', '"$*"',
+  ...curlMultiwordParameterValues.flatMap(value =>
+    ['-d ', '-d', '--data ', '--data='].map(option => option + value)),
   ...['-d', '--data', '--data-raw', '--header', '--output', '-H', '-o', '--proxy'].flatMap(option =>
     ['$X', '${X}', '$@', '$1', 'x$X', '$(cmd)', '`cmd`', 'x$(cmd)', '${OPTS[@]}',
       '"$@"', '"${@}"', '"${OPTS[@]}"', '"${OPTS[@]:1}"']
