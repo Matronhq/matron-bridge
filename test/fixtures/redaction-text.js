@@ -178,8 +178,18 @@ export const declaredNextLineCases = ['password:', 'DB_PASSWORD=', 'api_key:'].f
         text: label + newline + format.replace('VALUE', secret).split('\n').map(line => indent + line).join(newline), secret,
       }))))))).concat(
   ['password:', 'DB_PASSWORD=', 'api_key:'].flatMap(label => ['\n', '\r\n'].flatMap(newline =>
-    ['', '  ', '\t'].flatMap(indent => ['>', '>>', '>>>', '> >', '---', '***', '___', '----', '====']
+    ['', '  ', '\t'].flatMap(indent => ['>', '>>', '>>>', '> >', '>> >>', '>'.repeat(96), '- - -', '* * *', '1. >', '|||', '---', '***', '___', '----', '====']
       .map(secret => ({ text: label + newline + indent + secret, secret }))))));
+
+export const taggedYamlCases = ['password', 'token', 'api_key', 'session', 'auth', 'cookie'].flatMap(key =>
+  ['!!str ', '!custom ', '!<tag:example.com,2026:value> ', '&anchor ', '!!str &anchor ', '&anchor !!str ', '! ']
+    .flatMap(prefix => ['|', '>-', '|+2', '>2-'].flatMap(style =>
+      (['password', 'token', 'api_key'].includes(key) ? [STRUCTURED_SECRET, 'swordfish', 'fixtureletters'] : [STRUCTURED_SECRET])
+        .map(secret => ({
+          label: `tagged YAML ${key} ${prefix}${style} ${secret}`,
+          text: `${key}: ${prefix}${style}\n  ${secret}\nnext: ordinary`,
+          secrets: [secret], preserve: ['next: ordinary'],
+        })))));
 
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
@@ -641,7 +651,7 @@ export const proseBoundaryCases = [
 ].map(fixture => ({ ...fixture, secrets: [], preserve: ['Second ordinary line.'] }))
   .flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }) }]);
 
-export const publicationRedactionCases = [...proseBoundaryCases, ...boundaryRegressionCases, ...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...labelContinuationCases, ...quotedClassificationCases];
+export const publicationRedactionCases = [...proseBoundaryCases, ...boundaryRegressionCases, ...structuredRedactionCases, ...embeddedJsonCases, ...protocolRedactionCases, ...knownTokenCases, ...filenameTokenCases, ...yamlContinuationCases, ...taggedYamlCases.flatMap(fixture => [fixture, { ...fixture, label: `JSON ${fixture.label}`, text: JSON.stringify({ body: fixture.text, next: 'outer ordinary' }), preserve: ['outer ordinary'] }]), ...labelContinuationCases, ...quotedClassificationCases];
 
 export const ordinaryEscapedJsonCases = [1, 200].map(lines => ({
   label: `${lines} escaped JSON log lines`,
