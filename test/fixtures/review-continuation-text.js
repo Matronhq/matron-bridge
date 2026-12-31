@@ -28,3 +28,19 @@ export const shellContinuationCases = ['PASSWORD', 'password', 'api_key'].flatMa
         + 'suffixletters\nThe following line stays visible.',
       secret: 'suffixletters',
     })))))));
+
+export const mixedDeclaredCases = ['auth', 'session', 'cookie'].flatMap(key =>
+  [':', '='].flatMap(separator => ['\n', '\r\n'].flatMap(newline =>
+    ['', '# note' + newline, '> # note' + newline, '---' + newline].flatMap(formatting =>
+      ['hunter2', 'short9', 'Fixtureletters29'].flatMap(secret =>
+        ['', newline + 'The following line stays visible.'].map(tail => ({
+          text: `${key}${separator}${newline}${formatting}${secret}${tail}`, secret,
+        })))))));
+
+export const laterEncodedKeyCases = ['token', 'secret', 'passwd', 'TOKEN', 'password', 'api_key'].flatMap(key =>
+  [':', '='].flatMap(separator => ['\n', '\r\n', '\r', '\t'].flatMap(gap =>
+    ['', 'ordinary first line' + gap, 'password: FixtureSecret99' + gap].flatMap(prefix =>
+      ['', ' '].map(space => ({
+        text: `${prefix}${gap}${key}${separator}${space}fixtureletters`,
+        secret: 'fixtureletters',
+      }))))));

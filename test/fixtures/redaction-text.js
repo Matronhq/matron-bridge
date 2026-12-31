@@ -1,5 +1,5 @@
 // Synthetic inputs shared by the chat publication and room delivery tests.
-import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases } from './review-continuation-text.js';
+import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases } from './review-continuation-text.js';
 export const STRUCTURED_SECRET = 'FixtureSecret99';
 export const structuredRedactionCases = [
   ...['session', 'auth', 'cookie'].flatMap(key => ['array', 'object'].map(kind => ({
@@ -222,6 +222,11 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...[...mixedDeclaredCases.filter((_, index) => index % 6 === 0),
+    ...laterEncodedKeyCases.filter((_, index) => index % 8 === 0)].map(({ text, secret }) => ({
+    label: `JSON declared mixed word or later key ${JSON.stringify(text)}`,
+    text: JSON.stringify({ body: text, next: 'outer ordinary' }), secrets: [secret], preserve: ['outer ordinary'],
+  })),
   ...attachedRedirectCases.filter((_, index) => index % 3 === 0).map(({ text, secret }) => ({
     label: `attached option redirection ${JSON.stringify(text)}`, text, secrets: [secret],
   })),

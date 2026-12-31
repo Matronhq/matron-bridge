@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
-import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases } from './fixtures/review-continuation-text.js';
+import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases } from './fixtures/review-continuation-text.js';
 
 describe.each([false, true])('reviewed continuation boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
@@ -42,12 +42,43 @@ describe.each([false, true])('reviewed continuation boundaries (room %s)', roomT
     for (let depth = 0; depth < 3; depth++) {
       input = JSON.stringify({ body: input, next: 'ordinary' });
       const safe = redact(input);
-      if (!roomText) expect(safe).not.toContain(secret);
+      if (!roomText || secret === 'hunter2') expect(safe).not.toContain(secret);
       else expect(safe).toBe(input);
       expect(safe).toContain('The following line stays visible.');
       expect(JSON.parse(safe).next).toBe('ordinary');
     }
   });
+  it.each(mixedDeclaredCases)('protects mixed words declared after an empty label: $text', ({ text, secret }) => {
+    let input = text;
+    for (let depth = 0; depth < 3; depth++) {
+      input = JSON.stringify({ body: input, next: 'ordinary' });
+      const safe = redact(input);
+      expect(safe).not.toContain(secret);
+      if (secret !== 'Fixtureletters29' && text.includes('The following line')) expect(safe).toContain('The following line stays visible.');
+      expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
+  it.each(laterEncodedKeyCases)('recognizes a key after encoded whitespace: $text', ({ text, secret }) => {
+    for (let depth = 0, input = text; depth < 4; depth++, input = JSON.stringify({ body: input, next: 'ordinary' })) {
+      const safe = redact(input);
+      expect(safe).not.toContain(secret);
+      if (depth) expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
+  if (roomText) {
+    it.each(['pending', 'fixtureletters', 'v12', 'v1.2.3', '12:34', '12:34:56', 'us-east-1'])(
+      'keeps ordinary next-line room values: %s', value => {
+        for (const key of ['auth', 'session', 'cookie']) for (const separator of [':', '=']) {
+          for (const tail of ['', '\nThe following line stays visible.']) {
+            let input = `${key}${separator}\n# note\n${value}${tail}`;
+            for (let depth = 0; depth < 3; depth++) {
+              input = JSON.stringify({ body: input, next: 'ordinary' });
+              expect(redact(input)).toBe(input);
+            }
+          }
+        }
+      });
+  }
   it.each(shellContinuationCases)('protects every joined JSON assignment line: $text', ({ text, secret }) => {
     let input = text;
     for (let depth = 0; depth < 3; depth++) {
