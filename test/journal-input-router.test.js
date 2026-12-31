@@ -2413,7 +2413,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
       // A flush is one turn's worth (own messages and each other person's
       // room go separately), so the notice counts what actually went out.
       expect(body).toMatch(/const sent = queued - roomDelivery\.pendingCount\(session\.roomId\);/);
-      expect(body).toMatch(/flushed \? formatRoomDeliveredNotice\(sent\) : formatRoomDeliveryFailedNotice\(sent\)/);
+      expect(body).toMatch(/flushed \? formatRoomDeliveredNotice\(sent\)\s*: formatRoomDeliveryFailedNotice\(sent \+ droppedRefusals, queuedRefusals \+ droppedRefusals - roomDelivery\.pendingRefusalCount\(session\.roomId\)\)/);
     });
   });
 
@@ -2427,7 +2427,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
     // avoid. Counted BEFORE the drop clears the inbox.
     const teardown = src.slice(start, end);
     expect(teardown.indexOf('roomDelivery.pendingCount(')).toBeLessThan(teardown.indexOf('roomDelivery.dropSession('));
-    expect(teardown).toMatch(/if \(strandedRoomMessages && convoId\) \{\s*\n\s*journalPublishNotice\(convoId, formatRoomDeliveryFailedNotice\(strandedRoomMessages\)\)/);
+    expect(teardown).toMatch(/if \(strandedRoomMessages && convoId\) \{\s*\n\s*journalPublishNotice\(convoId, formatRoomDeliveryFailedNotice\(strandedRoomMessages \+ droppedRefusals, strandedRefusals \+ droppedRefusals\)\)/);
     // Eviction must NOT leave the rooms (2026-09-21): the conversation is
     // still resumable and keeps them. The I4 black-hole guard lives in
     // deliverRoomFrameTo / orphanRoomBinding instead (test/agent-chat.test.js).
@@ -2456,7 +2456,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
     // agentSpawnHandlers; onOpError tries the spawn side FIRST (its `true`
     // return means it consumed the ref) before falling through to invites.
     expect(args).toMatch(/onSpawnFrame: \(frame\) => agentSpawnHandlers\?\.onSpawnFrame\(frame\)/);
-    expect(args).toMatch(/onOpError: \(e\) => \{ warnRejectedConvoUpsert\(e\); if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return; if \(agentSpawnHandlers\?\.onOpError\?\.\(e\)\) return; agentInvites\?\.onOpError\(e\); \}/);
+    expect(args).toMatch(/onOpError: \(e\) => \{\s+warnRejectedConvoUpsert\(e\);\s+if \(agentChatHandlers\.onOpError\(e\)\) return;\s+if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return;\s+if \(agentSpawnHandlers\?\.onOpError\?\.\(e\)\) return;\s+agentInvites\?\.onOpError\(e\);/);
   });
 });
 

@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { readApiHeaderFile, explainUnauthorized } from '../lib/api-header-file.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomTitleFor } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
-import { formatMuteAnnouncement, parseMuteAnnouncement, PEER_MUTED_SEND_NOTE } from '../lib/room-delivery.js';
+import { createRoomDelivery, formatMuteAnnouncement, formatRoomDeliveredNotice, formatRoomDeliveryFailedNotice, parseMuteAnnouncement, PEER_MUTED_SEND_NOTE } from '../lib/room-delivery.js';
+import { createRoomReplyWaiters } from '../lib/room-reply-waiters.js';
 
 const SELF = { deviceId: 1, name: 'mac' };
 const ROSTER = {
@@ -58,6 +59,7 @@ function makeFixture(overrides = {}) {
   // this bridge owns — held OUTSIDE the rooms registry (C1).
   const pendingJoin = new Map();
   const log = { warn: vi.fn() };
+  const notifyMessageRefusal = vi.fn();
   const deliverLocalInvite = 'deliverLocalInvite' in overrides ? overrides.deliverLocalInvite
     : vi.fn((frame) => calls.push({ call: 'deliverLocalInvite', frame }));
   const localAnswer = vi.fn((roomId, args) => calls.push({ call: 'localAnswer', roomId, args }));
@@ -77,14 +79,149 @@ function makeFixture(overrides = {}) {
     pendingPeerFor: (roomId) => pendingJoin.get(roomId) ?? null,
     clearPendingPeer: (roomId) => pendingJoin.delete(roomId),
     journalConvoIdFor: (s) => s.convoId || null,
+    notifyMessageRefusal,
     serverLabel: '2',
     deliverLocalInvite, localAnswer, routeLocalRoomMessage,
     publishSessionNotice, publishMuteCard, retireMuteCard, dropPendingRoomMessages,
     ...('personRoomState' in overrides ? { personRoomState: overrides.personRoomState } : {}),
     log,
   });
-  return { handlers, calls, publisher, rooms, invites, sessions, pendingJoin, log, deliverLocalInvite, localAnswer, routeLocalRoomMessage, publishSessionNotice, publishMuteCard, retireMuteCard, dropPendingRoomMessages };
+  return { handlers, calls, publisher, rooms, invites, sessions, pendingJoin, log, deliverLocalInvite, localAnswer, routeLocalRoomMessage, publishSessionNotice, publishMuteCard, retireMuteCard, dropPendingRoomMessages, notifyMessageRefusal };
 }
+
+describe('federated room message limits', () => {
+  const convoId = 'room-test';
+  const person = 'priya@peer.test';
+  const detail = 'That message is too long: over 16,000 characters.';
+  const error = detail + ' Split it and send it again.';
+  const message = 'x'.repeat(16001);
+  const start = { roomId: '!sess', person, justification: 'Compare drafts', message };
+  const send = { roomId: '!sess', room_id: convoId, message };
+  const refusal = (idemKey) => ({ ref: 'publish', code: 'bad_request', detail, convoId, idemKey });
+  const rejected = { status: 400, body: { error, room_id: convoId } };
+
+  function joined(overrides) {
+    const f = makeFixture(overrides);
+    f.rooms.record(convoId, { role: 'owner', state: 'joined', sessionRoomId: '!sess', person });
+    return f;
+  }
+
+  it.each(['chatSend', 'chatStart'])('returns the matched refusal from %s without injecting a turn', async (method) => {
+    const f = joined();
+    const result = f.handlers[method](method === 'chatSend' ? send : start);
+    await vi.waitFor(() => expect(f.calls.some((c) => c.call === 'publishText')).toBe(true));
+    const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+    expect(idemKey).toEqual(expect.any(String));
+    expect(f.handlers.onOpError({ ...refusal(idemKey), convoId: 'other-room' })).toBe(false);
+    expect(f.handlers.onOpError({ ...refusal(idemKey), detail: 'unrelated error' })).toBe(false);
+    expect(f.handlers.onOpError(refusal(idemKey))).toBe(true);
+    expect(await result).toEqual(rejected);
+    expect(f.handlers.onOpError(refusal(idemKey))).toBe(false);
+    expect(f.notifyMessageRefusal).not.toHaveBeenCalled();
+    expect(f.invites.invite).not.toHaveBeenCalled();
+  });
+
+  it('reports a late refusal once to the sending session and ignores untracked notices', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = joined();
+      const result = f.handlers.chatSend(send);
+      await vi.advanceTimersByTimeAsync(0);
+      const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await result).body.note).toMatch(/submitted.*confirmation/i);
+      f.handlers.onOpError(refusal('notice-key'));
+      f.handlers.onOpError(refusal(idemKey));
+      f.handlers.onOpError(refusal(idemKey));
+      expect(f.notifyMessageRefusal).toHaveBeenCalledExactlyOnceWith(f.sessions.get('!sess'), convoId, error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns a refusal during the reply wait and releases the next peer message', async () => {
+    vi.useFakeTimers();
+    try {
+      const waiters = createRoomReplyWaiters();
+      const awaitRoomMessage = (roomId, ms, _sessionKey, signal) => waiters.await(roomId, ms, signal);
+      const f = joined({ awaitRoomMessage });
+      const result = f.handlers.chatSend({ ...send, wait_seconds: 60 });
+      await vi.advanceTimersByTimeAsync(1001);
+      const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+      expect(waiters.waiterCount(convoId)).toBe(1);
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(true);
+      expect(waiters.resolve(convoId, { from: 'Dara', body: 'Next message' })).toBe(false);
+      expect(await result).toEqual(rejected);
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(false);
+      expect(f.notifyMessageRefusal).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a late refusal to the chat when its session object was replaced meanwhile', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = joined();
+      const result = f.handlers.chatSend(send);
+      await vi.advanceTimersByTimeAsync(0);
+      const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+      await vi.advanceTimersByTimeAsync(1000);
+      await result;
+      const replaced = { ...f.sessions.get('!sess') };
+      f.sessions.delete('!sess');
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(false);
+      f.sessions.set('!sess', replaced);
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(true);
+      expect(f.notifyMessageRefusal).toHaveBeenCalledExactlyOnceWith(replaced, convoId, error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses an oversized fresh opening before creating the room or invite', async () => {
+    const f = makeFixture();
+    const result = await f.handlers.chatStart({ ...start, message: 'line\r\n'.repeat(300) + 'line' });
+    expect(result).toEqual({ status: 400, body: { error: 'That message is too long: over 300 lines. Split it and send it again.' } });
+    expect(f.calls).toEqual([]);
+    expect(f.invites.invite).not.toHaveBeenCalled();
+  });
+
+  it('uses the redacted wire body to decide whether to watch for a refusal', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = joined();
+      const result = f.handlers.chatSend({ ...send, message: 'x'.repeat(15987) + '\npassword=q' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.calls.find((c) => c.call === 'publishText').payload.body).toContain('[REDACTED:');
+      const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+      expect(idemKey).toEqual(expect.any(String));
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(true);
+      expect(await result).toMatchObject({
+        status: 400,
+        body: { error: expect.stringContaining(error), room_id: convoId, redacted: true },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves ordinary long posts and sends normalized within-limit text without a timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = joined();
+      f.rooms.record('ordinary', { role: 'guest', state: 'joined', sessionRoomId: '!sess', person: 'priya' });
+      const timers = vi.getTimerCount();
+      const ordinary = f.handlers.chatSend({ ...send, room_id: 'ordinary' });
+      const normalized = f.handlers.chatSend({ ...send, message: 'a' + '\u200b'.repeat(16000) });
+      expect(vi.getTimerCount()).toBe(timers);
+      expect((await ordinary).body.note).toMatch(/^sent/);
+      expect((await normalized).body.note).toMatch(/^sent/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('createAgentChatHandlers', () => {
   it('redacts a room message before publishing or delivering it to a local peer', async () => {
@@ -823,7 +960,7 @@ describe('createAgentChatHandlers', () => {
       const f = makeFixture({ awaitRoomMessage });
       const id = joined(f);
       const res = await f.handlers.chatSend({ roomId: '!sess', room_id: id, message: 'ping', wait_seconds: 999 });
-      expect(awaitRoomMessage).toHaveBeenCalledWith(id, 60_000, '!sess');
+      expect(awaitRoomMessage).toHaveBeenCalledWith(id, 60_000, '!sess', undefined);
       expect(res.body).toEqual({ ok: true, reply: { from: 'box-2 (agent)', body: 'yo' } });
     });
 
@@ -832,7 +969,7 @@ describe('createAgentChatHandlers', () => {
       const f = makeFixture({ awaitRoomMessage });
       const id = joined(f);
       const res = await f.handlers.chatSend({ roomId: '!sess', room_id: id, message: 'ping', wait_seconds: 5 });
-      expect(awaitRoomMessage).toHaveBeenCalledWith(id, 5000, '!sess');
+      expect(awaitRoomMessage).toHaveBeenCalledWith(id, 5000, '!sess', undefined);
       expect(res.body.note).toMatch(/later turn/);
     });
   });
@@ -1679,6 +1816,44 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
   const indexSrc = readFileSync(new URL('../index.js', import.meta.url), 'utf-8');
   const askUserSrc = readFileSync(new URL('../ask-user.js', import.meta.url), 'utf-8');
 
+  it.each([['flush', 1], ['teardown', 1], ['immediate rejection', 1], ['flush', 51], ['teardown', 51]])('reports lost refusals accurately on %s (%i)', (path, refusals) => {
+    const journalPublishNotice = vi.fn();
+    const warn = vi.fn();
+    const roomDelivery = createRoomDelivery({ injectTurn: () => false, isBusy: (session) => session.busy, log: { warn } });
+    const session = { roomId: '!sess', alive: true, busy: path !== 'immediate rejection' };
+    const names = ['journalNotifyRoomMessageRefusal', 'flushRoomInbox', 'journalEvictConvoInput'];
+    const functions = names.map((name) => {
+      const start = indexSrc.indexOf(`function ${name}(`);
+      return indexSrc.slice(start, indexSrc.indexOf('\n}', start) + 2);
+    });
+    const [notify, flush, evict] = runInNewContext(`${functions.join('\n')}\n[${names.join(', ')}]`, {
+      agentRooms: new Map(), guardRoomMetadata: () => ({ title: 'Drafts' }), roomDelivery,
+      journalConvoIdFor: () => 'convo-sess', journalPublishNotice, formatRoomDeliveredNotice, formatRoomDeliveryFailedNotice,
+      journalInputConsumer: { evictConvo() {} }, console: { warn },
+    });
+    const body = 'Split it and send it again.';
+    if (path !== 'immediate rejection') {
+      roomDelivery.deliver(session, session.roomId, { roomId: 'room-test', from: 'Dara', body: 'A peer message' });
+    }
+    for (let i = 0; i < refusals; i++) notify(session, 'room-test', body);
+    session.busy = false;
+    if (path === 'flush') flush(session);
+    if (path === 'teardown') evict(session);
+
+    const notice = journalPublishNotice.mock.calls.map(([, line]) => line).join('\n');
+    // The inbox holds 50, and one it had to drop still counts.
+    expect(notice).toContain(`Couldn't deliver ${refusals} message refusal`);
+    if (refusals > 50) {
+      expect(notice).not.toContain('still in the room');
+    } else if (path === 'immediate rejection') {
+      expect(notice).not.toContain('still in the room');
+      expect(warn.mock.calls.flat().join('\n')).toMatch(/refusal/);
+      expect(warn.mock.calls.flat().join('\n')).not.toContain(body);
+    } else {
+      expect(notice).toContain("1 queued message to this chat — it's still in the room");
+    }
+  });
+
   it('mounts every loopback route on its handler via the throw-isolating adapter', () => {
     for (const [route, handler] of ROUTES) {
       expect(indexSrc).toMatch(new RegExp(
@@ -1697,7 +1872,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     expect(indexSrc).toMatch(/\bawaitRoomMessage,/);
     // sessionKey in the waiter key: a local room binds two sessions, and a
     // room-keyed waiter would let one session's frame consume the other's wait.
-    expect(indexSrc).toMatch(/function awaitRoomMessage\(chatRoomId, ms, sessionKey\)/);
+    expect(indexSrc).toMatch(/function awaitRoomMessage\(chatRoomId, ms, sessionKey, signal\) \{\s*return roomReplyWaiters\.await\(replyWaiterKey\(chatRoomId, sessionKey\), ms, signal\)/);
     // A reply consumed by a waiter is the tool result itself: journalOnRoomFrame
     // must SHORT-CIRCUIT before roomDelivery.deliver, or the same message is
     // queued and re-delivered as a duplicate injected turn at turn end
@@ -2931,7 +3106,7 @@ describe('review findings (mute + reuse seams)', () => {
     // …but an unmuted send still waits exactly as before.
     await f.handlers.chatUnmute({ roomId: '!sess', room_id: 'room-1' });
     await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: 'hi', wait_seconds: 5 });
-    expect(awaitRoomMessage).toHaveBeenCalledWith('room-1', 5000, '!sess');
+    expect(awaitRoomMessage).toHaveBeenCalledWith('room-1', 5000, '!sess', undefined);
   });
 });
 
