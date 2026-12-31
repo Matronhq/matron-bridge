@@ -133,6 +133,18 @@ export const curlDynamicOptionCases = ['printf %s', 'echo'].flatMap(command =>
       .flatMap(argument => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
         .map(login => `curl ${argument} -- ${login}alice:fixtureletters https://example.com/`))));
 
+export const curlExpansionPrefixes = [
+  '$OPT', '"$OPT"', '${OPT}', '"${OPT}"', '${OPTS[@]}', '"${OPTS[@]}"',
+  '$@', '"$@"', '$1', '"$1"', 'x$OPT', 'x"$OPT"', '$*', '"$*"',
+  ...['-d', '--data', '--data-raw', '--header', '--output', '-H', '-o', '--proxy'].flatMap(option =>
+    ['$X', '${X}', '$@', '$1', 'x$X', '$(cmd)', '`cmd`', 'x$(cmd)', '${OPTS[@]}',
+      '"$@"', '"${@}"', '"${OPTS[@]}"', '"${OPTS[@]:1}"']
+      .flatMap(value => [`${option} ${value}`, `${option.startsWith('--') ? option + '=' : option}${value}`])),
+];
+export const curlExpansionOptionCases = curlExpansionPrefixes.flatMap(prefix =>
+  ['-u ', '-u', '-u=', '--user ', '--user=', '-U ', '-U', '-U=', '--proxy-user ', '--proxy-user=']
+    .map(login => `curl ${prefix} -- ${login}alice:fixtureletters https://example.com/`));
+
 export const declaredNextLineCases = ['password:', 'DB_PASSWORD=', 'api_key:'].flatMap(label =>
   ['\n', '\n  ', '\n\n  ', '\r\n', '\r\n\r\n\t'].flatMap(gap =>
     ['swordfish', 'correcthorse', 'fixtureletters'].map(secret => ({ text: label + gap + secret, secret }))));
@@ -167,6 +179,10 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...curlExpansionOptionCases.filter((_, index) => index % 10 === 0).map(text => ({
+    label: `curl expanding option before terminator ${JSON.stringify(text)}`,
+    text, secrets: ['fixtureletters'],
+  })),
   ...curlDynamicOptionCases.filter((_, index) => index % 15 === 0).map(text => ({
     label: `curl dynamic option before terminator ${JSON.stringify(text)}`,
     text, secrets: ['fixtureletters'],
