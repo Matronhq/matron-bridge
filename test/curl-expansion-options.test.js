@@ -20,12 +20,13 @@ describe.each([false, true])('curl expansion option boundaries (room %s)', roomT
     "-d '${a[@]/x/y}'", '-d "\\${a[@]/x/y}"',
     '$OPT ordinary', '"$OPT" ordinary', '$OPT ""', "$OPT ''", '$OPT --',
     '-d $X ordinary', '-d $(cmd) ordinary', '-d `cmd` ordinary', '-d $X --',
+    "$'--data' ordinary", '$"--header" ordinary', "$'--data' --",
   ])('keeps a literal terminator after complete data %s', prefix => {
     const text = `curl ${prefix} -- -u alice:fixtureletters https://example.com/`;
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
   });
   it.each(['curl $OPT -- ', 'curl -d $X -- ', 'curl --data=$(cmd) -- ',
-    'curl -d "${a[@]/x/y}" -- ', 'curl --data="${!pre@}" -- '])(
+    'curl -d "${a[@]/x/y}" -- ', 'curl --data="${!pre@}" -- ', "curl $'--data' -- "])(
     'bounds repeated expanding arguments without a login: %s', unit => {
       const text = unit.repeat(4096);
       const started = performance.now();

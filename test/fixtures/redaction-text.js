@@ -141,6 +141,9 @@ export const curlMultiwordParameterValues = [
 ];
 
 export const curlExpansionPrefixes = [
+  ...['--data', '--data-raw', '--header', '--output', '-d', '-H', '-o']
+    .flatMap(option => ["$'" + option + "'", '$"' + option + '"']),
+  "$'--d''ata'", "$'\\x2d-data'", "$'--da\\x74a'", "$'--\\144ata'", "--da$'ta'",
   '$OPT', '"$OPT"', '${OPT}', '"${OPT}"', '${OPTS[@]}', '"${OPTS[@]}"',
   '$@', '"$@"', '$1', '"$1"', 'x$OPT', 'x"$OPT"', '$*', '"$*"',
   ...curlMultiwordParameterValues.flatMap(value =>
@@ -154,9 +157,20 @@ export const curlExpansionOptionCases = curlExpansionPrefixes.flatMap(prefix =>
   ['-u ', '-u', '-u=', '--user ', '--user=', '-U ', '-U', '-U=', '--proxy-user ', '--proxy-user=']
     .map(login => `curl ${prefix} -- ${login}alice:fixtureletters https://example.com/`));
 
+export const declaredValueFormatting = [
+  '```\nVALUE\n```', '```text\nVALUE\n```', '~~~text\nVALUE\n~~~',
+  '# note\nVALUE', '// note\nVALUE', '<!-- x -->\nVALUE', '\\\nVALUE',
+  '- VALUE', '* VALUE', '+ VALUE', '1. VALUE', '1) VALUE', '> VALUE', '>> VALUE',
+  '> - VALUE', '```text\n# note\n\\\n>> VALUE\n```',
+];
 export const declaredNextLineCases = ['password:', 'DB_PASSWORD=', 'api_key:'].flatMap(label =>
   ['\n', '\n  ', '\n\n  ', '\r\n', '\r\n\r\n\t'].flatMap(gap =>
-    ['swordfish', 'correcthorse', 'fixtureletters'].map(secret => ({ text: label + gap + secret, secret }))));
+    ['swordfish', 'correcthorse', 'fixtureletters'].map(secret => ({ text: label + gap + secret, secret })))).concat(
+  ['password:', 'DB_PASSWORD=', 'api_key:'].flatMap(label => ['\n', '\r\n'].flatMap(newline =>
+    declaredValueFormatting.flatMap(format => ['', '  ', '\t'].flatMap(indent =>
+      ['hunter2', 'swordfish', 'fixtureletters'].map(secret => ({
+        text: label + newline + format.replace('VALUE', secret).split('\n').map(line => indent + line).join(newline), secret,
+      })))))));
 
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
