@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
-import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases, occupiedRoomLabelCases, laterQuotedLabelCases, trailingQuotedLabelCases } from './fixtures/review-continuation-text.js';
+import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, declaredJoinedValueCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases, occupiedRoomLabelCases, laterQuotedLabelCases, trailingQuotedLabelCases } from './fixtures/review-continuation-text.js';
 
 describe.each([false, true])('reviewed continuation boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
@@ -144,6 +144,47 @@ describe.each([false, true])('reviewed continuation boundaries (room %s)', roomT
       expect(JSON.parse(safe).next).toBe('ordinary');
     }
   });
+  it.each(declaredJoinedValueCases)('protects every joined declared JSON value: $text', ({ text, secret }) => {
+    let input = text;
+    for (let depth = 1; depth <= 3; depth++) {
+      input = JSON.stringify({ body: input, next: 'ordinary outer field' });
+      const safe = redact(input);
+      expect(safe).not.toContain(secret);
+      let decoded = safe;
+      for (let level = 0; level < depth; level++) {
+        const field = JSON.parse(decoded);
+        expect(field.next).toBe('ordinary outer field');
+        decoded = field.body;
+      }
+      expect(decoded).toContain('The following line stays visible.');
+    }
+  });
+  it.each(['\n', '\r\n'])('keeps even-backslash declared values separate: %j', newline => {
+    for (const key of ['password', 'api_key', 'DB_PASSWORD']) for (const separator of [':', '=']) {
+      for (const formatting of ['', '# note' + newline]) {
+        let input = `${key}${separator}${newline}${formatting}firstpart\\\\${newline}lastpart${newline}The following line stays visible.`;
+        for (let depth = 0; depth < 3; depth++) {
+          input = JSON.stringify({ body: input, next: 'ordinary' });
+          const safe = redact(input);
+          expect(safe).toContain('lastpart');
+          expect(safe).toContain('The following line stays visible.');
+          expect(JSON.parse(safe).next).toBe('ordinary');
+        }
+      }
+    }
+  });
+  it.each(declaredJoinedValueCases.filter(({ text }) => text.startsWith('password')))(
+    'keeps the chat and room policy for a joined session value: $text', ({ text, secret }) => {
+      let input = text.replace(/^password/, 'session');
+      for (let depth = 0; depth < 3; depth++) {
+        input = JSON.stringify({ body: input, next: 'ordinary' });
+        const safe = redact(input);
+        if (roomText) expect(safe).toBe(input);
+        else expect(safe).not.toContain(secret);
+        expect(safe).toContain('The following line stays visible.');
+        expect(JSON.parse(safe).next).toBe('ordinary');
+      }
+    });
   it.each([0, 2, 4])('keeps a separate next line after %s backslashes', slashes => {
     let input = `PASSWORD=first${'\\'.repeat(slashes)}\nnextword\nThe following line stays visible.`;
     for (let depth = 0; depth < 3; depth++) {

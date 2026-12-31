@@ -29,6 +29,15 @@ export const shellContinuationCases = ['PASSWORD', 'password', 'api_key'].flatMa
       secret: 'suffixletters',
     })))))));
 
+export const declaredJoinedValueCases = ['password', 'api_key', 'DB_PASSWORD'].flatMap(key =>
+  [':', '='].flatMap(separator => ['\n', '\r\n'].flatMap(newline =>
+    ['', '# note' + newline].flatMap(formatting => [1, 3].flatMap(slashes => [2, 3, 4].map(lines => ({
+      text: `${key}${separator}${newline}${formatting}firstpart${'\\'.repeat(slashes)}${newline}`
+        + `middlepart${'\\'.repeat(slashes)}${newline}`.repeat(lines - 2)
+        + `lastpart${newline}The following line stays visible.`,
+      secret: 'lastpart',
+    })))))));
+
 export const mixedDeclaredCases = ['auth', 'session', 'cookie'].flatMap(key =>
   [':', '='].flatMap(separator => ['\n', '\r\n'].flatMap(newline =>
     ['', '# note' + newline, '> # note' + newline, '---' + newline].flatMap(formatting =>

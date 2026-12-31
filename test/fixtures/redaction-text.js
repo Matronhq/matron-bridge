@@ -1,5 +1,5 @@
 // Synthetic inputs shared by the chat publication and room delivery tests.
-import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases, laterQuotedLabelCases, trailingQuotedLabelCases } from './review-continuation-text.js';
+import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, declaredJoinedValueCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases, laterQuotedLabelCases, trailingQuotedLabelCases } from './review-continuation-text.js';
 export const STRUCTURED_SECRET = 'FixtureSecret99';
 export const structuredRedactionCases = [
   ...['session', 'auth', 'cookie'].flatMap(key => ['array', 'object'].map(kind => ({
@@ -243,7 +243,7 @@ const protocolReviewSecretCases = [
   ...attachedRedirectCases.filter((_, index) => index % 3 === 0).map(({ text, secret }) => ({
     label: `attached option redirection ${JSON.stringify(text)}`, text, secrets: [secret],
   })),
-  ...[...prefixedFormattingCases, ...shellContinuationCases].map(({ text, secret }) => ({
+  ...[...prefixedFormattingCases, ...shellContinuationCases, ...declaredJoinedValueCases].map(({ text, secret }) => ({
     label: `JSON formatted or shell continuation ${JSON.stringify(text)}`,
     text: JSON.stringify({ body: text, next: 'outer ordinary' }), secrets: [secret],
     preserve: ['outer ordinary', 'The following line stays visible.'],
