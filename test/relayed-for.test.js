@@ -757,3 +757,50 @@ describe('the refs are wired to the reply event and nowhere else', () => {
     expect(code).not.toMatch(/\bcause\(|mergeCauses|mergeIntoTurn|beginTurn|tagCauses|\.causes\s*=|currentTurn\s*=|lastTurnCauses\s*=/);
   });
 });
+
+describe('past the limit, the newest requests are the ones kept', () => {
+  it('a reply marks answered only the requests it is tagged with', () => {
+    const now = Date.now();
+    // Two rooms hold nine requests between them; :1 is the oldest.
+    const map = {
+      r1: [1, 2, 3, 4, 5].map((n) => q(`${CONVO}:${n}`, now - (10 - n) * 1000)),
+      r2: [6, 7, 8, 9].map((n) => q(`${CONVO}:${n}`, now - (10 - n) * 1000)),
+    };
+    const session = {};
+    beginTurn(session, [roomMessageCause('r1', 7), roomMessageCause('r2', 3)]);
+    const answered = vi.fn();
+    const tagged = replyRelayedFor(session, { convoId: CONVO, requestsFor: (id) => map[id] ?? [], answered });
+    expect(tagged).toHaveLength(RELAYED_FOR_MAX);
+    expect(tagged).not.toContain(`${CONVO}:1`);
+    const marked = answered.mock.calls.flatMap(([, refs]) => refs);
+    expect([...marked].sort()).toEqual([...tagged].sort());
+    expect(answered.mock.calls.find(([id]) => id === 'r1')[1]).toEqual([2, 3, 4, 5].map((n) => `${CONVO}:${n}`));
+  });
+
+  it('a room none of whose requests made the cut is not told it answered', () => {
+    const now = Date.now();
+    const map = {
+      r1: [q(`${CONVO}:1`, now - 60_000)],
+      r2: [2, 3, 4, 5, 6, 7, 8, 9].map((n) => q(`${CONVO}:${n}`, now - (10 - n) * 1000)),
+    };
+    const session = {};
+    beginTurn(session, [roomMessageCause('r1', 7), roomMessageCause('r2', 3)]);
+    const answered = vi.fn();
+    replyRelayedFor(session, { convoId: CONVO, requestsFor: (id) => map[id] ?? [], answered });
+    expect(answered.mock.calls.map(([id]) => id)).toEqual(['r2']);
+  });
+
+  it('the registry drops the oldest request, not the first one stored', () => {
+    const rooms = createAgentRooms({ load: () => undefined, save: vi.fn(), log: { warn: () => {} } });
+    rooms.record('r1', { role: 'owner', state: 'joined', sessionRoomId: KEY });
+    const now = Date.now();
+    const at = (n) => now - (20 - n) * 1000;
+    rooms.noteRequest('r1', KEY, [2, 3, 4, 5, 6, 7, 8, 9].map((n) => q(`c:${n}`, at(n))));
+    // An older request arrives later (relayed in from another room).
+    expect(rooms.noteRequest('r1', KEY, [q('c:1', at(1))])).toBe(false);
+    expect(refsOf(rooms.requestsFor('r1', KEY)).sort()).toEqual([2, 3, 4, 5, 6, 7, 8, 9].map((n) => `c:${n}`));
+    // A newer one pushes out the oldest held.
+    expect(rooms.noteRequest('r1', KEY, [q('c:10', at(10))])).toBe(true);
+    expect(refsOf(rooms.requestsFor('r1', KEY)).sort()).toEqual([3, 4, 5, 6, 7, 8, 9, 10].map((n) => `c:${n}`).sort());
+  });
+});
