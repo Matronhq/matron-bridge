@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
-import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases } from './fixtures/review-continuation-text.js';
+import { attachedRedirectCases, prefixedFormattingCases, strictAmbiguousCases, shellContinuationCases, mixedDeclaredCases, laterEncodedKeyCases, backslashKeyCases, escapedWhitespaceKeyCases, occupiedRoomLabelCases } from './fixtures/review-continuation-text.js';
 
 describe.each([false, true])('reviewed continuation boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
@@ -65,7 +65,28 @@ describe.each([false, true])('reviewed continuation boundaries (room %s)', roomT
       if (depth) expect(JSON.parse(safe).next).toBe('ordinary');
     }
   });
+  it.each(backslashKeyCases)('protects a literal backslash before a secret key: $text', ({ text, secret }) => {
+    for (let depth = 0, input = text; depth < 4; depth++, input = JSON.stringify({ body: input, next: 'ordinary' })) {
+      const safe = redact(input);
+      expect(safe).not.toContain(secret);
+      if (depth) expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
+  it.each(escapedWhitespaceKeyCases)('keeps the secret reading after an encoded escape: $text', ({ text, secret }) => {
+    let input = text;
+    for (let depth = 0; depth < 3; depth++) {
+      input = JSON.stringify({ body: input, next: 'ordinary' });
+      const safe = redact(input);
+      expect(safe).not.toContain(secret);
+      expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
   if (roomText) {
+    it.each(occupiedRoomLabelCases)('does not declare a word after same-line room prose: $text', ({ text }) => {
+      for (let depth = 0, input = text; depth < 4; depth++, input = JSON.stringify({ body: input, next: 'ordinary' })) {
+        expect(redact(input)).toBe(input);
+      }
+    });
     it.each(['pending', 'fixtureletters', 'v12', 'v1.2.3', '12:34', '12:34:56', 'us-east-1'])(
       'keeps ordinary next-line room values: %s', value => {
         for (const key of ['auth', 'session', 'cookie']) for (const separator of [':', '=']) {

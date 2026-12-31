@@ -44,3 +44,23 @@ export const laterEncodedKeyCases = ['token', 'secret', 'passwd', 'TOKEN', 'pass
         text: `${prefix}${gap}${key}${separator}${space}fixtureletters`,
         secret: 'fixtureletters',
       }))))));
+
+export const backslashKeyCases = ['token', 'refresh_token', 'nonce_secret', 'TOKEN'].flatMap(key =>
+  [1, 2, 3, 4].flatMap(slashes => ['', 'ordinary lead ', 'C:\\fixtures', 'ordinary lead C:\\fixtures'].flatMap(prefix =>
+    [': ', '='].flatMap(separator => ['', '"', "'"].map(quote => ({
+      text: `${prefix}${'\\'.repeat(slashes)}${key}${separator}${quote}fixtureletters${quote}`,
+      secret: 'fixtureletters',
+    }))))));
+
+export const escapedWhitespaceKeyCases = ['token', 'secret', 'passwd'].flatMap(key =>
+  ['n', 'r', 't'].flatMap(escape => [1, 2, 4].flatMap(slashes =>
+    ['', 'ordinary lead '].flatMap(prefix => [': ', '='].map(separator => ({
+      text: `${prefix}${'\\'.repeat(slashes)}${escape}${key}${separator}fixtureletters`,
+      secret: 'fixtureletters',
+    }))))));
+
+export const occupiedRoomLabelCases = ['auth', 'session', 'cookie'].flatMap(key =>
+  [': ', '='].flatMap(separator => ['ordinary progress notes:', 'the next step is:', 'a summary follows:'].flatMap(prose =>
+    ['\n', '\r\n'].flatMap(newline => ['hunter2', 'short9'].map(word => ({
+      text: `${key}${separator}${prose}${newline}${word}${newline}The following line stays visible.`,
+    }))))));
