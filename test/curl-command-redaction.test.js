@@ -1,10 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
-import { curlLineContinuationCases, curlSeparatorContinuationCases, curlClobberBoundaryCases, curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
+import { curlDynamicOptionCases, curlLineContinuationCases, curlSeparatorContinuationCases, curlClobberBoundaryCases, curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
+  it.each(curlDynamicOptionCases)('protects a login after a dynamically emitted option: %s', text => {
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+      const safe = redact(input);
+      expect(safe).not.toContain('fixtureletters');
+      expect(safe).toContain('https://example.com/');
+      if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+    }
+  });
+  it.each(['--data ordinary', '--data ""', "--data ''", '$(printf %s --data) ordinary',
+    '$(printf %s --data) ""', "$(printf %s --data) ''"])(
+    'keeps a literal terminator after a complete argument %s', prefix => {
+      const text = `curl ${prefix} -- -u alice:fixtureletters https://example.com/`;
+      for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+    });
+  it('keeps a second literal terminator after a dynamic argument', () => {
+    const text = 'curl $(printf %s --data) -- -- -u alice:fixtureletters';
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+  });
+  it('bounds repeated dynamic options without a following login', () => {
+    const text = 'curl $(printf %s --data) -- '.repeat(4096);
+    const started = performance.now();
+    expect(redact(text)).toBe(text);
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
   it.each(curlLineContinuationCases)('protects logins after a shell line continuation: %s', text => {
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
       const safe = redact(input);

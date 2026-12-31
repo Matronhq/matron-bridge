@@ -127,6 +127,16 @@ export const curlLineContinuationCases = ['\n', '\r\n'].flatMap(newline =>
         return [text, `Before.\n${text}\nAfter.`, `\`\`\`sh\n${text}\n\`\`\``, `Run \`${text}\` to check.`];
       }))));
 
+export const curlDynamicOptionCases = ['printf %s', 'echo'].flatMap(command =>
+  ['--data', '--data-raw', '--header', '--output', '-d', '-H', '-o'].flatMap(option =>
+    [`$(${command} ${option})`, `\`${command} ${option}\``, `"$(${command} ${option})"`]
+      .flatMap(argument => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
+        .map(login => `curl ${argument} -- ${login}alice:fixtureletters https://example.com/`))));
+
+export const declaredNextLineCases = ['password:', 'DB_PASSWORD=', 'api_key:'].flatMap(label =>
+  ['\n', '\n  ', '\n\n  ', '\r\n', '\r\n\r\n\t'].flatMap(gap =>
+    ['swordfish', 'correcthorse', 'fixtureletters'].map(secret => ({ text: label + gap + secret, secret }))));
+
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
   "Run 'curl x'", 'Try "curl -s x".', 'Run `sudo curl -- x`',
@@ -157,6 +167,14 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...curlDynamicOptionCases.filter((_, index) => index % 15 === 0).map(text => ({
+    label: `curl dynamic option before terminator ${JSON.stringify(text)}`,
+    text, secrets: ['fixtureletters'],
+  })),
+  ...declaredNextLineCases.map(({ text, secret }) => ({
+    label: `JSON declared next-line value ${JSON.stringify(text)}`,
+    text: JSON.stringify({ body: text, next: 'outer ordinary' }), secrets: [secret], preserve: ['outer ordinary'],
+  })),
   ...curlLineContinuationCases.filter((_, index) => index % 32 < 4).map(text => ({
     label: `curl line continuation ${JSON.stringify(text)}`,
     text, secrets: ['fixtureletters'],
