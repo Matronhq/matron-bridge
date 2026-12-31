@@ -1,10 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
-import { curlSeparatorContinuationCases, curlClobberBoundaryCases, curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
+import { curlLineContinuationCases, curlSeparatorContinuationCases, curlClobberBoundaryCases, curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
+  it.each(curlLineContinuationCases)('protects logins after a shell line continuation: %s', text => {
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+      const safe = redact(input);
+      expect(safe).not.toContain('fixtureletters');
+      expect(safe).toContain('https://example.com/');
+      if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+      if (text.endsWith('After.')) expect(safe).toContain('After.');
+    }
+  });
+  it.each(['--data ""', "--data ''", '--data='])('keeps a quoted or attached empty argument for %s', prefix => {
+    const text = `curl ${prefix} -- -u alice:fixtureletters https://example.com/`;
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+  });
+  it.each(['\n', '\r\n'])('retains continuations inside an option word %j', newline => {
+    const text = 'curl --da' + '\\' + newline + 'ta -- -u alice:fixtureletters https://example.com/';
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).not.toContain('fixtureletters');
+  });
+  it.each(['curl > curl; ', 'curl > "curl"; ', "curl > 'curl'; ", 'curl >curl; ', 'curl 2>curl && ', 'curl > curl\n'])(
+    'scans the real command after redirection targets: %s', prefix => {
+      for (const later of ['curl -u alice:fixtureletters', 'curl $(echo --user alice:fixtureletters)', 'curl -Ualice:fixtureletters']) {
+        const text = prefix + later + ' https://example.com/';
+        for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+          const safe = redact(input);
+          expect(safe).not.toContain('fixtureletters');
+          if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+        }
+      }
+    });
   it.each([...curlSeparatorContinuationCases, ...curlClobberBoundaryCases])('protects logins after clobber redirects or attached punctuation: %s', text => {
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
       const safe = redact(input);
@@ -217,4 +245,11 @@ it.each(['"', "'"])('scans curl words inside large quoted arguments linearly: %s
     expect(performance.now() - started).toBeLessThan(1500);
     expect(safe).not.toContain('fixtureletters');
   }
+});
+
+it('does not rescan suffixes after repeated curl redirection targets', () => {
+  const text = 'curl > '.repeat(4096);
+  const started = performance.now();
+  expect(redactProtocolSecrets(text, () => 'fixture')).toBe(text);
+  expect(performance.now() - started).toBeLessThan(1000);
 });

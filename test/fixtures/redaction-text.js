@@ -118,6 +118,15 @@ export const curlSeparatorContinuationCases = [
         `Run \`${text}\` to check.`];
     })));
 
+export const curlLineContinuationCases = ['\n', '\r\n'].flatMap(newline =>
+  [' ', '  ', '\t'].flatMap(indent => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
+    .flatMap(login => ['', '--data', '--data-raw', '--header', '--output', '-d', '-H', '-o']
+      .flatMap(option => {
+        const command = option ? `curl ${option} ` : 'curl';
+        const text = command + '\\' + newline + indent + `${option ? '-- ' : ''}${login}alice:fixtureletters https://example.com/`;
+        return [text, `Before.\n${text}\nAfter.`, `\`\`\`sh\n${text}\n\`\`\``, `Run \`${text}\` to check.`];
+      }))));
+
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
   "Run 'curl x'", 'Try "curl -s x".', 'Run `sudo curl -- x`',
@@ -148,6 +157,10 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...curlLineContinuationCases.filter((_, index) => index % 32 < 4).map(text => ({
+    label: `curl line continuation ${JSON.stringify(text)}`,
+    text, secrets: ['fixtureletters'],
+  })),
   ...curlSeparatorContinuationCases.filter((_, index) => index % 20 < 4).map(text => ({
     label: `curl login past separators and URL arguments ${JSON.stringify(text)}`,
     text, secrets: ['fixtureletters'],
