@@ -63,4 +63,20 @@ describe.each([false, true])('declared JSON continuation values (room %s)', room
     expect(redact(text)).not.toContain('fixtureletters');
     expect(performance.now() - started).toBeLessThan(1500);
   });
+  it.each(['---\n', '<code>\n', '/* note */\n', 'Value:\n', '> \n'])(
+    'indexes long runs of formatting rows: %s', row => {
+      const input = JSON.stringify({ body: 'password:\n' + row.repeat(4096) + 'fixtureletters\nThe next line is prose', next: 'ordinary' });
+      const started = performance.now();
+      const safe = redact(input);
+      expect(safe).not.toContain('fixtureletters');
+      expect(safe).toContain('The next line is prose');
+      expect(JSON.parse(safe).next).toBe('ordinary');
+      expect(performance.now() - started).toBeLessThan(1500);
+    });
+  it('bounds table-marker checks on long multiword prose', () => {
+    const input = JSON.stringify({ body: 'password:\nThe' + ' '.repeat(65536) + 'next line is prose', next: 'ordinary' });
+    const started = performance.now();
+    expect(redact(input)).toBe(input);
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
 });

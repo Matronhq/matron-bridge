@@ -162,6 +162,12 @@ export const declaredValueFormatting = [
   '# note\nVALUE', '// note\nVALUE', '<!-- x -->\nVALUE', '\\\nVALUE',
   '- VALUE', '* VALUE', '+ VALUE', '1. VALUE', '1) VALUE', '> VALUE', '>> VALUE',
   '> - VALUE', '```text\n# note\n\\\n>> VALUE\n```',
+  ...['---', '***', '___', '----', '====', '<pre>', '<code>', '<details>',
+    '-- note', '/* note */', '; note', 'Value:', 'Here it is:', '<!-- x --!>']
+    .map(row => row + '\nVALUE'),
+  ...['\u2022 ', '\u2013 ', '\u00b7 ', '\u2014 ', '- [ ] ', '- [x] ', '- [X] ', 'a. ', 'a) ', '(1) ']
+    .map(marker => marker + 'VALUE'),
+  '| VALUE |', '<pre>\nVALUE\n</pre>', '<code><pre>\nVALUE\n</pre></code>',
 ];
 export const declaredNextLineCases = ['password:', 'DB_PASSWORD=', 'api_key:'].flatMap(label =>
   ['\n', '\n  ', '\n\n  ', '\r\n', '\r\n\r\n\t'].flatMap(gap =>
@@ -170,7 +176,10 @@ export const declaredNextLineCases = ['password:', 'DB_PASSWORD=', 'api_key:'].f
     declaredValueFormatting.flatMap(format => ['', '  ', '\t'].flatMap(indent =>
       ['hunter2', 'swordfish', 'fixtureletters'].map(secret => ({
         text: label + newline + format.replace('VALUE', secret).split('\n').map(line => indent + line).join(newline), secret,
-      })))))));
+      }))))))).concat(
+  ['password:', 'DB_PASSWORD=', 'api_key:'].flatMap(label => ['\n', '\r\n'].flatMap(newline =>
+    ['', '  ', '\t'].flatMap(indent => ['>', '>>', '>>>', '> >', '---', '***', '___', '----', '====']
+      .map(secret => ({ text: label + newline + indent + secret, secret }))))));
 
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
