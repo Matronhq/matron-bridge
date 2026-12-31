@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
-import { curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
+import { curlClobberBoundaryCases, curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
+  it.each(curlClobberBoundaryCases)('protects logins after clobber redirects or attached punctuation: %s', text => {
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+      const safe = redact(input);
+      expect(safe).not.toContain('fixtureletters');
+      expect(safe).toContain('https://example.com/');
+      if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
+      if (text.endsWith('After the command.')) expect(safe).toContain('After the command.');
+    }
+  });
   it.each([...curlUnmaskedArgumentCases, ...curlRedirectLoginCases])('protects credentials past unmasked words or redirects: %s', text => {
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
       const safe = redact(input);
@@ -22,6 +31,18 @@ describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   it.each(['& ', ' && ', ' ; ', ' | '])('keeps a separate command after %s', separator => {
     const text = `curl -I https://example.com/ ${separator}echo -u alice:fixtureletters`;
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+  });
+  it.each(['&', '&&', ';'])('keeps a separate command after attached %s', separator => {
+    for (const tail of [' echo -u alice:fixtureletters', '\n-u alice:fixtureletters', '\tprintf --user alice:fixtureletters']) {
+      const text = `curl -I https://example.com/${separator}${tail}`;
+      for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+    }
+  });
+  it('scans long attached punctuation and whitespace without repeated lookahead', () => {
+    const text = `curl x${'&'.repeat(65536)}${' '.repeat(65536)}-u alice:fixtureletters https://example.com/`;
+    const started = performance.now();
+    expect(redact(text)).not.toContain('fixtureletters');
+    expect(performance.now() - started).toBeLessThan(1500);
   });
   it.each(['--expand-data=ordinary', '--expand-header=ordinary', '--expand-output='])('keeps end-of-options after %s', option => {
     const text = `curl ${option} -- -u alice:fixtureletters https://example.com/`;

@@ -89,6 +89,22 @@ export const curlRedirectLoginCases = ['-u', '--user', '-U', '--proxy-user']
   .flatMap(option => ['>', '<', '2>', '>>', '&>', '> ', '> "', '> \'']
     .map(redirect => `curl ${option} ${redirect}alice:fixtureletters${/["']$/.test(redirect) ? redirect.at(-1) : ''} https://example.com/`));
 
+const curlClobberCommands = [
+  ...['--data', '--header', '-H', '-d', '--output'].flatMap(option =>
+    ['>|o', '2>|o', '>| out.txt', '2>| "quoted curl"'].flatMap(redirect =>
+      ['--', 'ordinary'].flatMap(argument => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
+        .map(login => `curl ${option} ${redirect} ${argument} ${login}alice:fixtureletters https://example.com/`)))),
+  ...['-u', '--user', '-U', '--proxy-user'].flatMap(option => ['>|', '2>|', '1>|']
+    .map(redirect => `curl ${option} ${redirect}alice:fixtureletters https://example.com/`)),
+  ...['https://example.com/?q&', '-d x&', 'https://example.com/?a=1&&b=2', '-d x&&', 'x;',
+    '--data a=1&&b=2&', 'x&', 'x&&'].flatMap(prefix => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
+    .map(login => `curl ${prefix} ${login}alice:fixtureletters https://example.com/`)),
+];
+export const curlClobberBoundaryCases = curlClobberCommands.flatMap(text => [
+  text, `Before the command.\n${text}\nAfter the command.`, `\`\`\`sh\n${text}\n\`\`\``,
+  `Run \`${text}\` to check.`,
+]);
+
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
   "Run 'curl x'", 'Try "curl -s x".', 'Run `sudo curl -- x`',
@@ -119,6 +135,10 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...curlClobberBoundaryCases.filter((_, index) => index % 20 < 4).map(text => ({
+    label: `curl clobber redirect or attached punctuation ${JSON.stringify(text)}`,
+    text, secrets: ['fixtureletters'],
+  })),
   ...[...curlUnmaskedArgumentCases.filter((_, index) => index % 15 === 0), ...curlRedirectLoginCases].map(text => ({
     label: `curl skipped argument before login ${JSON.stringify(text.split(' ').slice(0, 3))}`,
     text, secrets: ['fixtureletters'],
