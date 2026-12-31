@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createPublishRedactor } from '../lib/redact.js';
 import { redactProtocolSecrets } from '../lib/protocol-secret-redaction.js';
-import { curlClobberBoundaryCases, curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
+import { curlSeparatorContinuationCases, curlClobberBoundaryCases, curlUnmaskedArgumentCases, curlRedirectLoginCases, curlReviewBoundaryCases, earlierCurlMentions, laterCurlLoginForms, quotedCurlArgumentCases } from './fixtures/redaction-text.js';
 
 describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   const redact = createPublishRedactor({ env: {}, roomText });
-  it.each(curlClobberBoundaryCases)('protects logins after clobber redirects or attached punctuation: %s', text => {
+  it.each([...curlSeparatorContinuationCases, ...curlClobberBoundaryCases])('protects logins after clobber redirects or attached punctuation: %s', text => {
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
       const safe = redact(input);
       expect(safe).not.toContain('fixtureletters');
@@ -28,22 +28,32 @@ describe.each([false, true])('curl command boundaries (room %s)', roomText => {
       if (input.startsWith('{')) expect(JSON.parse(safe).next).toBe('ordinary');
     }
   });
-  it.each(['& ', ' && ', ' ; ', ' | '])('keeps a separate command after %s', separator => {
+  it.each(['& ', ' && ', ' ; ', ' | '])('retains same-line login protection after %s', separator => {
     const text = `curl -I https://example.com/ ${separator}echo -u alice:fixtureletters`;
-    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+    for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).not.toContain('fixtureletters');
   });
-  it.each(['&', '&&', ';'])('keeps a separate command after attached %s', separator => {
+  it.each(['&', '&&', ';'])('bounds protection after attached %s by the line', separator => {
     for (const tail of [' echo -u alice:fixtureletters', '\n-u alice:fixtureletters', '\tprintf --user alice:fixtureletters']) {
       const text = `curl -I https://example.com/${separator}${tail}`;
-      for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+      for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+        if (tail.startsWith('\n')) expect(redact(input)).toBe(input);
+        else expect(redact(input)).not.toContain('fixtureletters');
+      }
     }
   });
-  it('scans long attached punctuation and whitespace without repeated lookahead', () => {
-    const text = `curl x${'&'.repeat(65536)}${' '.repeat(65536)}-u alice:fixtureletters https://example.com/`;
+  it.each(['', 'https://example.com/ '])('scans long punctuation before %s without repeated lookahead', argument => {
+    const text = `curl x${'&'.repeat(65536)}${' '.repeat(65536)}${argument}-u alice:fixtureletters https://example.com/`;
     const started = performance.now();
     expect(redact(text)).not.toContain('fixtureletters');
     expect(performance.now() - started).toBeLessThan(1500);
   });
+  it.each(['echo', 'printf', 'custom-command', './bin/tool', '/usr/bin/tool'])(
+    'conservatively protects same-line login arguments after %s', command => {
+      for (const separator of ['&', ';&', ')&&', ' & ', ';', '||']) {
+        const text = `curl -I https://example.com/${separator} ${command} -u alice:fixtureletters`;
+        for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).not.toContain('fixtureletters');
+      }
+    });
   it.each(['--expand-data=ordinary', '--expand-header=ordinary', '--expand-output='])('keeps end-of-options after %s', option => {
     const text = `curl ${option} -- -u alice:fixtureletters https://example.com/`;
     for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
@@ -92,9 +102,10 @@ describe.each([false, true])('curl command boundaries (room %s)', roomText => {
       for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
     });
   it.each([';', '&&', '||', '|', ')', '\n'])(
-    'stops credential options at a command boundary %j', separator => {
+    'stops credential options at a newline rather than punctuation %j', separator => {
       const text = `curl -I https://example.com/${separator} echo -u alice:fixtureletters`;
-      expect(redact(text)).toBe(text);
+      if (separator === '\n') expect(redact(text)).toBe(text);
+      else expect(redact(text)).not.toContain('fixtureletters');
     });
   it.each(['--verbose', '--silent', '--insecure', '--compressed', '--data=ordinary', '--data=', '2> output.txt'])(
     'keeps a real end-of-options marker after %s', option => {
@@ -102,9 +113,12 @@ describe.each([false, true])('curl command boundaries (room %s)', roomText => {
       for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
     });
   it.each([';', '&&', '||', '|', '\n'])(
-    'keeps real separators after a substitution %j', separator => {
+    'protects later login options on the same line as a substitution %j', separator => {
       const text = `curl $(printf x) https://example.com/${separator} echo -u alice:fixtureletters`;
-      for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
+      for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) {
+        if (separator === '\n') expect(redact(input)).toBe(input);
+        else expect(redact(input)).not.toContain('fixtureletters');
+      }
     });
   it('keeps prose outside a Markdown command', () => {
     const text = '`curl -I https://example.com/` then `echo -u alice:fixtureletters`';
@@ -116,9 +130,14 @@ describe.each([false, true])('curl command boundaries (room %s)', roomText => {
   });
   it.each(['$(printf -u alice:fixtureletters)', '`echo --user alice:fixtureletters`', '<(echo -Ualice:fixtureletters)'])(
     'leaves non-curl substitutions independent: %s', substitution => {
-      for (const text of [`printf -u alice:fixtureletters`, `echo ${substitution}`, `curl -- x; echo ${substitution}`]) {
+      for (const text of [`printf -u alice:fixtureletters`, `echo ${substitution}`, `curl -- x\necho ${substitution}`]) {
         for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).toBe(input);
       }
+    });
+  it.each(['$(printf -u alice:fixtureletters)', '`echo --user alice:fixtureletters`', '<(echo -Ualice:fixtureletters)'])(
+    'protects an emitted login after same-line punctuation: %s', substitution => {
+      const text = `curl -- x; echo ${substitution}`;
+      for (const input of [text, JSON.stringify({ body: text, next: 'ordinary' })]) expect(redact(input)).not.toContain('fixtureletters');
     });
   it.each(['"', "'"])('protects nested credentials after end-of-options with quoted parentheses %s', quote => {
     for (const option of ['--user alice:fixtureletters', '-b sid=fixtureletters']) {

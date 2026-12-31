@@ -105,6 +105,19 @@ export const curlClobberBoundaryCases = curlClobberCommands.flatMap(text => [
   `Run \`${text}\` to check.`,
 ]);
 
+export const curlSeparatorContinuationCases = [
+  'https://example.com/?a=1&b=2&', 'https://example.com/?q&',
+  'x&;', 'x;&', 'x&&&', 'x;;', "'x'&", '"x"&', '$(echo x)&',
+  'x &', 'x)&', 'x&)', '-d x&&', 'x; ; &', 'x ||',
+].flatMap(prefix => ['', 'https://example.com/ ', 'https://example.com/ ftp://example.com/ ',
+  '"https://example.com/" ', "'https://example.com/' ", '>out ', '2>out ', 'ordinary ']
+  .flatMap(intervening => ['-u ', '--user ', '-U ', '--proxy-user=', '-u']
+    .flatMap(login => {
+      const text = `curl ${prefix} ${intervening}${login}alice:fixtureletters https://example.com/`;
+      return [text, `Before the command.\n${text}\nAfter the command.`, `\`\`\`sh\n${text}\n\`\`\``,
+        `Run \`${text}\` to check.`];
+    })));
+
 export const earlierCurlMentions = [
   "'curl x'", '"curl x"', '`curl x`', "'curl'", '"curl"', "'ls x'", 'curl x',
   "Run 'curl x'", 'Try "curl -s x".', 'Run `sudo curl -- x`',
@@ -135,6 +148,10 @@ export const quotedCurlArgumentCases = [
         .map(login => `curl ${option}${quote}${value}${quote} ${login} https://example.com/`)))),
 ];
 const protocolReviewSecretCases = [
+  ...curlSeparatorContinuationCases.filter((_, index) => index % 20 < 4).map(text => ({
+    label: `curl login past separators and URL arguments ${JSON.stringify(text)}`,
+    text, secrets: ['fixtureletters'],
+  })),
   ...curlClobberBoundaryCases.filter((_, index) => index % 20 < 4).map(text => ({
     label: `curl clobber redirect or attached punctuation ${JSON.stringify(text)}`,
     text, secrets: ['fixtureletters'],
