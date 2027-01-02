@@ -63,6 +63,33 @@ describe.each(modes)('curl logins in other shell spellings (%s)', (_mode, redact
     `$(echo '-b jar.txt -u ${LOGIN}')`, `$(cat <<< "-u bob -b ${COOKIE}")`, `$(echo {-b,a=b,-u} ${LOGIN})`, `$(echo '-b a=b -u' ${LOGIN})`,
   ])('reads every option in one word: %s', options => masks(`curl ${options} https://h.example`));
 
+  it.each([
+    `echo '--data=x -u'`, 'echo $(echo -u)', 'echo -s $(printf -- -u)', 'echo `echo --user`', 'echo -u; true',
+    '/bin/echo -u', '/usr/bin/printf -- --user', 'echo x; echo -u',
+  ])('reads the option that $(%s) emits last', command => {
+    masks(`curl $(${command}) ${LOGIN} https://h.example`);
+    masks(`curl ""$(${command}) ${LOGIN} https://h.example`);
+    masks(`curl $(${command.replace(/--user|-u/, '-b')}) ${COOKIE} https://h.example`);
+  });
+
+  it('reads an emitted option after text that joins an earlier word', () => {
+    masks(`curl x$(echo a -u) ${LOGIN}`);
+    masks(`curl x$(echo a $(echo -u)) ${LOGIN}`);
+  });
+
+  it.each([
+    'x$(echo -u)', 'x$(echo $(echo -u))', 'x$(cat <<< -u)', '$(echo -u; echo x)', '$(echo $(echo -u) x)', '$(myecho -u)',
+    `$(echo '-u ${LOGIN} -d')`, `$(echo '-d -u' x)`,
+  ])('keeps an ordinary argument after %s', emitted => {
+    expect(redact(`curl ${emitted} note:visible https://h.example`)).toContain(' note:visible https://h.example');
+  });
+
+  it('keeps the argument of another option emitted after a login', () => {
+    const safe = redact(`curl $(echo '-u ${LOGIN} -d' note:visible)`);
+    expect(safe).not.toContain(SECRET);
+    expect(safe).toContain('note:visible');
+  });
+
   it.each(["$'-u'", '$"-u"', "$'--user'", '$"--user"', "-$'u'"])('reads the dollar-quoted option %s', option => {
     masks(`curl ${option} ${LOGIN} https://h.example`);
     masks(`curl ${option} $'${LOGIN}' https://h.example`);
