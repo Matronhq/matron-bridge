@@ -78,12 +78,14 @@ describe.each(modes)('curl logins in other shell spellings (%s)', (_mode, redact
   });
 
   it.each([
+    '${EMPTY}$(echo -u)', '${EMPTY:-}$(echo -u)', '$1$(echo -u)', '$@$(echo -u)', '$$$(echo -u)', 'x$EMPTY$(echo -u)',
     '$(true)$(echo -u)', '`true`$(echo -u)', '$EMPTY$(echo -u)', '"$EMPTY"$(echo -u)', '$(echo $(true)$(echo -u))',
     "x$(echo 'a ')$(echo -u)", "x$(echo $(echo 'a ')$(echo -u))",
   ])('reads an emitted option after another expansion: %s', emitted => masks(`curl ${emitted} ${LOGIN}`));
 
   it.each([
-    'x$(echo -u)', '$(true)x$(echo -u)', 'x$(echo $(echo -u))', 'x$(cat <<< -u)', '$(echo -u; echo x)', '$(echo $(echo -u) x)', '$(myecho -u)',
+    'x$(echo -u)', '$(true)x$(echo -u)', '${EMPTY}x$(echo -u)', '"$EMPTY"/$(echo -u)', '$EMPTY/$(echo -u)',
+    'x$(echo $(echo -u))', 'x$(cat <<< -u)', '$(echo -u; echo x)', '$(echo $(echo -u) x)', '$(myecho -u)',
     `$(echo '-u ${LOGIN} -d')`, `$(echo '-d -u' x)`,
   ])('keeps an ordinary argument after %s', emitted => {
     expect(redact(`curl ${emitted} note:visible https://h.example`)).toContain(' note:visible https://h.example');
