@@ -52,6 +52,17 @@ describe.each(modes)('curl logins in other shell spellings (%s)', (_mode, redact
     `{-u ${LOGIN}`, `{--user ${LOGIN}`, `{-b,${COOKIE}}`,
   ])('reads options in braces: %s', options => masks(`curl ${options} https://h.example`));
 
+  it.each(['echo -u', 'echo -s --user', 'printf %s -u', 'cat <<< "-s -u"', 'test -n "$U" && echo -u', 'echo {-s,-u}'])(
+    'reads the value after an option that %s emits', command => {
+      masks(`curl $(${command}) ${LOGIN} https://h.example`);
+      masks(`curl -s \`${command}\` "${LOGIN}" https://h.example`);
+    });
+
+  it.each([
+    `{-b,jar.txt,-u,${LOGIN}}`, `{-u,bob,-b,${COOKIE}}`, `{-b,a=b,-u} ${LOGIN}`, `{-u,bob:x,-b} ${COOKIE}`,
+    `$(echo '-b jar.txt -u ${LOGIN}')`, `$(cat <<< "-u bob -b ${COOKIE}")`, `$(echo {-b,a=b,-u} ${LOGIN})`, `$(echo '-b a=b -u' ${LOGIN})`,
+  ])('reads every option in one word: %s', options => masks(`curl ${options} https://h.example`));
+
   it.each(["$'-u'", '$"-u"', "$'--user'", '$"--user"', "-$'u'"])('reads the dollar-quoted option %s', option => {
     masks(`curl ${option} ${LOGIN} https://h.example`);
     masks(`curl ${option} $'${LOGIN}' https://h.example`);
@@ -97,7 +108,8 @@ describe.each(modes)('curl logins in other shell spellings (%s)', (_mode, redact
     'echo {-u,a:b} done', 'curl https://{a,b}.example/x', 'curl {a,b}:80/x', 'curl $(cat <<< "-o out:1.txt") https://h.example',
     'curl -u > out.txt', 'Run `curl -d x` then `docker run -u 1000:1000 img`', 'Use `curl -s`, or `id -u a:b`.',
     'curl $(echo -b cookies.txt) https://h.example', "curl $'-o' out:1 https://h.example", 'curl {-o,out:1} https://h.example',
-    'curl $(git checkout -b feature) https://h.example',
+    'curl $(git checkout -b feature) https://h.example', 'curl $(id -u) https://h.example/a', 'curl -s $(id -u) -o out:1 x',
+    'c\\\\url -u a:b', 'c\\"url -u a:b', "c\\'url -u a:b",
   ])('keeps ordinary text: %s', text => expect(redact(text)).toBe(text));
 });
 
