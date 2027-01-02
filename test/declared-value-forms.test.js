@@ -154,7 +154,7 @@ describe.each(modes)('a value after a line continuation (%s)', (mode, redact) =>
   });
 
   it.each(['password', 'TOKEN', 'api_key', 'DB_PASSWORD'])('joins a split value given to %s', name => {
-    for (const text of [`${name}=abc\\\n${SECRET}`, `${name}=a\\\nb\\\n${SECRET}`, `${name}=abc\\\\\\\n${SECRET}`]) {
+    for (const text of [`${name}: two words\\\n${SECRET}`, `${name}: two words\\\nand more\\\n${SECRET}`, `\\"${name}\\": two words\\\n${SECRET}`, `${name}=abc\\\n${SECRET}`, `${name}=a\\\nb\\\n${SECRET}`, `${name}=abc\\\\\\\n${SECRET}`]) {
       expect(redact(`${text}\necho done here`)).not.toContain(SECRET);
       expect(redact(`${text}\necho done here`)).toContain('\necho done here');
     }
@@ -172,6 +172,10 @@ describe.each(modes)('a value after a line continuation (%s)', (mode, redact) =>
   it.runIf(!mode.endsWith('JSON'))('keeps the next argument of a command', () => {
     for (const text of ['TOKEN=<mask> \\\n  ./run --port 80', 'tool --password <mask> \\\n  --port 80', 'tool --password <mask> \\\n  run2tests --port 80']) {
       expect(shown(redact(text.replace('<mask>', SECRET)))).toMatch(/--port 80$/);
+    }
+    // A space before the backslash ends the argument, so the next line is separate.
+    for (const text of ['curl -H "X-Api-Key: <mask>" \\\n  https://h.example/docs', 'token: <mask> two words \\\n  more of it', 'TOKEN=<mask> ./run \\\n  --port 80']) {
+      expect(redact(text.replace('<mask>', SECRET))).toContain(text.slice(text.indexOf('\n')));
     }
     for (const text of ['tool --no-password \\\n  --port 80', 'tool --password \\\n  --port 8080', `tool --password-stdin \\\n  registry2.example.com`]) {
       expect(redact(text)).toContain(text.split('\n')[1].trim());
