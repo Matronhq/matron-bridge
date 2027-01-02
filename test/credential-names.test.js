@@ -83,7 +83,7 @@ describe.each(modes)('credential names (%s)', (mode, redact) => {
     for (const text of [`${name}: \`fixtureletters\` here`, `- **${name}**: \`fixtureletters\` here`, `${name}: Bearer fixtureletters`]) {
       expect(redact(text)).not.toContain('fixtureletters');
     }
-    for (const text of [`- **${name}**: \`string\`, required`, `${name}: \`config.auth.storedClientValue\``, `${name}: Bearer \${storedClientValue}`]) {
+    for (const text of [`- **${name}**: \`string\`, required`, `${name}: \`config.auth.storedClientValue\``, `${name}: \`see the documentation\` first`, `${name}: Bearer \${storedClientValue}`]) {
       expect(redact(text)).toBe(text);
     }
   });
