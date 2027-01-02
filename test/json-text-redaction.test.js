@@ -72,7 +72,12 @@ describe.each([false, true])('structured redaction (room mode %s)', (roomText) =
     expect(safe).toContain('"next":"ordinary"');
   });
   it('refuses excessive malformed fragment scanning', () => {
-    expect(() => redact('{'.repeat(65536))).toThrow('Nested JSON exceeds the secret-checking work limit');
+    // No scan passes an escaped bracket, so each of these needs its own.
+    expect(() => redact('\\{'.repeat(65536))).toThrow('Nested JSON exceeds the secret-checking work limit');
+  });
+  it('reads brackets that never close only once', () => {
+    const text = '{'.repeat(65536);
+    expect(redact(text)).toBe(text);
   });
 });
 
