@@ -38,7 +38,8 @@ describe.each(modes)('a value on a later line (%s)', (mode, redact) => {
   });
 
   it.each(names)('masks a base64 value and its padding below %s', name => {
-    for (const value of ['aB3dE5fG7hI9jK1lM3nO5w==', 'aB3dE5fG7hI9jK1lM3nO5wx=', 'aB3dE5fG7hI9jK1lM3nO5wxy']) {
+    for (const value of ['aB3dE5fG7hI9jK1lM3nO5w==', 'aB3dE5fG7hI9jK1lM3nO5wx=', 'aB3dE5fG7hI9jK1lM3nO5wxy',
+      'aB3dE5f-hI9jK1_M3nO5wx=', 'ab12cd34ef56ab7=', 'demoValue42=', 'aBcDeFgHiJkLmNo=', 'kXvQpLmZrTbNwYc=']) {
       for (const row of [value, `- ${value}`, `\`${value}\``, `\`\`\`\n${value}\n\`\`\``]) expect(redact(`${name}:\n${row}\nnext line here`)).not.toContain(value.replace(/=+$/, ''));
     }
   });
@@ -63,6 +64,22 @@ describe.each(modes)('a value on a later line (%s)', (mode, redact) => {
     for (const row of ['2027-01-02T10:00:00Z', 'https://h.example/docs/page2', '```js\nconst total = count1 + 1;\n```', '- lib/redact2.js\n- lib/other3.js', 'required', '- `createPublishRedactor`\n- `loadConfig`', '- createPublishRedactor()', 'process.env.STORED_VALUE', 's3Bucket:\n  name: files', 'S3_BUCKET2=', '- string',
       '192.168.1.10', '192.168.1.10:8080', 'db2.example.com:5432', 'localhost:8080', 'node3.box.example.com', 'user42@example.com', '- user42@mail.example.com', '<redacted>', '{', '---', '```\n{\n```']) {
       const text = `${name}:\n${row}`;
+      expect(redact(text)).toBe(text);
+    }
+  });
+
+  it.runIf(raw).each([...settled, ...ambiguous])('keeps an address or a file in a sentence below %s', name => {
+    for (const value of ['192.168.1.10', '192.168.1.10:8080', 'db2.example.com:5432', 'localhost:8080', 'node3.box.example.com', 'user42@example.com', 'https://h2.example.com/docs', 'lib/redact2.js']) {
+      for (const row of [`${value}.`, `${value},`, `${value}!`, `(${value})`, `(${value}).`, `<${value}>`, `<${value}>.`, `[${value}]`]) {
+        const text = `${name}:\n${row}\nnext line here`;
+        expect(redact(text)).toBe(text);
+      }
+    }
+  });
+
+  it.runIf(raw).each([...settled, ...ambiguous])('keeps an empty assignment below %s', name => {
+    for (const row of ['STORED_VALUE=', 'STORED_LONGER_VALUE=', 'K8S_STORED_VALUE_2=', '_STORED_VALUE=', 'stored_value2=', 'app.stored-longer.value=', 'storedValueId=', 'StoredValueURL=', 'storedvalue=']) {
+      const text = `${name}:\n${row}\nnext line here`;
       expect(redact(text)).toBe(text);
     }
   });
