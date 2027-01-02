@@ -77,9 +77,10 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     tmpDir = mkdtempSync(path.join(tmpdir(), 'matron-journal-it-'));
     dbPath = path.join(tmpDir, 'matron.db');
 
-    execFileSync('node', ['bin/matron-admin.js', 'user', 'add', 'itest', '--password', 'itest-pw-12345'], {
+    execFileSync('node', ['bin/matron-admin.js', 'user', 'add', 'itest', '--password-stdin'], {
       cwd: MATRON_DIR,
       env: { ...process.env, MATRON_DB: dbPath },
+      input: 'itest-pw-12345\n',
     });
     const agentOut = execFileSync('node', ['bin/matron-admin.js', 'agent', 'add', 'itest', 'box-2'], {
       cwd: MATRON_DIR,
@@ -284,6 +285,7 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     // session existing before Matron replies into it.
     pub1.upsertConvo(convoId, { title: 'Return-path integration convo', sessionState: 'running' });
 
+    await waitFor(() => delivered1.some(f => f.convo_id === convoId && f.type === 'session_status'));
     const client = await connectClient();
     client.send({ op: 'send', convo_id: convoId, type: 'text', payload: { body: 'hello from matron' } });
     client.send({ op: 'prompt_reply', convo_id: convoId, target_seq: 1, choice: 'opt_a', text: null });
@@ -358,8 +360,6 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     viewer.ws.on('message', collect(viewerFrames));
     bystander.ws.on('message', collect(bystanderFrames));
 
-    viewer.send({ op: 'viewing', convo_id: convoId });
-
     // The convo must exist (authorize() checks ownership against the
     // conversations table) before `activity` is accepted — same requirement
     // as every other agent op against a convo_id. Wait for the viewer's own
@@ -370,18 +370,24 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     pub.upsertConvo(convoId, { title: 'Activity ephemeral probe', sessionState: 'running' });
     await waitFor(() => viewerFrames.some(f => f.kind === 'journal' && f.convo_id === convoId));
 
-    pub.publishActivity(convoId, 'tool', 'rake test:run');
+    // Wait for the viewing acknowledgement before publishing. Otherwise the
+    // initial catch-up can replay the tool state and mask a missing live update.
+    const forConvo = f => f.kind === 'ephemeral' && f.convo_id === convoId;
+    viewer.send({ op: 'viewing', convo_id: convoId });
+    await waitFor(() => viewerFrames.some(f => forConvo(f) && f.activity?.state === 'idle'));
 
-    await waitFor(() => viewerFrames.some(f => f.kind === 'ephemeral' && f.convo_id === convoId));
+    pub.publishActivity(convoId, 'tool', 'rake test:run');
+    const isToolActivity = f => forConvo(f) && f.activity?.state === 'tool';
+    await waitFor(() => viewerFrames.some(isToolActivity));
     await delay(300); // full hub coalesce window (200ms) + margin, so an absence assertion is meaningful
 
-    const viewerEphemerals = viewerFrames.filter(f => f.kind === 'ephemeral' && f.convo_id === convoId);
+    const viewerEphemerals = viewerFrames.filter(isToolActivity);
     expect(viewerEphemerals.length).toBe(1);
     expect(viewerEphemerals[0]).toMatchObject({
       kind: 'ephemeral', convo_id: convoId, activity: { state: 'tool', detail: 'rake test:run' },
     });
 
-    const bystanderEphemerals = bystanderFrames.filter(f => f.kind === 'ephemeral' && f.convo_id === convoId);
+    const bystanderEphemerals = bystanderFrames.filter(forConvo);
     expect(bystanderEphemerals.length).toBe(0);
 
     pub.close();
