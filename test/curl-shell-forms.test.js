@@ -84,7 +84,17 @@ describe.each(modes)('curl logins in other shell spellings (%s)', (_mode, redact
   ])('reads an emitted option after another expansion: %s', emitted => masks(`curl ${emitted} ${LOGIN}`));
 
   it.each([
-    'x$(echo -u)', '$(true)x$(echo -u)', '${EMPTY}x$(echo -u)', '"$EMPTY"/$(echo -u)', '$EMPTY/$(echo -u)',
+    '$(echo -u)$(true)', '$(echo -u)`true`', '$(echo -u)$EMPTY', '$(echo -u)"$EMPTY"', '$(echo -u)${EMPTY:-}$(true)', '$(echo -u)$(echo)',
+    '$(echo -u)$(echo -n)', '$(echo $(echo -u)$(true))', '$(echo -u)$(echo $(true) $EMPTY)', '$(cat <<< "$(echo -u)")', '${A:-${B}}$(echo -u)',
+    '$(echo -n -u)', "$(printf '%s\\n' -u)",
+  ])('reads an emitted option that other expansions may leave alone: %s', emitted => {
+    masks(`curl ${emitted} ${LOGIN}`);
+    masks(`curl ${emitted.replace('-u', '-b')} ${COOKIE}`);
+  });
+
+  it.each([
+    'x$(echo -u)', '$(true)x$(echo -u)', '$(echo -u)x', '$(echo -u)$(true)x', '$(echo -u)$(echo x)', '$(echo -u)x$EMPTY', 'x$(printf %s -u)', 'x$(printf -- -u)', "x$(printf '%s\\n' -u)",
+    'x$(echo -n -u)', '{x}$(echo -u)', "'{x}'$(echo -u)", '${EMPTY}x$(echo -u)', '"$EMPTY"/$(echo -u)', '$EMPTY/$(echo -u)',
     'x$(echo $(echo -u))', 'x$(cat <<< -u)', '$(echo -u; echo x)', '$(echo $(echo -u) x)', '$(myecho -u)',
     `$(echo '-u ${LOGIN} -d')`, `$(echo '-d -u' x)`,
   ])('keeps an ordinary argument after %s', emitted => {
