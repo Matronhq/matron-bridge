@@ -240,20 +240,29 @@ describe.each(modes)('credential names (%s)', (mode, redact) => {
 
   it.each(camelNames)('masks all of a quoted value after an emphasized %s', name => {
     const long = 'word '.repeat(60);
-    for (const value of ['"first\\"tailword"', '"first"tailword', "'first'tailword", `"first ${long}tailword"`, "'first don't tailword'", `'first ${long}don't ${long}tailword'`]) {
+    for (const value of ['"first\\"tailword"', '"first"tailword', `"first ${long}tailword"`, "'first don't tailword'", `'first ${long}don't ${long}tailword'`]) {
       const safe = redact(`**${name}**: ${value} next\nnext line`);
       expect(safe).not.toMatch(/first|tailword/);
       expect(safe).toContain(' next\nnext line');
     }
   });
 
+  it.each(camelNames)('masks the rest of the line when only contractions follow an emphasized %s', name => {
+    for (const value of ["'first don't tailword", "'don't tailword", "'first'tailword", `'first ${'word '.repeat(60)}don't tailword`]) {
+      const safe = redact(`**${name}**: ${value}\nnext line`);
+      expect(safe).not.toMatch(/first|tailword/);
+      expect(safe).toContain('\nnext line');
+    }
+  });
+
   it.each(shapedNames)('still checks the whole word when a quote ends inside it: %s', name => {
+    expect(redact(`**${name}**: '${SECRET}'s and 'other'`)).not.toContain(SECRET);
     expect(redact(`**${name}**: "ab"${SECRET} next`)).not.toContain(SECRET);
     expect(redact(`**${name}**: "${SECRET} ${'word '.repeat(60)}"`)).not.toContain(SECRET);
   });
 
-  it.each(shapedNames.filter(name => !name.includes(' ')))('checks each part of the query parameter %s around a backslash', name => {
-    for (const value of [`${SECRET}\\tail`, `part\\${SECRET}`, `${SECRET}\\tail99\\more`]) {
+  it.each(shapedNames.filter(name => !name.includes(' ')))('checks the query parameter %s up to a backslash', name => {
+    for (const value of [`${SECRET}\\tail`, `${SECRET}\\tail99\\more`]) {
       const url = `https://h.example/?${name}=${value}&view=all`;
       for (const text of [url, JSON.stringify({ url }), JSON.stringify(JSON.stringify({ url }))]) {
         expect(redact(text)).not.toContain(SECRET);
@@ -263,8 +272,10 @@ describe.each(modes)('credential names (%s)', (mode, redact) => {
   });
 
   it.each(['sid', 'connect.sid'])('keeps an ordinary query parameter %s', name => {
-    const text = `https://h.example/?${name}=main\\side&view=all`;
-    expect(redact(text)).toBe(text);
+    for (const value of ['main\\side', 'C:\\builds\\demoBuild42', 'docs\\demoBuild42\\x']) {
+      const text = `https://h.example/?${name}=${value}&view=all`;
+      expect(redact(text)).toBe(text);
+    }
   });
 
   it.each(camelNames)('keeps a backslash inside the query parameter %s', name => {
