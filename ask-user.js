@@ -1785,7 +1785,7 @@ async function callProjects(name, args, render) {
   }
 }
 
-const PROJECT_WHAT = 'A Project is the user\'s tracker object that groups related missions: one goal with an end (e.g. "Promo launch" holds the launch-day mission, the promo branch and SEO phase 2), never a broad category — not a working directory, and nothing to do with ~/.claude/projects. Every mission is in exactly one project: the one named when it started, or one of its own with the same name.';
+const PROJECT_WHAT = 'A Project is the user\'s tracker object that groups related missions: one goal with an end (e.g. "Promo launch" holds the launch-day mission, the promo branch and SEO phase 2), never a broad category — not a working directory, and nothing to do with ~/.claude/projects. Every mission is in exactly one project: the one named when it started, or one of its own with the same name. Standing work with no end (a release train, a support desk) is a lane: marked with lane: true, and listed after every goal.';
 
 server.tool(
   'project_list',
@@ -1813,17 +1813,19 @@ server.tool(
   {
     title: z.string().describe('One line, ≤200 chars — what the missions in it add up to'),
     body: z.string().optional().describe('Markdown ≤32 KiB — the goal, and what belongs in it'),
+    lane: z.boolean().optional().describe('true = a lane: standing work with no end (a release train, deploys, a support desk). Projects lists lanes after every goal'),
   },
   async (args) => callProjects('create', args, formatProjectCreateAck),
 );
 
 server.tool(
   'project_update',
-  'Rename a project or rewrite its description (the goal it groups missions under).',
+  'Rename a project, rewrite its description (the goal it groups missions under), or mark it as a lane.',
   {
     num: z.number().int().min(1).describe('The project number'),
     title: z.string().optional().describe('≤200 chars'),
     body: z.string().optional().describe('Markdown ≤32 KiB'),
+    lane: z.boolean().optional().describe('true = a lane: standing work with no end (a release train, deploys, a support desk). Projects lists lanes after every goal; false = back to a goal'),
   },
   async (args) => callProjects('update', args, (d) => projectLine(d.project)),
 );
