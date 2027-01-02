@@ -80,7 +80,8 @@ describe.each(modes)('credential names (%s)', (mode, redact) => {
       expect(redact(`Set ${label} "fixtureletters" here\nnext line`)).not.toContain('fixtureletters');
       expect(redact(`Set ${label} 'short' here\nnext line`)).not.toContain('short');
     }
-    for (const text of [`${name}: \`fixtureletters\` here`, `- **${name}**: \`fixtureletters\` here`, `${name}: Bearer fixtureletters`]) {
+    for (const text of [`${name}: \`fixtureletters\` here`, `- **${name}**: \`fixtureletters\` here`, `${name}: Bearer fixtureletters`,
+      `${name}: \` fixtureletters \` here`, `${name}: \`fixtureletters \` here`]) {
       expect(redact(text)).not.toContain('fixtureletters');
     }
     for (const text of [`- **${name}**: \`string\`, required`, `${name}: \`config.auth.storedClientValue\``, `${name}: \`see the documentation\` first`, `${name}: Bearer \${storedClientValue}`]) {
