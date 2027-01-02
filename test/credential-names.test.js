@@ -74,9 +74,7 @@ describe.each(modes)('credential names (%s)', (mode, redact) => {
   });
 
   it.each(camelNames)('masks a quoted plain word after a quoted or emphasized %s', name => {
-    // A double-quoted label in prose inside a JSON string is not read yet,
-    // for any name.
-    for (const label of [...(mode.endsWith('JSON') ? [] : [`"${name}":`]), `'${name}' =`, `**${name}**:`]) {
+    for (const label of [`"${name}":`, `'${name}' =`, `**${name}**:`]) {
       expect(redact(`Set ${label} "fixtureletters" here\nnext line`)).not.toContain('fixtureletters');
       expect(redact(`Set ${label} 'short' here\nnext line`)).not.toContain('short');
     }
