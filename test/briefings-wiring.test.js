@@ -103,7 +103,7 @@ describe('briefings wiring', () => {
       readDir: (d) => readdirSync(d),
     });
     expect(coord).toContain('## Routine: briefing — Briefing on request');
-    const routine = coord.slice(coord.indexOf('## Routine: briefing'), coord.indexOf('## Routine: context-over'));
+    const routine = coord.slice(coord.indexOf('## Routine: briefing — Briefing on request'), coord.indexOf('## Routine: context-over'));
     expect(routine).toMatch(/briefing_publish/);
     expect(routine).toMatch(/not in `routine_list`/);
     expect(routine).toMatch(/unseen_flag/);
@@ -111,6 +111,10 @@ describe('briefings wiring', () => {
     expect(sweep).toMatch(/6\. \*\*Report\*\*.*briefing_publish/);
     const daily = coord.slice(coord.indexOf('## Routine: daily-sweep'), coord.indexOf('## Routine: deploy-window'));
     expect(daily).toMatch(/3\. Publish the day's status update with `briefing_publish`/);
+    for (const section of [routine, daily]) {
+      expect(section).toMatch(/1\. .*Sweep.*Skip its Report and Close steps/);
+      expect(section.match(/`briefing_publish`/g)).toHaveLength(1);
+    }
     const preamble = readFileSync(new URL('../BRIDGE_COORDINATOR.md', import.meta.url), 'utf8');
     expect(preamble).toMatch(/Status updates and sweep reports go out with `briefing_publish`/);
   });
