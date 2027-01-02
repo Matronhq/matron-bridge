@@ -220,4 +220,45 @@ describe.each(modes)('credential names (%s)', (mode, redact) => {
     expect(shown(redact(`<https://app.example/?sid=${SECRET}> then`))).toBe('<https://app.example/?sid=<mask>> then');
     expect(redact('https://app.example/?sid=news&view=all')).toBe('https://app.example/?sid=news&view=all');
   });
+
+  it.each(['password.pwd', 'secret.sid', 'db.token.pwd', 'client_secret.pwd', 'auth_token.connect.sid'])('masks any value given to %s', name => {
+    for (const text of [`${name}: plain`, `${name}=plain`, `{"${name}":"plain"}`, `${name}: |\n  plain\nnext: ordinary`]) {
+      expect(redact(text)).not.toContain('plain');
+    }
+  });
+
+  it.each([...strictNames, ...shapedNames])('reads a YAML block under %s', name => {
+    const safe = redact(`${name}: |\n  ${SECRET}\nnext: ordinary`);
+    expect(safe).not.toContain(SECRET);
+    expect(safe).toContain('\nnext: ordinary');
+  });
+
+  it.each(shapedNames)('keeps an ordinary YAML block under %s', name => {
+    const text = `${name}: |\n  see the handbook\nnext: ordinary`;
+    expect(redact(text)).toBe(text);
+  });
+
+  it.each(camelNames)('masks all of a quoted value after an emphasized %s', name => {
+    const long = 'word '.repeat(60);
+    for (const value of ['"first\\"tailword"', '"first"tailword', "'first'tailword", `"first ${long}tailword"`, "'first don't tailword'"]) {
+      const safe = redact(`**${name}**: ${value} next\nnext line`);
+      expect(safe).not.toMatch(/first|tailword/);
+      expect(safe).toContain(' next\nnext line');
+    }
+  });
+
+  it.each(shapedNames)('still checks the whole word when a quote ends inside it: %s', name => {
+    expect(redact(`**${name}**: "ab"${SECRET} next`)).not.toContain(SECRET);
+    expect(redact(`**${name}**: "${SECRET} ${'word '.repeat(60)}"`)).not.toContain(SECRET);
+  });
+
+  it.each(camelNames)('keeps a backslash inside the query parameter %s', name => {
+    const url = `https://h.example/?${name}=${SECRET}\\tailword&view=all`;
+    for (const text of [url, JSON.stringify({ url }), JSON.stringify(JSON.stringify({ url }))]) {
+      const safe = redact(text);
+      expect(safe).not.toMatch(/demoValue42|tailword/);
+      expect(safe).toContain('&view=all');
+    }
+    expect(redact(`https://h.example/?${name}=${SECRET}\nnext line`)).toContain('\nnext line');
+  });
 });
