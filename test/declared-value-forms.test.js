@@ -79,7 +79,7 @@ describe.each(modes)('a value on a later line (%s)', (mode, redact) => {
   });
 
   it.each(names)('masks a value that only resembles an address below %s', name => {
-    for (const value of ['alice:demoValue42', 'aB3dE5fG7.hI9jK1lM3.nO5wxYz', 'demoValue42@home', 'demo:Value42@example.com']) expect(redact(`${name}:\n${value}\nnext line here`)).not.toContain(value);
+    for (const value of ['db01:5432', 'alice:demoValue42', 'aB3dE5fG7.hI9jK1lM3.nO5wxYz', 'demoValue42@home', 'demo:Value42@example.com']) expect(redact(`${name}:\n${value}\nnext line here`)).not.toContain(value);
   });
 
   it.runIf(raw).each([...settled, ...ambiguous])('keeps an empty assignment below %s', name => {
@@ -204,6 +204,19 @@ describe.each(modes)('a value after a line continuation (%s)', (mode, redact) =>
     }
   });
 
+  it.each(['password', 'TOKEN', 'api_key', 'DB_PASSWORD'])('joins the line after a quoted or escaped space given to %s', name => {
+    for (const value of ['abc"two words"', "abc'two words'", 'abc\\ def', '"abc"\'d e\'']) expect(redact(`${name}=${value}\\\n${SECRET}\necho done here`)).not.toContain(SECRET);
+  });
+
+  it.each(['--sid', '--pwd', '--session', '--client-secret'])('reads the whole joined argument of %s', flag => {
+    for (const value of ['"abc"', "'ab'", '"abc def"', '\\\n  "abc"']) {
+      const text = `tool ${flag} ${value}\\\n${SECRET} --port 80`;
+      expect(redact(text)).not.toContain(SECRET);
+      expect(redact(text)).toContain(' --port 80');
+    }
+    if (/^--(?:sid|pwd)$/.test(flag)) expect(redact(`tool ${flag} "main"\\\n --port 80`)).toContain('main');
+  });
+
   it.runIf(!raw).each(['--password', '--token', '--api-key', '--passphrase'])('keeps all of a joined argument of %s masked in JSON', flag => {
     for (const rest of [`\\\\\n${SECRET}`, `"abc"${SECRET}`, `"abc"\n${SECRET}`, `ab1cd2ef\n${SECRET}`]) expect(redact(`tool ${flag} \\\n\\\n${rest} --port 80`)).not.toContain(SECRET);
   });
@@ -235,7 +248,8 @@ describe.each(modes)('a value after a line continuation (%s)', (mode, redact) =>
     // A space before the backslash ends the argument, so the next line is separate.
     for (const text of ['curl -H "X-Api-Key: <mask>" \\\n  https://h.example/docs', 'token: <mask> two words \\\n  more of it', 'TOKEN=<mask> ./run \\\n  --port 80',
       // So does a space earlier on the line, when = is attached to the name.
-      'TOKEN=<mask> ./run\\\n  --port 80', 'TOKEN=\\\n<mask> ./run\\\n  --port 80', 'password=<mask> ./run\\\n  --port 80', 'tool --password <mask>\\\n  --port 80', 'tool --password "<mask>"\\\n  --port 80', 'tool --password <mask>\\\n  run2tests --port 80']) {
+      'TOKEN=<mask> ./run\\\n  --port 80', 'TOKEN=\\\n<mask> ./run\\\n  --port 80', 'password=<mask> ./run\\\n  --port 80', 'tool --password <mask>\\\n  --port 80', 'tool --password "<mask>"\\\n  --port 80',
+      'TOKEN="<mask>" OTHER=1 ./run\\\n  --port 80', 'TOKEN=\\"<mask>\\" OTHER=1 ./run\\\n  --port 80', 'password: "<mask>" OTHER=1 ./run\\\n  --port 80', '\\"password\\": \\"<mask>\\" OTHER=1 ./run\\\n  --port 80', 'tool --password <mask>\\\n  run2tests --port 80']) {
       expect(redact(text.replace('<mask>', SECRET))).toContain(text.slice(text.lastIndexOf('\n')));
     }
     for (const text of ['tool --no-password \\\n  --port 80', 'tool --password \\\n  --port 8080', `tool --password-stdin \\\n  registry2.example.com`]) {
