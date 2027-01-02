@@ -97,6 +97,29 @@ describe.each(modes)('a name in escaped quotes (%s)', (mode, redact) => {
     expect(safe).toMatch(/^see "x", ".*alice" for more$/);
   });
 
+  it.each([...settled, ...ambiguous])('reads past an apostrophe in the value of a quoted %s', name => {
+    for (const quote of ['"', '\\"', '\\\\\\"']) for (const value of [`'it's ${SECRET}'`, `'it's' ${SECRET}`, `'don't-${SECRET}'`]) {
+      const text = `log {${quote}${name}${quote}: ${value}, ${quote}user${quote}: ${quote}alice${quote}, oops`;
+      expect(redact(text)).not.toContain(SECRET);
+    }
+  });
+
+  it.each(settled.filter(name => name !== 'Authorization'))('joins the lines of an unquoted value after a quoted %s', name => {
+    for (const quote of ['"', '\\"', '\\\\\\"']) for (const newline of ['\n', '\r\n']) {
+      for (const value of [`abc\\${newline}${SECRET}`, `a\\${newline}b\\${newline}${SECRET}`, `\\${newline}${SECRET}`]) {
+        const text = `${quote}${name}${quote}: ${value}\necho done here`;
+        expect(redact(text)).not.toContain(SECRET);
+        expect(redact(text)).toContain('\necho done here');
+      }
+    }
+  });
+
+  it('keeps an ordinary session and the fields after it', () => {
+    if (!mode.startsWith('room')) return;
+    const text = 'log {\\"session\\": \\"it is fine\\", \\"id\\": \\"demoValue42\\", oops';
+    expect(redact(text)).toBe(text);
+  });
+
   it('keeps quoted ordinary names and empty values', () => {
     for (const text of ['log {"user": "alice", "count": 3, oops', 'log {"password": "", "count": 3, oops', 'log {\\"user\\": \\"alice\\", \\"count\\": 3, oops']) {
       expect(redact(text)).toBe(text);
