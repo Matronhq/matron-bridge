@@ -69,12 +69,17 @@ describe.each(modes)('a value on a later line (%s)', (mode, redact) => {
   });
 
   it.runIf(raw).each([...settled, ...ambiguous])('keeps an address or a file in a sentence below %s', name => {
-    for (const value of ['192.168.1.10', '192.168.1.10:8080', 'db2.example.com:5432', 'localhost:8080', 'node3.box.example.com', 'user42@example.com', 'https://h2.example.com/docs', 'lib/redact2.js']) {
+    for (const value of ['192.168.1.10', '192.168.1.10:8080', 'db2.example.com:5432', 'localhost:8080', 'node3.box.example.com', 'user42@example.com', 'https://h2.example.com/docs', 'lib/redact2.js',
+      'User42@Example.com', 'Alice.Jones42@Mail.Example.com', 'USER42@EXAMPLE.COM', 'Host1.Example.com:8080', 'HOST1.EXAMPLE.COM:8080', 'Node3.Box.Example.com']) {
       for (const row of [`${value}.`, `${value},`, `${value}!`, `(${value})`, `(${value}).`, `<${value}>`, `<${value}>.`, `[${value}]`]) {
         const text = `${name}:\n${row}\nnext line here`;
         expect(redact(text)).toBe(text);
       }
     }
+  });
+
+  it.each(names)('masks a value that only resembles an address below %s', name => {
+    for (const value of ['alice:demoValue42', 'aB3dE5fG7.hI9jK1lM3.nO5wxYz', 'demoValue42@home', 'demo:Value42@example.com']) expect(redact(`${name}:\n${value}\nnext line here`)).not.toContain(value);
   });
 
   it.runIf(raw).each([...settled, ...ambiguous])('keeps an empty assignment below %s', name => {
@@ -171,6 +176,9 @@ describe.each(modes)('a quoted name inside emphasis (%s)', (mode, redact) => {
 });
 
 describe.each(modes)('a value after a line continuation (%s)', (mode, redact) => {
+  // A JSON field can keep the lines after such a value masked too.
+  const raw = !mode.endsWith('JSON');
+
   it.each(names.filter(name => !name.includes(' ')))('joins the lines of a value given to %s', name => {
     for (const newline of ['\n', '\r\n']) {
       for (const text of [`${name}=\\${newline}${SECRET}`, `export ${name}=\\${newline}  ${SECRET}`, `${name}: \\${newline}${SECRET}`, `curl -H "${name}: \\${newline}${SECRET}" x`]) {
@@ -187,6 +195,30 @@ describe.each(modes)('a value after a line continuation (%s)', (mode, redact) =>
     }
   });
 
+  it.each(['password', 'TOKEN', 'api_key', 'DB_PASSWORD'])('joins the line after a quoted value given to %s', name => {
+    for (const value of ['\\"abc\\"', '"abc"', '"abc"def']) {
+      for (const text of [`\\"${name}\\": ${value}\\\n${SECRET}`, `"${name}": ${value}\\\n${SECRET}`, `${name}=${value}\\\n${SECRET}`, `\\"${name}\\": ${value}\\\nab\\\n${SECRET}`]) {
+        expect(redact(`${text}\necho done here`)).not.toContain(SECRET);
+        if (raw) expect(redact(`${text}\necho done here`)).toContain('\necho done here');
+      }
+    }
+  });
+
+  it.runIf(!raw).each(['--password', '--token', '--api-key', '--passphrase'])('keeps all of a joined argument of %s masked in JSON', flag => {
+    for (const rest of [`\\\\\n${SECRET}`, `"abc"${SECRET}`, `"abc"\n${SECRET}`, `ab1cd2ef\n${SECRET}`]) expect(redact(`tool ${flag} \\\n\\\n${rest} --port 80`)).not.toContain(SECRET);
+  });
+
+  it.each(['--password', '--token', '--api-key', '--passphrase', '--client-secret'])('masks an argument of %s split over several lines', flag => {
+    for (const newline of ['\n', '\r\n']) {
+      for (const text of [`tool ${flag} \\${newline}\\${newline}${SECRET} --port 80`, `tool ${flag} \\${newline}  \\${newline}  \\${newline}  ${SECRET} --port 80`, `tool ${flag}=\\${newline}\\${newline}"${SECRET}" --port 80`,
+        `tool ${flag} ab1cd2ef\\${newline}${SECRET} --port 80`, `tool ${flag} \\${newline}  ab1cd2ef\\${newline}${SECRET} --port 80`, `tool ${flag} \\${newline}  ab1cd2ef\\${newline}gh\\${newline}${SECRET} --port 80`,
+        `tool ${flag} "ab1cd2ef"\\${newline}${SECRET} --port 80`, `tool ${flag} \\${newline}  "ab1cd2ef"\\${newline}${SECRET} --port 80`]) {
+        expect(redact(text)).not.toContain(SECRET);
+        expect(redact(text)).toContain(' --port 80');
+      }
+    }
+  });
+
   it.each(['--password', '--token', '--api-key', '--passphrase', '--client-secret'])('masks the argument of %s on the next line', flag => {
     for (const newline of ['\n', '\r\n']) {
       for (const text of [`tool ${flag} \\${newline}  ${SECRET} --port 80`, `tool ${flag}=\\${newline}${SECRET} --port 80`, `tool ${flag} \\${newline}  "${SECRET}" --port 80`]) {
@@ -196,13 +228,15 @@ describe.each(modes)('a value after a line continuation (%s)', (mode, redact) =>
     }
   });
 
-  it.runIf(!mode.endsWith('JSON'))('keeps the next argument of a command', () => {
+  it.runIf(raw)('keeps the next argument of a command', () => {
     for (const text of ['TOKEN=<mask> \\\n  ./run --port 80', 'tool --password <mask> \\\n  --port 80', 'tool --password <mask> \\\n  run2tests --port 80']) {
       expect(shown(redact(text.replace('<mask>', SECRET)))).toMatch(/--port 80$/);
     }
     // A space before the backslash ends the argument, so the next line is separate.
-    for (const text of ['curl -H "X-Api-Key: <mask>" \\\n  https://h.example/docs', 'token: <mask> two words \\\n  more of it', 'TOKEN=<mask> ./run \\\n  --port 80']) {
-      expect(redact(text.replace('<mask>', SECRET))).toContain(text.slice(text.indexOf('\n')));
+    for (const text of ['curl -H "X-Api-Key: <mask>" \\\n  https://h.example/docs', 'token: <mask> two words \\\n  more of it', 'TOKEN=<mask> ./run \\\n  --port 80',
+      // So does a space earlier on the line, when = is attached to the name.
+      'TOKEN=<mask> ./run\\\n  --port 80', 'TOKEN=\\\n<mask> ./run\\\n  --port 80', 'password=<mask> ./run\\\n  --port 80', 'tool --password <mask>\\\n  --port 80', 'tool --password "<mask>"\\\n  --port 80', 'tool --password <mask>\\\n  run2tests --port 80']) {
+      expect(redact(text.replace('<mask>', SECRET))).toContain(text.slice(text.lastIndexOf('\n')));
     }
     for (const text of ['tool --no-password \\\n  --port 80', 'tool --password \\\n  --port 8080', `tool --password-stdin \\\n  registry2.example.com`]) {
       expect(redact(text)).toContain(text.split('\n')[1].trim());
