@@ -73,6 +73,29 @@ describe.each(modes)('credential names (%s)', (mode, redact) => {
     }
   });
 
+  it.each(camelNames)('masks a quoted plain word after a quoted or emphasized %s', name => {
+    // A double-quoted label in prose inside a JSON string is not read yet,
+    // for any name.
+    for (const label of [...(mode.endsWith('JSON') ? [] : [`"${name}":`]), `'${name}' =`, `**${name}**:`]) {
+      expect(redact(`Set ${label} "fixtureletters" here\nnext line`)).not.toContain('fixtureletters');
+      expect(redact(`Set ${label} 'short' here\nnext line`)).not.toContain('short');
+    }
+    for (const text of [`${name}: \`fixtureletters\` here`, `- **${name}**: \`fixtureletters\` here`, `${name}: Bearer fixtureletters`]) {
+      expect(redact(text)).not.toContain('fixtureletters');
+    }
+    for (const text of [`- **${name}**: \`string\`, required`, `${name}: \`config.auth.storedClientValue\``, `${name}: Bearer \${storedClientValue}`]) {
+      expect(redact(text)).toBe(text);
+    }
+  });
+
+  it.each([...strictNames, ...shapedNames])('reads %s inside underscores', name => {
+    for (const mark of ['_', '__']) {
+      expect(redact(`${mark}${name}${mark}: ${SECRET}\nnext line`)).not.toContain(SECRET);
+      expect(redact(`${mark}${name}:${mark} ${SECRET}\nnext line`)).not.toContain(SECRET);
+      expect(redact(`${mark}${name}${mark}: ${SECRET}\nnext line`)).toContain('\nnext line');
+    }
+  });
+
   it.each(shapedNames)('keeps ordinary words after a quoted %s', name => {
     expect(shown(redact(`Before, ${name}: '${SECRET}' after`))).toBe(`Before, ${name}: '<mask>' after`);
     expect(redact(`${name}: '${SECRET}' ${SECRET}`)).not.toContain(SECRET);
