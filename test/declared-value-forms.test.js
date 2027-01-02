@@ -37,6 +37,12 @@ describe.each(modes)('a value on a later line (%s)', (mode, redact) => {
     }
   });
 
+  it.each(names)('masks a base64 value and its padding below %s', name => {
+    for (const value of ['aB3dE5fG7hI9jK1lM3nO5w==', 'aB3dE5fG7hI9jK1lM3nO5wx=', 'aB3dE5fG7hI9jK1lM3nO5wxy']) {
+      for (const row of [value, `- ${value}`, `\`${value}\``, `\`\`\`\n${value}\n\`\`\``]) expect(redact(`${name}:\n${row}\nnext line here`)).not.toContain(value.replace(/=+$/, ''));
+    }
+  });
+
   it.each(names)('masks a list item, a quoted line and a code block below %s', name => {
     for (const row of ['- ', '* ', '+ ', '\u2022 ', '> ', '1. ', '2) ', '> - ', '```\n', '```text\n', '~~~\n', '\n```sh\n', '```\n  ']) {
       const text = `${name}:\n${row}${SECRET}\n\`\`\`\nThen ordinary words follow.`;
@@ -54,7 +60,8 @@ describe.each(modes)('a value on a later line (%s)', (mode, redact) => {
 
   // A JSON field keeps its stricter reading of a word alone below a label.
   it.runIf(raw).each([...settled, ...ambiguous])('keeps names and short words alone below %s', name => {
-    for (const row of ['2027-01-02T10:00:00Z', 'https://h.example/docs/page2', '```js\nconst total = count1 + 1;\n```', '- lib/redact2.js\n- lib/other3.js', 'required', '- `createPublishRedactor`\n- `loadConfig`', '- createPublishRedactor()', 'process.env.STORED_VALUE', 's3Bucket:\n  name: files', '- string', '<redacted>', '{', '---', '```\n{\n```']) {
+    for (const row of ['2027-01-02T10:00:00Z', 'https://h.example/docs/page2', '```js\nconst total = count1 + 1;\n```', '- lib/redact2.js\n- lib/other3.js', 'required', '- `createPublishRedactor`\n- `loadConfig`', '- createPublishRedactor()', 'process.env.STORED_VALUE', 's3Bucket:\n  name: files', 'S3_BUCKET2=', '- string',
+      '192.168.1.10', '192.168.1.10:8080', 'db2.example.com:5432', 'localhost:8080', 'node3.box.example.com', 'user42@example.com', '- user42@mail.example.com', '<redacted>', '{', '---', '```\n{\n```']) {
       const text = `${name}:\n${row}`;
       expect(redact(text)).toBe(text);
     }
@@ -62,10 +69,13 @@ describe.each(modes)('a value on a later line (%s)', (mode, redact) => {
 
   it('masks the header fields on the line below an authorization label', () => {
     for (const label of ['Authorization:', '**Authorization:**', 'Proxy-Authorization:']) {
-      const text = `${label}\nDigest username="alice", response="${SECRET}"\nnext line here`;
-      expect(redact(text)).not.toContain(SECRET);
-      if (raw) expect(redact(text)).toContain('next line here');
+      for (const fields of ['Digest username="alice"', 'digest username="alice"', 'Digest username = "alice"', 'HMAC id="a"', 'hawk id = "a"', 'AWS4-HMAC-SHA256 Credential=a/b', 'Custom-Scheme id=a']) {
+        const text = `${label}\n${fields}, response="${SECRET}"\nnext line here`;
+        expect(redact(text)).not.toContain(SECRET);
+        if (raw) expect(redact(text)).toContain('next line here');
+      }
     }
+    for (const code of ['const total = count1', 'let token2Count = 1', 'digest = sha256(body2)']) if (raw) expect(redact(`Authorization:\n${code}`)).toBe(`Authorization:\n${code}`);
   });
 });
 
