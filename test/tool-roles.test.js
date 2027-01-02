@@ -85,6 +85,24 @@ async function listTools(role) {
 }
 
 describe('ask-user MCP tool list', () => {
+  it('advertises only the read-only lookups available to each role', async () => {
+    const lookups = ['agent_roster', 'item_list', 'memory_list', 'mission_list', 'project_list'];
+    const readOnly = (tools) => tools.filter((tool) => tool.annotations?.readOnlyHint === true)
+      .map((tool) => tool.name).sort();
+    expect(readOnly(await listTools('worker'))).toEqual(lookups);
+    expect(readOnly(await listTools('coordinator'))).toEqual([...lookups, 'consent_list', 'unseen_list'].sort());
+  });
+
+  it('leaves lookups with side effects, writes and approval tools unhinted', async () => {
+    const tools = await listTools('coordinator');
+    for (const name of ['agent_boxes', 'memory_recall', 'mission_get', 'item_create', 'memory_save',
+      'mission_update', 'project_update', 'unseen_flag', 'consent_decide', 'permission_request']) {
+      const tool = tools.find((entry) => entry.name === name);
+      expect(tool, name).toBeDefined();
+      expect(tool.annotations?.readOnlyHint, name).toBeUndefined();
+    }
+  });
+
   it('removes exactly the Coordinator-only tools, including both timeline registrations', async () => {
     const full = await listTools();
     const workers = await listTools('worker');
