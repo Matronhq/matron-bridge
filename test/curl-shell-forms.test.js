@@ -93,9 +93,40 @@ describe.each(modes)('curl logins in other shell spellings (%s)', (_mode, redact
   });
 
   it.each([
+    "x$(echo '' -u)", "x$(echo -n '' -u)", "x$(echo ' -u')", 'x$(echo -e -u)', 'x$(echo; echo -u)', "x$(printf ' '; echo -u)",
+    "x$(printf ' %s' -u)", "x$(printf '\\n%s' -u)", "x$(printf '%s %s' '' -u)", "x$(printf '%s\\n' %s -u)", "x$(printf '%s\\n' -- -u)",
+    "x$(sed 's/^/ /' <<< -u)", 'x$(true && echo -u)',
+  ])('reads an emitted option that other output may separate from text before it: %s', emitted => {
+    masks(`curl ${emitted} ${LOGIN}`);
+    masks(`curl ${emitted.replace('-u', '-b')} ${COOKIE}`);
+  });
+
+  it.each([
+    "$(printf '\\t')", "$(echo -e '\\n')", "$(printf ' ' x)", "$(printf '' x)", '$(echo x >/dev/null)', '$(false && echo x)',
+    '$(echo x | true)', '$(read a <<< x)', '$(printf -v a x)', '$(echo {,})',
+  ])('reads an emitted option before output that may be empty: %s', after => {
+    masks(`curl $(echo -u)${after} ${LOGIN}`);
+    masks(`curl $(echo -b)${after} ${COOKIE}`);
+  });
+
+  it.each([
+    '${A:-${B:-${C}}}$(echo -u)', '$(echo -u)${A:-${B:-${C}}}', 'x${A:-${B:-${C}}}$(echo -u)', '${A:-"}"}$(echo -u)', '${A:-"}x"}$(echo -u)',
+    '${A:-$(echo -u)}', '${A:-$(true)}$(echo -u)', '{x,}$(echo -u)', '$(echo -u){x,}', '{-s,$(echo -u)}', '{x,$EMPTY}$(echo -u)',
+  ])('reads an emitted option beside braces that may expand: %s', emitted => {
+    masks(`curl ${emitted} ${LOGIN}`);
+    masks(`curl ${emitted.replace('-u', '-b')} ${COOKIE}`);
+  });
+
+  it.each(['$(echo -u 2>/dev/null)', '$(echo -u 2> /dev/null)', '$(echo $(echo -u) 2>/dev/null)', '$(echo -u >&1)', '$(echo >&1 -u)', '`printf %s -u 2>/dev/null`'])(
+    'reads an emitted option beside a redirection: %s', emitted => {
+      masks(`curl ${emitted} ${LOGIN}`);
+      masks(`curl ${emitted.replace('-u', '-b')} ${COOKIE}`);
+    });
+
+  it.each([
     'x$(echo -u)', '$(true)x$(echo -u)', '$(echo -u)x', '$(echo -u)$(true)x', '$(echo -u)$(echo x)', '$(echo -u)x$EMPTY', 'x$(printf %s -u)', 'x$(printf -- -u)', "x$(printf '%s\\n' -u)",
     'x$(echo -n -u)', '{x}$(echo -u)', "'{x}'$(echo -u)", '${EMPTY}x$(echo -u)', '"$EMPTY"/$(echo -u)', '$EMPTY/$(echo -u)',
-    'x$(echo $(echo -u))', 'x$(cat <<< -u)', '$(echo -u; echo x)', '$(echo $(echo -u) x)', '$(myecho -u)',
+    'x$(echo $(echo -u))', '$(echo -u; echo x)', '$(echo $(echo -u) x)', '$(myecho -u)',
     `$(echo '-u ${LOGIN} -d')`, `$(echo '-d -u' x)`,
   ])('keeps an ordinary argument after %s', emitted => {
     expect(redact(`curl ${emitted} note:visible https://h.example`)).toContain(' note:visible https://h.example');
